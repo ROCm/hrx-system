@@ -78,7 +78,7 @@ struct IreeHalKernelExecutionTarget {
   // Target environment factory for this backend.
   IreeHalTargetEnvironmentCreateFn create_target_environment;
 
-  // Target-specific profile validation callback.
+  // Optional capability requirements beyond provider selection.
   IreeHalTargetProfileValidateFn validate_target_profile;
 };
 

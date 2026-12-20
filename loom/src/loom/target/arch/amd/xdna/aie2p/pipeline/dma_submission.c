@@ -39,22 +39,27 @@ static iree_status_t loom_aie2p_native_dma_submit_helper(
   loom_aie2p_worker_builder_t* code = &context->code;
   const loom_aie2p_native_dma_path_t* path = task->path;
   const bool external_dynamic = task->shim_descriptor->address_dynamic;
+  const bool wide = external_dynamic && task->wide_external;
   const bool local_dynamic = task->local_descriptor->address_dynamic;
   const bool local_queue_argument =
       shared && task->submit_group->local_queue_argument;
   loom_type_t* types = NULL;
   iree_host_size_t argument_count = 0;
-  const iree_host_size_t maximum_argument_count =
-      task->transfer_count * (shared ? 4 : 2) + shared + local_queue_argument;
-  if (maximum_argument_count) {
-    IREE_RETURN_IF_ERROR(
-        iree_arena_allocate_array(context->pass->arena, maximum_argument_count,
-                                  sizeof(*types), (void**)&types));
+  const iree_host_size_t parameter_count =
+      task->transfer_count *
+          (external_dynamic + wide + 2 * shared + local_dynamic) +
+      shared + local_queue_argument;
+  if (parameter_count) {
+    IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+        context->pass->arena, parameter_count, sizeof(*types), (void**)&types));
   }
   for (const loom_aie2p_native_transfer_t* transfer = task->first_transfer;
        transfer; transfer = transfer->task_next) {
     if (external_dynamic) {
       types[argument_count++] = code->scalar_type;
+      if (wide) {
+        types[argument_count++] = code->scalar_type;
+      }
       if (shared) {
         types[argument_count++] = code->address_type;
         types[argument_count++] = code->scalar_type;
@@ -87,6 +92,8 @@ static iree_status_t loom_aie2p_native_dma_submit_helper(
        transfer; transfer = transfer->task_next) {
     const loom_value_id_t external_offset =
         external_dynamic ? arguments[argument_index++] : LOOM_VALUE_ID_INVALID;
+    const loom_value_id_t upper_offset =
+        wide ? arguments[argument_index++] : LOOM_VALUE_ID_INVALID;
     const loom_value_id_t relocation_address = shared && external_dynamic
                                                    ? arguments[argument_index++]
                                                    : LOOM_VALUE_ID_INVALID;
@@ -112,6 +119,13 @@ static iree_status_t loom_aie2p_native_dma_submit_helper(
       IREE_RETURN_IF_ERROR(loom_aie2p_worker_external_address(
           code, &builder, base, external_offset, transfer->shim_words[2],
           &external_low, &external_high));
+      if (wide) {
+        // The relocation bound leaves room for the complete displacement
+        // below the packet framing bits in this word.
+        IREE_RETURN_IF_ERROR(loom_aie2p_worker_binary(
+            code, &builder, AIE2P_CORE_DESCRIPTOR_REF_ADD_I32, external_high,
+            upper_offset, &external_high));
+      }
     }
     if (local_dynamic) {
       const uint16_t descriptor = task->local_descriptor->sequence.descriptor +
@@ -187,12 +201,13 @@ static iree_status_t loom_aie2p_native_dma_submit_adapter(
   loom_aie2p_worker_builder_t* code = &context->code;
   const bool local_dynamic = task->local_descriptor->address_dynamic;
   const bool local_queue_argument = task->submit_group->local_queue_argument;
-  const iree_host_size_t call_argument_count =
-      task->transfer_count * (3 + local_dynamic) + 1 + local_queue_argument;
   loom_builder_t builder;
   loom_op_t* function;
   const iree_host_size_t source_argument_count =
-      task->transfer_count * (1 + local_dynamic);
+      task->transfer_count * (1 + task->wide_external + local_dynamic);
+  const iree_host_size_t call_argument_count = source_argument_count +
+                                               task->transfer_count * 2 + 1 +
+                                               local_queue_argument;
   loom_type_t* types = NULL;
   IREE_RETURN_IF_ERROR(
       iree_arena_allocate_array(context->pass->arena, source_argument_count,
@@ -217,6 +232,9 @@ static iree_status_t loom_aie2p_native_dma_submit_adapter(
   for (const loom_aie2p_native_transfer_t* transfer = task->first_transfer;
        transfer; transfer = transfer->task_next) {
     call_arguments[argument_count++] = source_arguments[source_index++];
+    if (task->wide_external) {
+      call_arguments[argument_count++] = source_arguments[source_index++];
+    }
     const loom_named_attr_t address_attr = {
         .name_id = code->integer_name,
         .value = loom_attr_i64(transfer->relocation->load_address)};

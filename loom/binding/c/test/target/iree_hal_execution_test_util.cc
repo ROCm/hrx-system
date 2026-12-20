@@ -440,7 +440,6 @@ void IreeHalExecutionTest::RunKernel(
   ASSERT_NE(target.target_providers, nullptr);
   ASSERT_GT(target.target_provider_count, 0u);
   ASSERT_NE(target.create_target_environment, nullptr);
-  ASSERT_NE(target.validate_target_profile, nullptr);
 
   ProactorPoolPtr proactor_pool;
   FrontierTrackerPtr frontier_tracker;
@@ -509,12 +508,13 @@ void IreeHalExecutionTest::RunKernel(
   ASSERT_NE(executable_target, nullptr);
   result.reset();
 
-  const char* profile_skip_reason = nullptr;
-  LOOMC_ASSERT_OK(target.validate_target_profile(target_profile.get(),
-                                                 &profile_skip_reason));
-  if (profile_skip_reason != nullptr) {
-    std::fprintf(stderr, "%s\n", profile_skip_reason);
-    GTEST_SKIP() << profile_skip_reason;
+  if (target.validate_target_profile) {
+    const char* profile_skip_reason = nullptr;
+    LOOMC_ASSERT_OK(target.validate_target_profile(target_profile.get(),
+                                                   &profile_skip_reason));
+    if (profile_skip_reason) {
+      GTEST_SKIP() << profile_skip_reason;
+    }
   }
 
   source_text = target.make_source(target_profile.get());

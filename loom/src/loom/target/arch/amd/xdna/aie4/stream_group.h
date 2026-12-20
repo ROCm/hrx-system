@@ -71,11 +71,12 @@ typedef struct loom_aie4_stream_index_t {
   loom_xdna_tile_coordinate_t tile;
   // Byte offset of the record on that tile, assigned on admission.
   uint32_t offset;
-  // Physical descriptors per circuit. Repeating both fields of the same
-  // segment uses one descriptor regardless of its number of visits.
-  uint32_t segments;
   // Maximum records in one packed selection, including every pitched row.
   uint32_t period;
+  // Shim pool slots needed simultaneously, independent of the trip count.
+  uint8_t slots;
+  // Task writer variant, or UINT8_MAX for a controller-bound traversal.
+  uint8_t mode;
 } loom_aie4_stream_index_t;
 
 // A stream connects a core to a caller binding or another local ring.
@@ -105,7 +106,7 @@ typedef struct loom_aie4_stream_t {
     // Number of complete records carried by a core link.
     uint64_t link_records;
   };
-  // Optional SRAM word added to the binding base by the controller.
+  // Selectors borrowed from a resident record for this traversal.
   loom_aie4_stream_index_t* index;
   // Unique instruction worker owning the opposite endpoint.
   const loom_pipeline_worker_t* owner;
@@ -117,6 +118,8 @@ typedef struct loom_aie4_stream_t {
   const struct loom_aie4_stream_t* partner;
   // Packed records in column SRAM, or UINT32_MAX for a direct stream.
   uint32_t via_offset;
+  // Start of the private column region for a task list.
+  uint32_t task_offset;
   // Number of local records.
   uint8_t capacity;
   // Local free-slot semaphore. The next selector counts ready records.
@@ -128,6 +131,13 @@ typedef struct loom_aie4_stream_t {
   // This explicit distribution can bind several cores to the same sender.
   bool multicast;
 } loom_aie4_stream_t;
+
+// The shape of an address is independent of when the core consumes it.
+// Even a single input acquired at entry can need a wide displacement.
+static inline bool loom_aie4_uses_task_writer(
+    const loom_aie4_stream_t* stream) {
+  return stream->index && stream->index->mode != UINT8_MAX;
+}
 
 // Input progress established while binding the core's channel actions.
 enum {
@@ -236,6 +246,8 @@ typedef struct loom_aie4_multicast_row_t {
 typedef struct loom_aie4_column_scratch_t {
   // Live extent, including the authored prefix, in bytes.
   uint32_t used;
+  // List storage grows down from the end of the column SRAM.
+  uint32_t limit;
   // Number of packed allocations and direct inputs eligible for staging.
   uint32_t count;
   // Owners in placement order. A direct input occupies no bytes.
@@ -257,7 +269,7 @@ typedef struct loom_aie4_stream_group_t {
 
 // Appends the next worker or starts another group if its simultaneous
 // streams, engines or local storage cannot coexist with those already placed.
-void loom_aie4_stream_group_append(loom_aie4_stream_group_t* group,
+bool loom_aie4_stream_group_append(loom_aie4_stream_group_t* group,
                                    const loom_xdna_array_family_t* family,
                                    loom_aie4_progress_t* workers,
                                    const uint32_t* column_bytes,

@@ -195,7 +195,7 @@ TEST_F(Aie2pFactsTest,
   ASSERT_NE(available, nullptr);
   loom_aie2p_target_facts_t requirement;
   Requirement(kContracts[2], nullptr, &requirement);
-  requirement.base.storage.snapshot.offset_bitwidth = 64;
+  requirement.base.storage.snapshot.offset_bitwidth = 32;
   EXPECT_FALSE(loom_target_facts_satisfy_specialization_requirement(
       available, &requirement.base));
   Requirement(kContracts[2], nullptr, &requirement);

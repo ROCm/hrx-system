@@ -13,6 +13,14 @@ The [AIE4 transfer example](#aie4-fabric-transfers) describes the controller
 and array address formats, stream circuits, and completion conditions for a
 compute tile operating on external buffers.
 
+On both AIE2P and AIE4 a Loom array program uses 64-bit byte offsets into
+external bindings. A worker's coordinates and tile-local pointers remain
+32-bit. A DMA address is the relocated binding origin plus the selected
+byte displacement. The binding must fit the shim aperture including the
+last byte of every reachable transfer. AIE2P can issue from a worker
+using the low displacement word and carry, adding the high word when the
+displacement itself can exceed 32 bits.
+
 The AIE2P descriptor and array-task descriptions use the property tables in
 the AMD AI Engine driver and the MLIR-AIE `NPU2` target, which selects the
 `AIE2p` architecture. The Versal AIE-ML v2 Architecture Manual, AM027 revision
@@ -676,6 +684,48 @@ must accept the same word count. Their capacities can differ. If
 any receiver stops accepting words, backpressure can stall the sender
 and the other receivers. Two cores that drain two shared streams in
 opposite orders can therefore deadlock when their rings fill.
+
+### Selecting a variable number of transfers on the device
+
+An earlier strand can publish an immutable table of byte displacements
+and lengths in a compute tile's FIFO. A transport strand walks the live
+prefix of that table, reserving and publishing an input record or
+acquiring and releasing an output record for each copy. The peer must
+consume or produce the same ordered records. An empty prefix or a
+zero-length segment contributes no records. A pitched segment selects
+the same prefix in each row and leaves the gaps between rows untouched.
+The [gather and scatter example](../../../../loom/target/amd/xdna/test/native/active_streams.loom)
+uses the same strand and channel operations on AIE2P and AIE4.
+
+On AIE4 the controller can bind short chains of nonempty segments
+directly. For a variable number of tasks, a long chain, a wide
+displacement, or a length that needs arithmetic, a short program runs
+on the tile holding the table. It visits the selected entries once and
+writes a control packet for each nonempty segment. The last packet ends
+the memory tile's receive with `TLAST`. The compute tile is then free to
+run its payload program. Only commands pass through column SRAM on this
+path. The shim streams the payload directly to or from the core FIFO.
+
+| Resource per active list | Use |
+| --- | --- |
+| Selector tile | 64 bytes of arguments above resident data, including one relocated binding origin. |
+| Column SRAM | Six words per packed task or seven per pitched task. Capacity covers the maximum segment count plus four terminal packets and one additional word for incoming tokens. |
+| Memory tile | One sender for commands, one receiver for completion tokens, and one lock initialized to four credits. |
+| Shim | Four reusable BDs and a fifth BD containing a completion marker. |
+
+Each command takes a credit, updates the next free BD, and queues it.
+Each completed transfer returns one credit through a private token
+receiver. The shim executes tasks in queue order, so the next slot is
+free when its credit returns. Four terminal commands consume credits
+without queuing payloads. Only the fourth sets the marker. It can pass
+only after all payload credits have returned, even for an empty list.
+The controller joins the marker, shim, and cores before stopping the
+cyclic engines or reusing storage.
+
+The memory sender can iterate each of its 16 BDs 256 times. Reserving
+four terminal commands leaves room for 4,092 potential segments in one
+list. Capacity bounds SRAM use. The number of nonempty segments
+determines how many shim tasks actually execute.
 
 ### Finishing the transfer
 

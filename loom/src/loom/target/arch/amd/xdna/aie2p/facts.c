@@ -105,6 +105,10 @@ static iree_status_t loom_aie2p_target_facts_project_worker(
   IREE_RETURN_IF_ERROR(loom_target_facts_builder_clone(facts, arena, &worker));
   loom_target_facts_builder_set_worker_contract(
       LOOM_AIE2P_TARGET_KIND_CORE, &loom_aie2p_core_target_bundle, worker);
+  // The extracted program addresses tile memory. External DMA displacements
+  // have already been assigned to the array or lowered to integer words.
+  worker->storage.snapshot.offset_bitwidth =
+      loom_aie2p_core_target_bundle.snapshot->offset_bitwidth;
   ((loom_aie2p_target_facts_t*)worker)->array_contract_unselected = false;
   *out_facts = worker;
   return iree_ok_status();

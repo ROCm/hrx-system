@@ -19,6 +19,7 @@
 #include "loomc/target/amdgpu.h"
 #include "loomc/target/amdgpu/iree_hal.h"
 #include "test/target/iree_hal_execution_test_util.h"
+#include "test/target/iree_hal_sparse_test_buffer.h"
 #include "test/util.h"
 
 namespace {
@@ -138,93 +139,7 @@ loomc::testing::target::IreeHalKernelExecutionTarget MakeExecutionTarget(
   return target;
 }
 
-// Backs the first page and the page at 4 GiB with distinct physical pages.
-// A truncated address remains mapped and produces an observable wrong result.
-class SparseTestBuffer {
- public:
-  static constexpr iree_device_size_t kHighPageOffset = uint64_t{1} << 32;
-
-  SparseTestBuffer() = default;
-  SparseTestBuffer(const SparseTestBuffer&) = delete;
-  SparseTestBuffer& operator=(const SparseTestBuffer&) = delete;
-
-  ~SparseTestBuffer() {
-    iree_status_t status = iree_ok_status();
-    if (reservation_) {
-      const iree_hal_memory_scope_t scope = {
-          reservation_->memory.contract->domain, IREE_HAL_MEMORY_SCOPE_ANY};
-      status = iree_hal_virtual_buffer_detach(reservation_, scope);
-    }
-    iree_hal_buffer_release(reservation_);
-    if (iree_status_is_ok(status)) {
-      for (auto* backing : backing_) {
-        iree_hal_buffer_release(backing);
-      }
-    }
-    IREE_EXPECT_OK(status);
-  }
-
-  iree_status_t Initialize(iree_hal_device_group_t* group,
-                           iree_hal_pool_scope_t scope,
-                           iree_hal_pool_t* source_pool,
-                           iree_hal_queue_t* queue,
-                           iree_device_size_t page_size) {
-    const iree_hal_virtual_buffer_options_t options = {
-        .byte_length = kHighPageOffset + page_size,
-        .mapping_granularity = page_size,
-    };
-    IREE_RETURN_IF_ERROR(iree_hal_virtual_buffer_create(
-        group, scope, {1, &source_pool}, &options, iree_allocator_system(),
-        &reservation_));
-    iree_status_t status = iree_ok_status();
-    for (size_t i = 0; i < backing_.size() && iree_status_is_ok(status); ++i) {
-      status = iree_hal_pool_allocate_buffer(
-          source_pool,
-          iree_hal_make_pool_reservation_request(page_size, page_size),
-          iree_infinite_timeout(), &backing_[i]);
-    }
-    IREE_RETURN_IF_ERROR(status);
-    iree_hal_semaphore_t* semaphore = nullptr;
-    IREE_RETURN_IF_ERROR(iree_hal_semaphore_create(
-        iree_hal_queue_family_device(iree_hal_queue_family(queue)),
-        IREE_HAL_QUEUE_FAMILY_AFFINITY_ANY, 0, IREE_HAL_SEMAPHORE_FLAG_DEFAULT,
-        &semaphore));
-    loomc::testing::HandlePtr<iree_hal_semaphore_t, iree_hal_semaphore_release>
-        semaphore_ptr(semaphore);
-    uint64_t value = 1;
-    const iree_hal_semaphore_list_t signal = {1, &semaphore, &value};
-    std::array<iree_hal_memory_mapping_t, 2> mappings;
-    for (size_t i = 0; i < mappings.size(); ++i) {
-      mappings[i] = {
-          .target = reservation_,
-          .scope =
-              {
-                  .domain = iree_hal_device_group_memory_domain(group),
-                  .id = IREE_HAL_MEMORY_SCOPE_ANY,
-              },
-          .target_range =
-              iree_hal_make_buffer_range(i * kHighPageOffset, page_size),
-          .source = backing_[i],
-          .access = IREE_HAL_MEMORY_ACCESS_ALL,
-          .operation = IREE_HAL_MEMORY_MAPPING_OPERATION_BIND,
-      };
-    }
-    IREE_RETURN_IF_ERROR(iree_hal_queue_map(
-        queue, iree_hal_semaphore_list_empty(), signal, mappings.size(),
-        mappings.data(), IREE_HAL_QUEUE_MAP_FLAG_NONE));
-    return iree_hal_semaphore_list_wait(signal, iree_infinite_timeout(),
-                                        IREE_ASYNC_WAIT_FLAG_NONE);
-  }
-
-  iree_hal_buffer_t* get() const { return reservation_; }
-
- private:
-  // Virtual buffer retaining the address interval until final release.
-  iree_hal_buffer_t* reservation_ = nullptr;
-  // Separate source allocations preserve distinct low/high contents on devices
-  // whose native mappings require whole allocations.
-  std::array<iree_hal_buffer_t*, 2> backing_ = {};
-};
+using SparseTestBuffer = loomc::testing::target::SparseTestBuffer<2>;
 
 void RunSparseByteOffsetExecution(
     const loomc::testing::target::IreeHalKernelExecution& execution,
@@ -276,18 +191,17 @@ void RunSparseByteOffsetExecution(
   ASSERT_GT(page_size, 0u);
   ASSERT_LE(page_size, 2 * 1024 * 1024u);
   ASSERT_EQ(SparseTestBuffer::kHighPageOffset % page_size, 0u);
-  for (auto& family : families) {
-    family.interfaces = 0;
-  }
-
   SparseTestBuffer input_buffer;
   SparseTestBuffer output_buffer;
+  const iree_hal_memory_scope_t mapping_scope = {
+      iree_hal_device_group_memory_domain(execution.device_group),
+      IREE_HAL_MEMORY_SCOPE_ANY};
   IREE_ASSERT_OK(input_buffer.Initialize(execution.device_group, scope,
                                          source_pool, execution.transfer_queue,
-                                         page_size));
+                                         page_size, mapping_scope));
   IREE_ASSERT_OK(output_buffer.Initialize(execution.device_group, scope,
                                           source_pool, execution.transfer_queue,
-                                          page_size));
+                                          page_size, mapping_scope));
 
   std::array<std::array<int32_t, 4>, 2> input = {
       {{5, 7, 11, 13}, {13, 17, 19, 23}}};

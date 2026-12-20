@@ -455,7 +455,8 @@ static bool loom_aie2p_native_submission_fits(
     const loom_aie2p_native_transfer_task_t* task, bool local_dynamic,
     bool local_queue_argument) {
   const loom_aie2p_call_abi_requirements_t requirements = {
-      .scalar_count = (uint16_t)(task->transfer_count * (2 + local_dynamic) +
+      .scalar_count = (uint16_t)(task->transfer_count *
+                                     (2 + local_dynamic + task->wide_external) +
                                  1 + local_queue_argument),
       .pointer_count = (uint16_t)task->transfer_count,
   };
@@ -732,8 +733,10 @@ iree_status_t loom_aie2p_native_group_submissions(
                                              local_queue_argument)) {
         continue;
       }
-      loom_aie2p_native_dma_submit_t* group =
-          origin->submit_groups[descriptor->address_dynamic];
+      loom_aie2p_native_dma_submit_t** family =
+          &origin->submit_groups[descriptor->address_dynamic]
+                                [task->wide_external];
+      loom_aie2p_native_dma_submit_t* group = *family;
       if (!group) {
         status = iree_arena_allocate(context->pass->arena, sizeof(*group),
                                      (void**)&group);
@@ -742,7 +745,7 @@ iree_status_t loom_aie2p_native_group_submissions(
               .local_queue_argument = local_queue_argument,
               .function = loom_symbol_ref_null(),
           };
-          origin->submit_groups[descriptor->address_dynamic] = group;
+          *family = group;
         }
       }
       if (iree_status_is_ok(status)) {

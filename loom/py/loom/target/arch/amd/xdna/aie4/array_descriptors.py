@@ -60,6 +60,20 @@ consume or produce their sum. value_extent bounds the displacement plus
 the actual byte extent of every segment, relative to binding_offset. All
 fields remain immutable through the run.
 
+fifo.load.list and fifo.store.list select up to records / period segments
+from one compute tile. value_count bounds the outer loop in units of
+value_step. An absent bound selects all segments. value_width is zero for
+a fixed origin, four or eight for an unsigned byte displacement.
+value_limit and value_limit_stride can supply a second bound in units of
+value_unit per record. Empty selections transfer no records. value_program
+executes on the selector tile before the group and emits an ordered task
+list to the private column range at via_offset. It receives a 64-byte
+argument record above all resident data. Only the selected tasks use the
+shim ring. The group joins their completion before releasing either range.
+A pitched list uses window_count rows at window_stride bytes. The selected
+length of each row is an exact multiple of window_group FIFO records.
+The writer derives both the total length and the row wrap in the same task.
+
 fifo.replay.indexed and fifo.drain.indexed use one selected segment in
 column SRAM at via_offset. The shim transfers the segment once. An
 optional words_offset shortens it to a positive number of whole
@@ -68,7 +82,7 @@ has records = period and writes only the selected prefix after the
 worker finishes. The displacement and length remain borrowed through
 the last transfer.
 
-With a selected word count, window_count and window_stride split the
+With a directly loaded word count, window_count and window_stride split the
 segment into equal contiguous prefixes at a fixed byte pitch. Both the
 period and the live word count cover all rows. Each row contains whole
 records. The count of rows divides 4096 and the word count is a positive
@@ -160,7 +174,7 @@ _SELECTED_ROWS = ("window_count", "window_stride")
 # are meaningful. Use an unaligned value for absence so printing a
 # counted transfer preserves both fields.
 _DEFAULTS = {
-    **dict.fromkeys(("storage_bytes", *_TRAVERSAL), 0),
+    **dict.fromkeys(("storage_bytes", "window_group", *_TRAVERSAL), 0),
     **dict.fromkeys(_WORD_COUNT, 2**32 - 1),
 }
 
@@ -181,7 +195,7 @@ def _operation(
                 unsigned_max=2**32 - 1,
                 flags=(ImmediateFlag.SYMBOLIC,),
             )
-            if field == "entry"
+            if field in ("entry", "value_program")
             else Immediate(
                 field,
                 ImmediateKind.UNSIGNED,
@@ -230,6 +244,22 @@ _SELECTED = (
     "words_offset",
     *_SELECTED_ROWS,
 )
+_LIST = (
+    *_DISPLACEMENT,
+    "value_extent",
+    "value_stride",
+    "value_width",
+    "value_count",
+    "value_step",
+    "value_program",
+    "via_offset",
+    "value_unit",
+    "value_limit",
+    "value_limit_stride",
+    "window_count",
+    "window_group",
+    "window_stride",
+)
 
 AIE4_ARRAY_DESCRIPTOR_SET = DescriptorSet(
     key=_KEY,
@@ -276,6 +306,8 @@ AIE4_ARRAY_DESCRIPTOR_SET = DescriptorSet(
         _operation("fifo.store.indexed", _RECORD, _INDEXED),
         _operation("fifo.load.segments", _RECORD, _SEGMENTS),
         _operation("fifo.store.segments", _RECORD, _SEGMENTS),
+        _operation("fifo.load.list", _RECORD, _LIST),
+        _operation("fifo.store.list", _RECORD, _LIST),
         _operation(
             "fifo.link",
             ("source", "sink", "length"),

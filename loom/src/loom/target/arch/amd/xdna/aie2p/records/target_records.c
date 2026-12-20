@@ -68,7 +68,9 @@ static const loom_target_snapshot_t kAie2pArraySnapshot = {
     .default_pointer_bitwidth = 32,
     .index_bitwidth = 32,
     .maximum_index_bitwidth = 32,
-    .offset_bitwidth = 32,
+    // A shim descriptor can address an entire external binding while each
+    // worker continues to use native-width indices and local pointers.
+    .offset_bitwidth = 64,
     .memory_spaces =
         {
             .generic = 0,

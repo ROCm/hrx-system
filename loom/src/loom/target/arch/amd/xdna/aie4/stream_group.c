@@ -6,6 +6,7 @@
 
 #include "loom/target/arch/amd/xdna/aie4/stream_group.h"
 
+#include "loom/target/arch/amd/xdna/aie4/task_list.h"
 #include "loom/util/cfg_execution.h"
 
 static uint32_t loom_aie4_ring_end(const loom_aie4_stream_t* stream) {
@@ -33,7 +34,10 @@ iree_string_view_t loom_aie4_attach_stream(loom_aie4_progress_t* cursor,
   const uint64_t records = loom_aie4_core_link(stream)
                                ? stream->link_records
                                : stream->phase->transfers;
-  const bool counted = stream->index && stream->index->traversal->limit.width;
+  const loom_pipeline_indexed_transport_t* indexed =
+      stream->index ? stream->index->traversal : NULL;
+  const bool counted =
+      indexed && (indexed->limit.width || indexed->count.width);
   // Each admission still waits for a live FIFO credit. Match the stream
   // length against the sum of all sites on a completed core invocation.
   // Work between records can vary without changing that sum.
@@ -48,7 +52,8 @@ iree_string_view_t loom_aie4_attach_stream(loom_aie4_progress_t* cursor,
   // Alternative paths through the core can overestimate its admission bound.
   if (counted &&
       (completion.maximum_admissions == UINT64_MAX ||
-       completion.maximum_admissions < stream->index->traversal->segments ||
+       (!indexed->count.width && !indexed->limit_may_be_empty &&
+        completion.maximum_admissions < indexed->segments) ||
        (worker->execution_counts.path == LOOM_CFG_EXECUTION_PATH_FIXED &&
         completion.maximum_admissions > records))) {
     return IREE_SV("bounded core admissions for the SRAM-sized segments");
@@ -147,6 +152,26 @@ static void loom_aie4_reserve_scratch(loom_aie4_column_scratch_t* scratch,
   scratch->owners[scratch->count++] = stream;
   stream->via_offset = scratch->used;
   scratch->used += bytes;
+}
+
+// Only the shared sender needs a list. Recompute its reservation before
+// trying payload preloads, whose growth can move other payloads.
+static bool loom_aie4_place_lists(loom_aie4_stream_t* streams, bool fresh_group,
+                                  loom_aie4_column_scratch_t* scratch) {
+  for (loom_aie4_stream_t* stream = streams; stream; stream = stream->next) {
+    if (!loom_aie4_uses_task_writer(stream) ||
+        (!fresh_group && stream->peer != UINT8_MAX)) {
+      continue;
+    }
+    const uint32_t bytes = loom_aie4_task_list_bytes(
+        (uint32_t)stream->index->traversal->segments, stream->index->mode);
+    if (bytes > scratch->limit - scratch->used) {
+      return false;
+    }
+    scratch->limit -= bytes;
+    stream->task_offset = scratch->limit;
+  }
+  return true;
 }
 
 // Reserve one packed period for each eligible input of the new worker.
@@ -458,7 +483,7 @@ static bool loom_aie4_join_stream_group(
       const bool leader = stream->peer == UINT8_MAX;
       if (leader && run->tile.column == column) {
         if (stream->index) {
-          const uint32_t slots = stream->index->segments;
+          const uint32_t slots = stream->index->slots;
           if (loom_aie4_ingress(stream)) {
             second_input =
                 iree_max(second_input, iree_min(longest_input, slots));
@@ -519,6 +544,10 @@ static bool loom_aie4_join_stream_group(
       }
     }
   }
+  if (!loom_aie4_place_lists(added->streams, false, scratch)) {
+    return false;
+  }
+  capacity = scratch->limit;
   inputs += loom_aie4_place_inputs(added->streams, false, capacity, scratch);
   // Freeing senders by preloading leaves all four shim senders live. Each
   // pair shares a descriptor pool with one receiver. Distinct indexed
@@ -577,7 +606,7 @@ static bool loom_aie4_join_stream_group(
   return true;
 }
 
-void loom_aie4_stream_group_append(loom_aie4_stream_group_t* group,
+bool loom_aie4_stream_group_append(loom_aie4_stream_group_t* group,
                                    const loom_xdna_array_family_t* family,
                                    loom_aie4_progress_t* workers,
                                    const uint32_t* column_bytes,
@@ -596,12 +625,17 @@ void loom_aie4_stream_group_append(loom_aie4_stream_group_t* group,
     group->occupied = 0;
     for (uint32_t i = 0; i < family->column_count; ++i) {
       group->scratch[i].used = column_bytes[i];
+      group->scratch[i].limit = column_capacity;
       group->scratch[i].count = 0;
     }
     memset(group->rows, 0, sizeof(group->rows));
     worker->multicast_source = LOOM_AIE4_MULTICAST_ANY;
-    loom_aie4_place_inputs(worker->streams, true, column_capacity, column);
+    if (!loom_aie4_place_lists(worker->streams, true, column)) {
+      return false;
+    }
+    loom_aie4_place_inputs(worker->streams, true, column->limit, column);
   }
   group->occupied |= bit;
   ++group->first->group_size;
+  return true;
 }
