@@ -9,11 +9,9 @@
 from collections.abc import Callable
 
 from loom.dialect.vector import defs as vector
+from loom.target.arch.wasm.simd_program import SimdProgram
 from loom.target.contracts import (
-    DescriptorEmitForm,
-    DescriptorResultType,
     DescriptorRule,
-    EmitDescriptorOp,
     Guard,
     TypePattern,
     ValueRef,
@@ -24,15 +22,26 @@ from loom.target.low_descriptors import Descriptor
 _INTEGER_WIDTHS = (8, 16, 32, 64)
 
 
-def _extension_descriptor_key(
+def extend_low_lanes(
+    program: SimdProgram,
+    result_name: str | None,
     source_bit_count: int,
     result_bit_count: int,
     signedness: str,
-) -> str:
-    return (
-        f"wasm.i{result_bit_count}x{128 // result_bit_count}.extend_low_"
-        f"i{source_bit_count}x{128 // source_bit_count}_{signedness}"
-    )
+) -> ValueRef:
+    """Doubles the width of the input's low lanes at each step."""
+    value = ValueRef.operand("input")
+    width = source_bit_count
+    while width < result_bit_count:
+        next_width = width * 2
+        value = program.operation(
+            result_name if next_width == result_bit_count else f"i{next_width}",
+            f"wasm.i{next_width}x{128 // next_width}.extend_low_"
+            f"i{width}x{128 // width}_{signedness}",
+            {"input": value},
+        )
+        width = next_width
+    return value
 
 
 def _extension_rule(
@@ -52,47 +61,20 @@ def _extension_rule(
         minimum_lanes=1,
         maximum_lanes=128 // result_bit_count,
     )
-    current = ValueRef.operand("input")
-    emits: list[EmitDescriptorOp] = []
-    width = source_bit_count
-    while width < result_bit_count:
-        next_width = width * 2
-        descriptor = descriptor_lookup(
-            _extension_descriptor_key(width, next_width, signedness)
-        )
-        result = (
-            ValueRef.result("result")
-            if next_width == result_bit_count
-            else ValueRef.temporary(f"i{next_width}")
-        )
-        emits.append(
-            EmitDescriptorOp(
-                descriptor=descriptor,
-                operands={"input": current},
-                results={"dst": result},
-                result_types=(
-                    None
-                    if next_width == result_bit_count
-                    else {"dst": DescriptorResultType()}
-                ),
-                form=DescriptorEmitForm.OP,
-            )
-        )
-        current = result
-        width = next_width
-
+    program = SimdProgram(descriptor_lookup)
+    extend_low_lanes(program, None, source_bit_count, result_bit_count, signedness)
     return DescriptorRule(
         source_op=(vector.vector_extsi if signedness == "s" else vector.vector_extui),
-        descriptor=emits[-1].descriptor,
+        descriptor=program.emits[-1].descriptor,
         guards=(
             type_guard("input", source_type),
             type_guard("result", result_type),
             Guard.value_static_element_count_eq("input", "result"),
         ),
-        emit=tuple(emits),
+        emit=tuple(program.emits),
         report_key=(
             "wasm.integer_extension.native"
-            if len(emits) == 1
+            if len(program.emits) == 1
             else "wasm.integer_extension.composed"
         ),
     )
