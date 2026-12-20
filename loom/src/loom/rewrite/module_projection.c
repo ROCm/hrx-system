@@ -191,10 +191,14 @@ iree_status_t loom_ir_module_clone(
     const loom_symbol_t* source_symbol =
         &source_module->symbols.entries[source_symbol_id];
     loom_string_id_t target_name_id = LOOM_STRING_ID_INVALID;
-    status = loom_module_intern_string(
-        target_module,
-        loom_string_table_get(&source_module->strings, source_symbol->name_id),
-        &target_name_id);
+    // Preserve vacant slots so externally bound symbol IDs remain stable.
+    if (source_symbol->name_id != LOOM_STRING_ID_INVALID) {
+      status = loom_module_intern_string(
+          target_module,
+          loom_string_table_get(&source_module->strings,
+                                source_symbol->name_id),
+          &target_name_id);
+    }
     loom_symbol_id_t target_symbol_id = LOOM_SYMBOL_ID_INVALID;
     if (iree_status_is_ok(status)) {
       status = loom_module_add_symbol(target_module, target_name_id,

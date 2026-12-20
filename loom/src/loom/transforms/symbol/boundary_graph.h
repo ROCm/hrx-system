@@ -72,6 +72,9 @@ typedef struct loom_refine_boundaries_function_t {
   // Cyclic functions retain their declared argument contracts.
   bool can_refine_argument_facts;
 
+  // True if all opaque buffer arguments use the same VM reference class.
+  bool uses_vm_buffer_references;
+
   // True after every return fact and forwarding summary has been collected in
   // the current round. Recursive calls cannot consume a partial summary.
   bool has_return_facts;

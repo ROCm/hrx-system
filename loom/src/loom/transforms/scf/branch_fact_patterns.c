@@ -143,14 +143,12 @@ static iree_status_t loom_branch_facts_edge_assume_set_append_predicate(
     return iree_ok_status();
   }
 
-  // The rewrite table excludes conditioned results, so a proven predicate is
-  // durable producer evidence instead of the edge fact being materialized.
-  // Consult the cumulative value and relation facts before the immediate
-  // carrier: a chain of explicit identities may divide the complete predicate
-  // set across carriers, and alternating those partial sets would requeue this
-  // branch indefinitely.
+  // The rewrite table excludes conditioned results. A predicate already
+  // established by the producer chain adds no information. A predicate the
+  // chain disproves cannot refine a reachable use. Materializing either can
+  // alternate between partial or contradictory facts on successive rewrites.
   if (loom_value_fact_table_evaluate_predicate(
-          rewriter->fact_table, &predicate) == LOOM_DECISION_TRUTH_TRUE) {
+          rewriter->fact_table, &predicate) != LOOM_DECISION_TRUTH_UNKNOWN) {
     return iree_ok_status();
   }
 

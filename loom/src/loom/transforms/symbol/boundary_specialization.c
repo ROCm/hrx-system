@@ -104,9 +104,12 @@ static iree_status_t loom_refine_boundaries_specialize_call_boundary_types(
   for (iree_host_size_t i = 0; i < operands.count; ++i) {
     loom_type_t specialized_type =
         loom_module_value_type(module, operands.values[i]);
+    // VM buffers cross calls as references regardless of storage. Views and
+    // device buffers can require distinct address or register classes.
     if (callee_info->can_refine_argument_facts &&
-        (loom_type_is_buffer(specialized_type) ||
-         loom_type_is_view(specialized_type))) {
+        (loom_type_is_view(specialized_type) ||
+         (loom_type_is_buffer(specialized_type) &&
+          !callee_info->uses_vm_buffer_references))) {
       const loom_value_facts_t value_facts =
           loom_value_fact_table_lookup(facts, operands.values[i]);
       const loom_value_fact_memory_space_t space =

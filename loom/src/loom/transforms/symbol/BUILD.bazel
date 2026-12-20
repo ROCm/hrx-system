@@ -372,6 +372,7 @@ loom_cc_library(
         "//loom/src/loom/rewrite:remap",
         "//loom/src/loom/rewrite:rewriter",
         "//loom/src/loom/rewrite:type_propagation",
+        "//loom/src/loom/target:function_version",
         "//loom/src/loom/target:pass_environment",
         "//loom/src/loom/transforms/cfg:dead_state",
         "//loom/src/loom/transforms/cleanup:canonicalizer",
