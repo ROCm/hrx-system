@@ -1294,13 +1294,15 @@ iree_status_t loom_vector_packet_legalize_store(
       loom_vector_packet_prefix_fits(&shape, /*groups=*/2);
   const bool needs_snapshot = !can_interleave || has_snapshots ||
                               has_captured_values || requires_static_slices;
-  // Price the reads and the computation separately when materializing
-  // every input would fill the register bank. A partial packet can require
-  // extra slicing or narrower registers, so keep its original budget.
+  // The component planner can defer a resident computation when its result
+  // competes with the inputs. Multiple inputs can also fill the bank alone.
+  // Keep the original budget for partial packets that may need extra slices.
   const uint32_t read_count = packetization.streamed_load_count;
   const bool bounded_snapshot =
-      loom_vector_packet_inputs_fill_registers(policy, shape.chunk_count,
-                                               read_count) &&
+      ((deferred && read_count &&
+        shape.chunk_count <= policy->packet_register_count) ||
+       loom_vector_packet_snapshots_fill_registers(policy, shape.chunk_count,
+                                                   read_count)) &&
       (uint64_t)shape.chunk_count * shape.chunk_lane_count ==
           shape.lane_count &&
       loom_vector_packet_static_operation_count_is_bounded(

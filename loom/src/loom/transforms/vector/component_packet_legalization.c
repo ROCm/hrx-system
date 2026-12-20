@@ -919,6 +919,20 @@ static iree_status_t loom_vector_component_constrain_producer_closures(
         record->candidate_bits &= retained_load.candidate_bits;
         const uint32_t first_consumer_index =
             retained_load.first_consumer_record_index - 1u;
+        loom_vector_component_record_t* first =
+            &plan->records[first_consumer_index];
+        // Independent stores can slice one native input at different widths.
+        // Matching operations keep a common partition to share work such as
+        // the F32 intermediate of F16 widening to F32 and F64.
+        if (plan->context->vector_packet_policy->packet_register_count &&
+            record->packet_terminal != first->packet_terminal &&
+            record->op->kind != first->op->kind) {
+          record->snapshot_flags |=
+              LOOM_VECTOR_COMPONENT_SNAPSHOT_MULTIPLE_TERMINALS;
+          first->snapshot_flags |=
+              LOOM_VECTOR_COMPONENT_SNAPSHOT_MULTIPLE_TERMINALS;
+          continue;
+        }
         const uint32_t consumer_root_index =
             loom_vector_component_find_producer_closure_root(plan,
                                                              record_index);
@@ -975,8 +989,8 @@ static iree_status_t loom_vector_component_constrain_producer_closures(
     loom_vector_component_record_t* root = &plan->records[root_index];
     root->candidate_bits &= record->candidate_bits;
     root->snapshot_flags |= record->snapshot_flags;
-    // The only shared value may be a load. Its consumers already joined
-    // this closure, even if no arithmetic record reaches both terminals.
+    // A common load can join these consumers even when no arithmetic
+    // record reaches both terminals.
     if (root->packet_terminal != record->packet_terminal) {
       root->snapshot_flags |= LOOM_VECTOR_COMPONENT_SNAPSHOT_MULTIPLE_TERMINALS;
     }
@@ -1505,17 +1519,23 @@ static iree_status_t loom_vector_component_select(
           LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_GROUP_NATIVE_READS) &&
       loom_vector_component_prefers_read_groups(
           policy, component, retained_load_count, first_input, result);
+  // A sole store may retire inputs as it computes the result. Shared
+  // inputs must remain available through the last consumer instead.
+  const bool resident_result =
+      op_count && component->packet_count <= policy->packet_register_count &&
+      !iree_any_bit_set(last->snapshot_flags,
+                        LOOM_VECTOR_COMPONENT_SNAPSHOT_MULTIPLE_TERMINALS);
   // Keep the authored anchor if an intervening barrier requires snapshots.
-  if (group_reads ||
-      loom_vector_packet_inputs_fill_registers(policy, component->packet_count,
-                                               retained_load_count)) {
+  if (group_reads || loom_vector_packet_snapshots_fill_registers(
+                         policy, component->packet_count,
+                         retained_load_count + resident_result)) {
     const loom_op_t* first_load = loom_value_def_op(first_input);
     const loom_op_t* store = loom_use_user_op(*loom_value_single_use(result));
     bool can_move = false;
     IREE_RETURN_IF_ERROR(loom_vector_packet_read_can_cross(
         plan->context, first_load, store, &can_move));
     if (can_move) {
-      if (group_reads) {
+      if (group_reads || resident_result) {
         component->action = LOOM_VECTOR_COMPONENT_DEFER_TO_STORE;
       }
       component->packet_lane_count = 0;
@@ -1596,10 +1616,23 @@ static iree_status_t loom_vector_component_query_packetized_store_roots(
   *out_supported = true;
   loom_vector_component_record_t* last =
       &plan->records[component->last_member_index];
+  const loom_target_vector_packet_policy_t* policy =
+      plan->context->vector_packet_policy;
+  // Budget the shared input and at least two results at this packet width.
+  // If they compete, preserve the dense input and retire each pure result
+  // at its first use. Only the computation moves, never the observation.
+  const bool retain_native_input =
+      iree_any_bit_set(last->snapshot_flags,
+                       LOOM_VECTOR_COMPONENT_SNAPSHOT_MULTIPLE_TERMINALS) &&
+      loom_vector_packet_snapshots_fill_registers(
+          policy, component->packet_count, /*snapshot_count=*/3u);
+  if (retain_native_input) {
+    *out_shared_partition = LOOM_VECTOR_PACKET_LOAD_NATIVE;
+  }
   const bool group_transfers =
       component->packet_count > LOOM_VECTOR_PACKET_TRANSFER_GROUP_LIMIT &&
       iree_any_bit_set(
-          plan->context->vector_packet_policy->flags,
+          policy->flags,
           LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_GROUP_NATIVE_READS);
   uint32_t member_index = component->first_member_index;
   while (member_index != LOOM_VECTOR_COMPONENT_INDEX_INVALID) {
@@ -1608,6 +1641,8 @@ static iree_status_t loom_vector_component_query_packetized_store_roots(
     const loom_value_t* value =
         loom_module_value(plan->context->module, result);
     const bool shared = loom_vector_component_shares_snapshot(record);
+    const bool group_result =
+        value->use_count == 1 ? retain_native_input : shared && group_transfers;
     uint32_t store_count = 0;
     uint32_t native_count = 0;
     loom_vector_component_store_t first;
@@ -1633,13 +1668,14 @@ static iree_status_t loom_vector_component_query_packetized_store_roots(
       const bool native = support == LOOM_VECTOR_PACKET_MEMORY_NATIVE;
       ++store_count;
       native_count += native;
-      if (shared && group_transfers && value->use_count > 1 &&
-          user_op->parent_block == last->op->parent_block &&
+      if (group_result && user_op->parent_block == last->op->parent_block &&
           (!first.op || user_op->block_ordinal < first.op->block_ordinal)) {
         first = (loom_vector_component_store_t){
             .op = user_op,
             .member_index = member_index,
-            .group_size = native ? LOOM_VECTOR_PACKET_TRANSFER_GROUP_LIMIT : 1u,
+            .group_size = native && group_transfers
+                              ? LOOM_VECTOR_PACKET_TRANSFER_GROUP_LIMIT
+                              : 1u,
             .memory = memory,
         };
       }
@@ -1652,7 +1688,8 @@ static iree_status_t loom_vector_component_query_packetized_store_roots(
     }
     // Mixed transfers and arithmetic consumers can keep a second full
     // representation live. Equal transfers already reuse the same packets.
-    if (first.op && (mixed || value->use_count > store_count) &&
+    if (first.op &&
+        (value->use_count == 1 || mixed || value->use_count > store_count) &&
         (!last->grouped_store ||
          first.op->block_ordinal < last->grouped_store->op->block_ordinal)) {
       if (!last->grouped_store) {
@@ -1766,30 +1803,32 @@ static iree_status_t loom_vector_component_prepare_packetized_load_roots(
           plan->retained_loads != NULL &&
           plan->retained_loads[operand_ordinal].first_consumer_record_index !=
               0;
+      loom_vector_packet_load_partition_t partition =
+          LOOM_VECTOR_PACKET_LOAD_MEMORY;
+      uint32_t maximum_lane_count = 0;
       if (retained_load) {
         if (remaining_load_count == 0) {
           *out_ready = false;
           return iree_ok_status();
         }
         --remaining_load_count;
+        // Independent stores slice native memory packets. A common
+        // partition can use the arithmetic width for its input as well.
+        partition = shared_partition;
+        if (partition != LOOM_VECTOR_PACKET_LOAD_NATIVE) {
+          maximum_lane_count = component->packet_lane_count;
+          if (!loom_vector_component_shares_snapshot(record)) {
+            partition = LOOM_VECTOR_PACKET_LOAD_COMPONENT;
+          }
+        }
       }
-      if (!retained_load &&
+      if (!maximum_lane_count &&
           loom_target_legalization_has_source_vector_carrier(
               plan->context,
               loom_module_value_type(plan->context->module, operand),
               operand)) {
         continue;
       }
-      // Oversized loads retain their ordinary memory-selected packet width.
-      // A load owned by a straight-line terminal closure instead uses the
-      // component width so its packets remain directly consumable downstream.
-      const uint32_t maximum_lane_count =
-          retained_load ? component->packet_lane_count : 0;
-      const loom_vector_packet_load_partition_t partition =
-          !retained_load ? LOOM_VECTOR_PACKET_LOAD_MEMORY
-          : loom_vector_component_shares_snapshot(record)
-              ? shared_partition
-              : LOOM_VECTOR_PACKET_LOAD_COMPONENT;
       loom_vector_packet_load_selection_t selection;
       IREE_RETURN_IF_ERROR(loom_vector_packet_load_plan_select(
           plan->context, operand_op, plan->context->vector_packet_policy,

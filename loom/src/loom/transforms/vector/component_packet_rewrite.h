@@ -35,8 +35,8 @@ enum loom_vector_component_partition_e {
   LOOM_VECTOR_COMPONENT_REQUIRE_PACKETS,
 };
 
-// Register-only targets must keep the same packets for all consumers of a
-// computed result or an input load. A single terminal can stream instead.
+// Multiple terminals require an observation to outlive the first store.
+// A register-only target also retains the partition of a stored result.
 typedef uint8_t loom_vector_component_snapshot_flags_t;
 enum loom_vector_component_snapshot_flag_bits_e {
   LOOM_VECTOR_COMPONENT_SNAPSHOT_STORED = 1u << 0,

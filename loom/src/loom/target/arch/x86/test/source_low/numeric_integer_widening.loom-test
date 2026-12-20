@@ -213,59 +213,51 @@ func.def public target(@avx512) @widen_loaded_vectors_avx512(%input: buffer, %ou
 
 // ----
 low.func.def public target<x86.avx2.core>(@avx2) abi(object_function) @widen_loaded_vectors_avx2(%input: reg<x86.gpr64>, %output32: reg<x86.gpr64>, %output64: reg<x86.gpr64>) asm {
-  %59 = vmovss.load.xmm %input {disp32 = 0}
-  %60 = vmovss.load.xmm %input {disp32 = 4}
-  %61 = vmovss.load.xmm %input {disp32 = 8}
-  %62 = vmovss.load.xmm %input {disp32 = 12}
-  %63 = vmovss.load.xmm %input {disp32 = 16}
-  %64 = vmovss.load.xmm %input {disp32 = 20}
-  %65 = vmovss.load.xmm %input {disp32 = 24}
-  %66 = vmovss.load.xmm %input {disp32 = 28}
-  %67 = vpmovsxbd.xmm %59
-  %68 = vpmovsxbd.xmm %60
-  %69 = vpmovsxbd.xmm %61
-  %70 = vpmovsxbd.xmm %62
-  %71 = vpmovsxbd.xmm %63
-  %72 = vpmovsxbd.xmm %64
-  %73 = vpmovsxbd.xmm %65
-  %74 = vpmovsxbd.xmm %66
-  %75 = vpmovzxbq.ymm %59
-  %76 = vpmovzxbq.ymm %60
-  %77 = vpmovzxbq.ymm %61
-  %78 = vpmovzxbq.ymm %62
-  %79 = vpmovzxbq.ymm %63
-  %80 = vpmovzxbq.ymm %64
-  %81 = vpmovzxbq.ymm %65
-  %82 = vpmovzxbq.ymm %66
-  vmovdqu32.store.xmm %67, %output32 {disp32 = 0}
-  vmovdqu32.store.xmm %68, %output32 {disp32 = 16}
-  vmovdqu32.store.xmm %69, %output32 {disp32 = 32}
-  vmovdqu32.store.xmm %70, %output32 {disp32 = 48}
-  vmovdqu32.store.xmm %71, %output32 {disp32 = 64}
-  vmovdqu32.store.xmm %72, %output32 {disp32 = 80}
-  vmovdqu32.store.xmm %73, %output32 {disp32 = 96}
-  vmovdqu32.store.xmm %74, %output32 {disp32 = 112}
+  %67 = vmovsd.load.xmm %input {disp32 = 0}
+  %68 = vmovsd.load.xmm %input {disp32 = 8}
+  %69 = vmovsd.load.xmm %input {disp32 = 16}
+  %70 = vmovsd.load.xmm %input {disp32 = 24}
+  %71 = vpmovsxbd.ymm %67
+  %72 = vpmovsxbd.ymm %68
+  %73 = vpmovsxbd.ymm %69
+  %74 = vpmovsxbd.ymm %70
+  vmovdqu32.store.ymm %71, %output32 {disp32 = 0}
+  vmovdqu32.store.ymm %72, %output32 {disp32 = 32}
+  vmovdqu32.store.ymm %73, %output32 {disp32 = 64}
+  vmovdqu32.store.ymm %74, %output32 {disp32 = 96}
+  %75 = vpmovzxbq.ymm %67
   vmovdqu32.store.ymm %75, %output64 {disp32 = 0}
-  vmovdqu32.store.ymm %76, %output64 {disp32 = 32}
-  vmovdqu32.store.ymm %77, %output64 {disp32 = 64}
-  vmovdqu32.store.ymm %78, %output64 {disp32 = 96}
-  vmovdqu32.store.ymm %79, %output64 {disp32 = 128}
-  vmovdqu32.store.ymm %80, %output64 {disp32 = 160}
-  vmovdqu32.store.ymm %81, %output64 {disp32 = 192}
-  vmovdqu32.store.ymm %82, %output64 {disp32 = 224}
+  %76 = vpsrldq.xmm %67, 4
+  %77 = vpmovzxbq.ymm %76
+  vmovdqu32.store.ymm %77, %output64 {disp32 = 32}
+  %78 = vpmovzxbq.ymm %68
+  vmovdqu32.store.ymm %78, %output64 {disp32 = 64}
+  %79 = vpsrldq.xmm %68, 4
+  %80 = vpmovzxbq.ymm %79
+  vmovdqu32.store.ymm %80, %output64 {disp32 = 96}
+  %81 = vpmovzxbq.ymm %69
+  vmovdqu32.store.ymm %81, %output64 {disp32 = 128}
+  %82 = vpsrldq.xmm %69, 4
+  %83 = vpmovzxbq.ymm %82
+  vmovdqu32.store.ymm %83, %output64 {disp32 = 160}
+  %84 = vpmovzxbq.ymm %70
+  vmovdqu32.store.ymm %84, %output64 {disp32 = 192}
+  %85 = vpsrldq.xmm %70, 4
+  %86 = vpmovzxbq.ymm %85
+  vmovdqu32.store.ymm %86, %output64 {disp32 = 224}
   return
 }
 
 low.func.def public target<x86.avx512.core>(@avx512) abi(object_function) @widen_loaded_vectors_avx512(%input: reg<x86.gpr64>, %output32: reg<x86.gpr64>, %output64: reg<x86.gpr64>) asm {
-  %86 = avx512.vmovdqu32.load.xmm %input {disp32 = 0}
-  %87 = avx512.vmovdqu32.load.xmm %input {disp32 = 16}
-  %88 = vpmovsxwd.ymm %86
-  %89 = vpmovsxwd.ymm %87
-  %90 = avx512.vpmovzxwq.zmm.xmm %86
-  %91 = avx512.vpmovzxwq.zmm.xmm %87
-  avx512.vmovdqu32.store.ymm %88, %output32 {disp32 = 0}
-  avx512.vmovdqu32.store.ymm %89, %output32 {disp32 = 32}
-  vmovdqu32.store %90, %output64 {disp32 = 0}
-  vmovdqu32.store %91, %output64 {disp32 = 64}
+  %90 = avx512.vmovdqu32.load.xmm %input {disp32 = 0}
+  %91 = avx512.vmovdqu32.load.xmm %input {disp32 = 16}
+  %92 = vpmovsxwd.ymm %90
+  %93 = vpmovsxwd.ymm %91
+  %94 = avx512.vpmovzxwq.zmm.xmm %90
+  %95 = avx512.vpmovzxwq.zmm.xmm %91
+  avx512.vmovdqu32.store.ymm %92, %output32 {disp32 = 0}
+  avx512.vmovdqu32.store.ymm %93, %output32 {disp32 = 32}
+  vmovdqu32.store %94, %output64 {disp32 = 0}
+  vmovdqu32.store %95, %output64 {disp32 = 64}
   return
 }
