@@ -269,6 +269,7 @@ loom_cc_library(
         "memory_failure_test.cc",
         "memory_mapping_test.cc",
         "memory_query_test.cc",
+        "memory_reservation_test.cc",
         "memory_test.cc",
         "memory_test_fixture.cc",
         "virtual_pool_test.cc",
