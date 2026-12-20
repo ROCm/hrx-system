@@ -1839,6 +1839,23 @@ bool loom_vector_packet_shared_snapshot_requires_staging(
 bool loom_vector_packet_views_are_nonconflicting(
     const loom_target_legalization_context_t* context, loom_value_id_t left,
     loom_value_id_t right) {
+  if (left == right) {
+    return false;
+  }
+  const loom_view_region_table_t* regions = context->view_regions;
+  const loom_view_region_t* left_region;
+  const loom_view_region_t* right_region;
+  if (regions &&
+      loom_view_region_table_try_lookup(regions, left, &left_region) &&
+      loom_view_region_table_try_lookup(regions, right, &right_region)) {
+    return loom_view_region_roots_are_disjoint(left_region, right_region) ||
+           loom_value_fact_restrict_accesses_are_independent(
+               left_region->restrict_access, right_region->restrict_access) ||
+           loom_view_region_intervals_are_disjoint(regions, left_region,
+                                                   right_region);
+  }
+  // A view created by this rewrite may have reference facts before it has
+  // a region in the immutable address analysis.
   loom_value_fact_view_reference_t left_reference = {0};
   loom_value_fact_view_reference_t right_reference = {0};
   if (!loom_value_facts_query_view_reference(
@@ -1873,24 +1890,23 @@ bool loom_vector_packet_views_are_nonconflicting(
           left_reference.alias_scope_id != right_reference.alias_scope_id);
 }
 
-static iree_status_t loom_vector_packet_read_interval(
+iree_status_t loom_vector_packet_read_can_cross(
     loom_target_legalization_context_t* context, const loom_op_t* read,
-    const loom_op_t* consumer, loom_motion_read_interval_t* out_interval) {
+    const loom_op_t* consumer, bool* out_can_cross) {
   if (context->read_motion_barriers == NULL) {
     IREE_RETURN_IF_ERROR(loom_motion_read_barrier_table_allocate(
         context->module, context->arena, &context->read_motion_barriers));
   }
-  return loom_motion_read_barrier_table_query(context->read_motion_barriers,
-                                              read, consumer, out_interval);
-}
-
-iree_status_t loom_vector_packet_read_can_cross(
-    loom_target_legalization_context_t* context, const loom_op_t* read,
-    const loom_op_t* consumer, bool* out_can_cross) {
   loom_motion_read_interval_t interval;
-  IREE_RETURN_IF_ERROR(
-      loom_vector_packet_read_interval(context, read, consumer, &interval));
-  *out_can_cross = interval == LOOM_MOTION_READ_INTERVAL_CLEAR;
+  IREE_RETURN_IF_ERROR(loom_motion_read_barrier_table_query(
+      context->read_motion_barriers, read, consumer, &interval));
+  // Only a store can end a run of writes to its destination. A read must
+  // be independent of that entire view to cross any of those writes.
+  *out_can_cross = interval == LOOM_MOTION_READ_INTERVAL_CLEAR ||
+                   (interval == LOOM_MOTION_READ_INTERVAL_DESTINATION_WRITES &&
+                    loom_vector_packet_views_are_nonconflicting(
+                        context, loom_vector_load_view(read),
+                        loom_vector_store_view(consumer)));
   return iree_ok_status();
 }
 
@@ -1922,17 +1938,10 @@ iree_status_t loom_vector_packet_classify_memory_loads(
                                                root_op)) {
       continue;
     }
-    loom_motion_read_interval_t interval;
-    IREE_RETURN_IF_ERROR(loom_vector_packet_read_interval(
-        packetization->context, load_op, root_op, &interval));
-    // When the only intervening effects are stores to the root's view,
-    // each streamed input must be independent of *all* those writes.
-    // Matching just the final packet's address cannot establish that.
-    if (interval == LOOM_MOTION_READ_INTERVAL_CLEAR ||
-        (interval == LOOM_MOTION_READ_INTERVAL_DESTINATION_WRITES &&
-         loom_vector_packet_views_are_nonconflicting(
-             packetization->context, packetized_value->memory.address.view,
-             loom_vector_store_view(root_op)))) {
+    bool can_cross = false;
+    IREE_RETURN_IF_ERROR(loom_vector_packet_read_can_cross(
+        packetization->context, load_op, root_op, &can_cross));
+    if (can_cross) {
       packetized_value->source_mode = LOOM_VECTOR_PACKET_SOURCE_MODE_STREAMED;
       ++packetization->streamed_load_count;
     }

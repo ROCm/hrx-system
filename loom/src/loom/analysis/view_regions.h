@@ -387,6 +387,12 @@ loom_view_region_comparable_alias_scope(const loom_view_region_t* region) {
 bool loom_view_region_roots_are_disjoint(const loom_view_region_t* left,
                                          const loom_view_region_t* right);
 
+// Proves non-overlap within a common byte origin using only the retained
+// footprint bounds and affine or periodic offsets. Never allocates.
+bool loom_view_region_intervals_are_disjoint(
+    const loom_view_region_table_t* table, const loom_view_region_t* left,
+    const loom_view_region_t* right);
+
 // Proves that two ordinary memory observations cannot conflict using only
 // retained root and observation facts. Read-only pairs never conflict. A pair
 // involving a write is nonconflicting when its alias types are incompatible,

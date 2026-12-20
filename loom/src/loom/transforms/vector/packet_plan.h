@@ -464,14 +464,15 @@ bool loom_vector_packet_shared_snapshot_requires_staging(
     loom_vector_packetization_t* packetization,
     const loom_vector_packet_shape_t* shape, const loom_op_t* root_op);
 
-// Proves independence of the entire read/write pair from indexed origin,
-// restrict, memory-space, and noalias facts. No per-transfer coordinates
-// enter the proof.
+// Proves independence of entire views from their indexed byte intervals,
+// storage roots, and restrict associations. Individual transfer coordinates
+// cannot justify moving a read across earlier writes to the same destination.
 bool loom_vector_packet_views_are_nonconflicting(
     const loom_target_legalization_context_t* context, loom_value_id_t left,
     loom_value_id_t right);
 
-// Requires an interval free of ordering effects, independent of the address.
+// Tests whether an ordinary vector.load can reach the consumer through the
+// indexed barriers, including independent writes to a vector.store's view.
 iree_status_t loom_vector_packet_read_can_cross(
     loom_target_legalization_context_t* context, const loom_op_t* read,
     const loom_op_t* consumer, bool* out_can_cross);

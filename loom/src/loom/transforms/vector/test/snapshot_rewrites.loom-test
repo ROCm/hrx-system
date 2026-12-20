@@ -668,3 +668,51 @@ func.def @add_split_store(%data: view<385xf16>) {
   }
   func.return
 }
+
+// ====
+
+// RUN: pass target=spirv:vulkan1.3+bda target-legalize{mode=eager},canonicalize,dce
+
+// These three views tile one buffer at a dynamic byte offset. Both inputs
+// can cross the earlier scalar write and stream directly into the third view.
+func.def @adjacent_views(%data: buffer, %base: offset, %last: i32) {
+  %bytes = index.constant 384 : offset
+  %rhs = index.add %base, %bytes : offset
+  %dst = index.add %rhs, %bytes : offset
+  %a = buffer.view %data[%base] : buffer -> view<96xi32>
+  %b = buffer.view %data[%rhs] : buffer -> view<96xi32>
+  %out = buffer.view %data[%dst] : buffer -> view<97xi32>
+  %x = vector.load %a[0] : view<96xi32> -> vector<96xi32>
+  %y = vector.load %b[0] : view<96xi32> -> vector<96xi32>
+  view.store %last, %out[96] : i32, view<97xi32>
+  %sum = vector.addi %x, %y : vector<96xi32>
+  vector.store %sum, %out[0] : vector<96xi32>, view<97xi32>
+  func.return
+}
+
+// ----
+func.def @adjacent_views(%data: buffer, %base: offset, %last: i32) {
+  %bytes = index.constant 384 : offset
+  %rhs = index.add %base, %bytes : offset
+  %dst = index.add %rhs, %bytes : offset
+  %a = buffer.view %data[%base] : buffer -> view<96xi32>
+  %b = buffer.view %data[%rhs] : buffer -> view<96xi32>
+  %out = buffer.view %data[%dst] : buffer -> view<97xi32>
+  view.store %last, %out[96] : i32, view<97xi32>
+  %12 = index.constant 0 : index
+  %13 = index.constant 96 : index
+  %14 = index.constant 8 : index
+  scf.for %15 = [%12 to %13 step %14] {
+    %16 = vector.load %a[%15] : view<96xi32> -> vector<4xi32>
+    %17 = vector.load %b[%15] : view<96xi32> -> vector<4xi32>
+    %18 = vector.addi %16, %17 : vector<4xi32>
+    %19 = index.constant 4 : index
+    %20 = index.add %15, %19 : index
+    %21 = vector.load %a[%20] : view<96xi32> -> vector<4xi32>
+    %22 = vector.load %b[%20] : view<96xi32> -> vector<4xi32>
+    %23 = vector.addi %21, %22 : vector<4xi32>
+    vector.store %18, %out[%15] : vector<4xi32>, view<97xi32>
+    vector.store %23, %out[%20] : vector<4xi32>, view<97xi32>
+  }
+  func.return
+}
