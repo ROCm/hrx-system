@@ -187,6 +187,10 @@ loom_aie2p_encoded_slot_t loom_aie2p_encoding_instruction_base(
 // Returns the architectural NOP for a legal slot in a selected packet.
 loom_aie2p_encoded_slot_t loom_aie2p_encoding_slot_nop(loom_aie2p_slot_t slot);
 
+// Forms one all-idle packet of an even byte length from 2 through 16.
+void loom_aie2p_encoding_idle_bundle(uint8_t byte_length,
+                                     loom_aie2p_decoded_bundle_t* out_bundle);
+
 // Decodes the fields of a known instruction form. |out_field_value_count| is
 // always populated with the required count when non-NULL.
 iree_status_t loom_aie2p_encoding_unpack_instruction(

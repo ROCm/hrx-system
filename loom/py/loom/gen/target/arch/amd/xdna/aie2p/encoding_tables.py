@@ -204,7 +204,12 @@ def _emit_encoding_tables() -> str:
     bundle_field_lines: list[str] = []
     bundle_layout_lines = ["    {.fixed_mask = {0}},"]
     bundle_index_lines: list[str] = []
+    idle_formats: dict[int, tuple[int, int]] = {}
     for format_id, bundle_format in enumerate(bundle_formats, start=1):
+        # Prefer the fewest physical slots when widening an idle cycle.
+        width = bundle_format.bit_count // 8
+        idle = (len(bundle_format.fields), format_id)
+        idle_formats[width] = min(idle_formats.get(width, idle), idle)
         field_offset = len(bundle_field_lines)
         if field_offset > 0xFFFF:
             raise ValueError("bundle field table exceeds uint16 offsets")
@@ -235,6 +240,9 @@ def _emit_encoding_tables() -> str:
         )
     if len(bundle_field_lines) > 0xFFFF:
         raise ValueError("bundle field table exceeds uint16 rows")
+    idle_widths = range(2, MAX_PACKET_BYTES + 1, 2)
+    if set(idle_widths) != idle_formats.keys():
+        raise ValueError("idle packets must cover each two-byte increment through a full fetch group")
 
     slot_bit_count_lines = [f"    [{_slot_c_id(slot)}] = {SLOT_BIT_COUNTS[slot]}," for slot in slot_order]
     nops = tuple(instructions[instruction_ids[name] - 1] for name in ("NOP", "NOPA", "NOPB", "NOPM", "NOPS", "NOPV", "NOPX", "NOPXM"))
@@ -356,6 +364,10 @@ def _emit_encoding_tables() -> str:
         f"static const uint{8 if len(bundle_formats) <= 255 else 16}_t",
         "    kLoomAie2pBundleFormatsByMask[1u << (LOOM_AIE2P_SLOT_COUNT - 1)] = {",
         *bundle_index_lines,
+        "};",
+        "",
+        f"static const uint{8 if len(bundle_formats) <= 255 else 16}_t kLoomAie2pIdleFormats[] = {{",
+        "    " + ", ".join(str(idle_formats[width][1]) for width in idle_widths) + ",",
         "};",
         "",
         "static const uint16_t kLoomAie2pInstructionSearchOrder[] = {",

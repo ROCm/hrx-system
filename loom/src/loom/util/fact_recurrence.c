@@ -225,6 +225,14 @@ static bool loom_value_fact_recurrence_translation(
     case LOOM_OP_INDEX_ADD:
     case LOOM_OP_SCALAR_ADDI:
       break;
+    case LOOM_OP_SCALAR_XORI:
+      // Modular addition in the one-bit carrier canonicalizes to XOR.
+      if (loom_type_element_type(loom_module_value_type(
+              builder->module, loom_scalar_xori_result(op))) !=
+          LOOM_SCALAR_TYPE_I1) {
+        return false;
+      }
+      break;
     case LOOM_OP_INDEX_SUB:
     case LOOM_OP_SCALAR_SUBI:
       subtract = true;
@@ -405,6 +413,16 @@ iree_status_t loom_value_fact_recurrence_set_build(
   }
   iree_arena_deinitialize(&scratch_arena);
   return status;
+}
+
+bool loom_value_fact_recurrence_increments_by_one(
+    const loom_value_fact_recurrence_t* recurrence) {
+  if (!recurrence || recurrence->step_count != 1) {
+    return false;
+  }
+  const loom_value_fact_recurrence_step_t* step = &recurrence->steps[0];
+  return step->increment.is_literal &&
+         step->increment.literal == (step->subtract ? -1 : 1);
 }
 
 static bool loom_value_fact_recurrence_fits(

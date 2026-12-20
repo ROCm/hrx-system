@@ -9,6 +9,90 @@
 #include "loom/codegen/low/loop_execution.h"
 #include "loom/ir/module.h"
 
+// Selects the allocated word and returns true when zero means true.
+// Restrict comparison folding to a single-use result and an otherwise
+// empty block so no intervening instruction can overwrite the input.
+static bool loom_aie_select_word_test(loom_aie_branch_forms_t forms,
+                                      const loom_low_schedule_table_t* schedule,
+                                      const loom_low_packet_view_t* terminator,
+                                      loom_aie_branches_t* branches) {
+  branches->condition_value_ordinal =
+      loom_low_schedule_node_const_operand_ordinals(terminator->node)[0];
+  const uint32_t block = terminator->node->block_index;
+  if (schedule->blocks[block].scheduled_node_count != 2) {
+    return false;
+  }
+  const loom_low_packet_view_t test =
+      loom_low_packet_at_block_ordinal(schedule, block, 0);
+  if (test.descriptor_ordinal != forms.eqz &&
+      test.descriptor_ordinal != forms.nez) {
+    return false;
+  }
+  const loom_value_id_t result = loom_op_results(test.node->op)[0];
+  const loom_value_t* value = loom_module_value(schedule->module, result);
+  if (result != loom_low_cond_br_condition(terminator->node->op) ||
+      !loom_value_has_single_use(value) ||
+      loom_value_has_attribute_uses(value) ||
+      loom_module_value_has_type_uses(schedule->module, result)) {
+    return false;
+  }
+  branches->condition_value_ordinal =
+      loom_low_schedule_node_const_operand_ordinals(test.node)[0];
+  branches->folded_compare = true;
+  return test.descriptor_ordinal == forms.eqz;
+}
+
+loom_aie_branches_t loom_aie_select_branches(
+    loom_aie_branch_forms_t forms, const loom_low_schedule_table_t* schedule,
+    const loom_low_packet_view_t* terminator,
+    const loom_aie_branches_t* previous) {
+  const loom_op_t* op = terminator->node->op;
+  const uint16_t block = (uint16_t)terminator->node->block_index;
+  const uint16_t next = block + 1;
+  loom_aie_branches_t branches = {0};
+  uint16_t target;
+  if (loom_low_cond_br_isa(op)) {
+    const uint16_t taken = (uint16_t)loom_low_packet_block_index(
+        schedule, loom_low_cond_br_true_dest(op));
+    target = (uint16_t)loom_low_packet_block_index(
+        schedule, loom_low_cond_br_false_dest(op));
+    if (taken != target) {
+      const bool inverted =
+          loom_aie_select_word_test(forms, schedule, terminator, &branches);
+      if (taken == next) {
+        branches.values[branches.count++] =
+            (loom_aie_branch_t){inverted ? forms.nonzero : forms.zero, target};
+        return branches;
+      }
+      branches.values[branches.count++] =
+          (loom_aie_branch_t){inverted ? forms.zero : forms.nonzero, taken};
+    }
+  } else {
+    target = (uint16_t)loom_low_packet_block_index(schedule,
+                                                   loom_direct_branch_dest(op));
+    // In [test, body, exit] order the test jumps over the body on entry.
+    // After the body's edge copies, its complement jumps straight back
+    // to the body. All other header work must run on every visit.
+    if (target + 1 == block && previous->count == 1 &&
+        previous->values[0].target_block_index == next &&
+        previous->values[0].descriptor_ordinal != forms.direct &&
+        (previous->folded_compare ||
+         schedule->blocks[target].scheduled_node_count == 1)) {
+      branches.condition_value_ordinal = previous->condition_value_ordinal;
+      branches.values[branches.count++] = (loom_aie_branch_t){
+          previous->values[0].descriptor_ordinal == forms.zero ? forms.nonzero
+                                                               : forms.zero,
+          block};
+      return branches;
+    }
+  }
+  if (target != next) {
+    branches.values[branches.count++] =
+        (loom_aie_branch_t){forms.direct, target};
+  }
+  return branches;
+}
+
 // A hardware loop skips every evaluation of the header, including the last.
 // Block arguments survive through the preheader and latch edge copies. Only
 // the header's own instructions and the values they define disappear.

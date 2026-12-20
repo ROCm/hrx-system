@@ -74,6 +74,8 @@ typedef struct loom_aie2p_bundle_plan_builder_t {
   const loom_low_schedule_model_t* schedule_model;
   // Analysis-selected route for each allocation move.
   const loom_aie2p_move_route_id_t* move_route_ids_by_move;
+  // Selected control transfers and predicate assignments in block order.
+  const loom_aie2p_block_analysis_t* blocks;
   // Arena-backed bundle storage owned by the final plan.
   loom_aie2p_planned_bundle_t* bundles;
   // Number of records available in |bundles|.
@@ -283,8 +285,11 @@ static uint16_t loom_aie2p_bundle_plan_resolve_instruction_register(
   } else if (iree_any_bit_set(
                  slot->flags,
                  LOOM_AIE2P_PLANNED_SLOT_FLAG_STRUCTURAL_CONTROL)) {
-    assignment = loom_low_packet_operand_assignment(&builder->frame->allocation,
-                                                    &packet, 0);
+    assignment = loom_low_allocation_assignment_for_value_ordinal(
+        &builder->frame->allocation,
+        builder->blocks[packet.node->block_index]
+            .branches.condition_value_ordinal,
+        NULL);
   } else {
     assignment = loom_low_packet_descriptor_operand_assignment(
         &builder->frame->allocation, &packet, operand_index);
@@ -537,7 +542,7 @@ static uint64_t loom_aie2p_bundle_plan_quiescent_cycle(
 }
 
 // Appends an already admitted packet in chronological native issue order.
-static iree_status_t loom_aie2p_bundle_plan_append_bundle(
+static void loom_aie2p_bundle_plan_append_bundle(
     loom_aie2p_bundle_plan_builder_t* builder, uint32_t logical_issue_cycle,
     iree_host_size_t slot_start, iree_host_size_t slot_count,
     loom_aie2p_bundle_format_id_t format, uint32_t issue_cycle) {
@@ -561,10 +566,9 @@ static iree_status_t loom_aie2p_bundle_plan_append_bundle(
       builder->slots[slot_start].encoded_slot.slot == LOOM_AIE2P_SLOT_NOP;
   builder->trailing_nop_byte_length =
       is_nop ? builder->trailing_nop_byte_length + byte_length : 0;
-  return iree_ok_status();
 }
 
-// Control and padding packets follow a closed native window. Their source
+// Control packets follow a closed native window. Their source
 // dependency constrains retirement, while register reads constrain issue.
 static iree_status_t loom_aie2p_bundle_plan_append_single_slot(
     loom_aie2p_bundle_plan_builder_t* builder, uint32_t logical_issue_cycle,
@@ -587,8 +591,9 @@ static iree_status_t loom_aie2p_bundle_plan_append_single_slot(
                                           issue_cycle);
   }
   loom_aie2p_bundle_plan_record_writes(builder, builder->instructions, 1);
-  return loom_aie2p_bundle_plan_append_bundle(
-      builder, logical_issue_cycle, slot_start, 1, format, issue_cycle);
+  loom_aie2p_bundle_plan_append_bundle(builder, logical_issue_cycle, slot_start,
+                                       1, format, issue_cycle);
+  return iree_ok_status();
 }
 
 // Returns true when the preceding issue position already established this
@@ -736,9 +741,9 @@ static iree_status_t loom_aie2p_bundle_plan_flush_pending(
                                          pending->slots[retained_index],
                                          pending->realizations[retained_index]);
     }
-    IREE_RETURN_IF_ERROR(loom_aie2p_bundle_plan_append_bundle(
-        builder, pending->logical_issue_cycle, slot_start, retained_slot_count,
-        format, cycle));
+    loom_aie2p_bundle_plan_append_bundle(builder, pending->logical_issue_cycle,
+                                         slot_start, retained_slot_count,
+                                         format, cycle);
   }
   loom_aie2p_bundle_plan_advance(builder, end_cycle);
   return iree_ok_status();
@@ -795,21 +800,28 @@ static iree_status_t loom_aie2p_bundle_plan_admit_instruction(
   return iree_ok_status();
 }
 
-static iree_status_t loom_aie2p_bundle_plan_append_nop_bundle(
-    loom_aie2p_bundle_plan_builder_t* builder, uint32_t logical_issue_cycle) {
-  const iree_host_size_t slot_start = loom_aie2p_bundle_plan_append_slot(
-      builder,
-      (loom_aie2p_planned_slot_t){
-          .encoded_slot =
-              loom_aie2p_bundle_encoding_encode_structural_descriptor(
-                  builder->descriptor_set, AIE2P_CORE_DESCRIPTOR_REF_NOP),
-          .scheduled_packet_index = LOOM_AIE2P_BUNDLE_PLAN_PACKET_NONE,
-          .flags = LOOM_AIE2P_PLANNED_SLOT_FLAG_SYNTHETIC_NOP,
-      },
-      (loom_aie2p_slot_realization_t){.descriptor_ordinal =
-                                          AIE2P_CORE_DESCRIPTOR_REF_NOP});
-  return loom_aie2p_bundle_plan_append_single_slot(builder, logical_issue_cycle,
-                                                   slot_start);
+// Store an idle row only where alignment needs a concrete packet. It has
+// neither register events nor resource reservations.
+static void loom_aie2p_bundle_plan_append_idle(
+    loom_aie2p_bundle_plan_builder_t* builder, uint32_t logical_issue_cycle,
+    uint8_t byte_length) {
+  loom_aie2p_decoded_bundle_t idle;
+  loom_aie2p_encoding_idle_bundle(byte_length, &idle);
+  const iree_host_size_t slot_start = builder->slot_count;
+  for (uint8_t i = 0; i < idle.slot_count; ++i) {
+    loom_aie2p_bundle_plan_append_slot(
+        builder,
+        (loom_aie2p_planned_slot_t){
+            .encoded_slot = idle.slots[i],
+            .scheduled_packet_index = LOOM_AIE2P_BUNDLE_PLAN_PACKET_NONE,
+            .flags = LOOM_AIE2P_PLANNED_SLOT_FLAG_SYNTHETIC_NOP,
+        },
+        (loom_aie2p_slot_realization_t){.descriptor_ordinal =
+                                            AIE2P_CORE_DESCRIPTOR_REF_NOP});
+  }
+  loom_aie2p_bundle_plan_append_bundle(builder, logical_issue_cycle, slot_start,
+                                       idle.slot_count, idle.format,
+                                       builder->next_issue_cycle);
 }
 
 static iree_status_t loom_aie2p_bundle_plan_try_place_control(
@@ -957,7 +969,7 @@ static iree_status_t loom_aie2p_bundle_plan_try_place_control(
 
 static loom_aie2p_encoded_slot_t loom_aie2p_bundle_plan_encode_branch(
     const loom_aie2p_bundle_plan_builder_t* builder,
-    uint32_t scheduled_packet_index, uint32_t descriptor_ordinal) {
+    uint32_t condition_value_ordinal, uint32_t descriptor_ordinal) {
   const loom_low_descriptor_t* descriptor =
       &builder->descriptor_set->descriptors[descriptor_ordinal];
   IREE_ASSERT(loom_low_descriptor_layout(builder->descriptor_set, descriptor)
@@ -967,12 +979,9 @@ static loom_aie2p_encoded_slot_t loom_aie2p_bundle_plan_encode_branch(
   if (descriptor->operand_count != 0) {
     IREE_ASSERT(descriptor->operand_count == 1 &&
                 "AIE2P conditional branch must carry one condition");
-    const loom_low_packet_view_t packet =
-        loom_low_packet_at(&builder->frame->schedule, scheduled_packet_index);
-    IREE_ASSERT(loom_low_cond_br_isa(packet.node->op));
     const loom_low_allocation_assignment_t* condition_assignment =
-        loom_low_packet_operand_assignment(&builder->frame->allocation, &packet,
-                                           0);
+        loom_low_allocation_assignment_for_value_ordinal(
+            &builder->frame->allocation, condition_value_ordinal, NULL);
     IREE_ASSERT(condition_assignment != NULL &&
                 condition_assignment->location_kind ==
                     LOOM_LOW_ALLOCATION_LOCATION_PHYSICAL_REGISTER &&
@@ -1310,8 +1319,7 @@ static iree_status_t loom_aie2p_bundle_plan_append_call(
   IREE_ASSERT_LE(loom_low_physical_issue_quiescent_cycle(&builder->issue),
                  continuation_cycle);
   while (builder->next_issue_cycle < continuation_cycle) {
-    IREE_RETURN_IF_ERROR(
-        loom_aie2p_bundle_plan_append_nop_bundle(builder, logical_issue_cycle));
+    loom_aie2p_bundle_plan_append_idle(builder, logical_issue_cycle, 2);
   }
 
   // The closed call window is semantically complete. Alignment may shift the
@@ -1398,13 +1406,8 @@ static iree_status_t loom_aie2p_bundle_plan_append_control(
   }
   if (control_placed) {
     *out_bundle_index = (uint32_t)candidate;
-    if (!close_delay_window) {
-      return iree_ok_status();
-    }
-    const uint64_t required_cycle = candidate_cycle + control_cycles;
-    while (builder->next_issue_cycle < required_cycle) {
-      IREE_RETURN_IF_ERROR(loom_aie2p_bundle_plan_append_nop_bundle(
-          builder, logical_issue_cycle));
+    if (close_delay_window) {
+      loom_aie2p_bundle_plan_advance(builder, candidate_cycle + control_cycles);
     }
     return iree_ok_status();
   }
@@ -1424,34 +1427,39 @@ static iree_status_t loom_aie2p_bundle_plan_append_control(
   IREE_RETURN_IF_ERROR(loom_aie2p_bundle_plan_append_single_slot(
       builder, logical_issue_cycle, control_slot_start));
   if (close_delay_window) {
-    for (uint8_t i = 0; i < delay_slot_count; ++i) {
-      IREE_RETURN_IF_ERROR(loom_aie2p_bundle_plan_append_nop_bundle(
-          builder, logical_issue_cycle));
-    }
+    loom_aie2p_bundle_plan_advance(
+        builder, (uint64_t)builder->next_issue_cycle + delay_slot_count);
   }
   return iree_ok_status();
 }
 
-static iree_status_t loom_aie2p_bundle_plan_align_next_block(
+static uint32_t loom_aie2p_bundle_plan_align_next_block(
     loom_aie2p_bundle_plan_builder_t* builder, uint32_t logical_issue_cycle,
-    loom_aie2p_block_alignment_t alignment, uint32_t* out_byte_offset) {
+    loom_aie2p_block_alignment_t alignment) {
   // Reuse an aligned address in the existing NOP tail without removing the
   // cycles needed by the predecessor. A taken edge executes only those NOPs
   // before reaching this block; fallthrough keeps its original retirement gap.
-  const iree_host_size_t aligned_offset = builder->encoded_byte_length & ~15u;
-  if (alignment == LOOM_AIE2P_BLOCK_ALIGNMENT_NOP_PREFIX &&
-      builder->encoded_byte_length - aligned_offset <=
-          builder->trailing_nop_byte_length) {
-    *out_byte_offset = (uint32_t)aligned_offset;
-    return iree_ok_status();
+  const uint32_t address = (uint32_t)builder->encoded_byte_length;
+  const uint32_t offset = address % LOOM_AIE2P_BUNDLE_ALIGNMENT_BOUNDARY_BYTES;
+  if (!offset || (alignment == LOOM_AIE2P_BLOCK_ALIGNMENT_NOP_PREFIX &&
+                  offset <= builder->trailing_nop_byte_length)) {
+    return address - offset;
   }
-  IREE_ASSERT_EQ(builder->encoded_byte_length & 1u, 0u);
-  while ((builder->encoded_byte_length & 15u) != 0) {
-    IREE_RETURN_IF_ERROR(
-        loom_aie2p_bundle_plan_append_nop_bundle(builder, logical_issue_cycle));
+  // A single wide idle covers the gap. When the preceding block ended in
+  // an implicit drain, replace its last short NOP at the same issue cycle.
+  uint8_t width =
+      (uint8_t)(LOOM_AIE2P_BUNDLE_ALIGNMENT_BOUNDARY_BYTES - offset);
+  if (builder->next_issue_cycle > builder->block_issue_cycle &&
+      builder->bundle_count &&
+      builder->bundles[builder->bundle_count - 1].issue_cycle + 1 <
+          builder->next_issue_cycle) {
+    --builder->next_issue_cycle;
+    builder->encoded_byte_length -= 2;
+    builder->trailing_nop_byte_length -= 2;
+    width += 2;
   }
-  *out_byte_offset = (uint32_t)builder->encoded_byte_length;
-  return iree_ok_status();
+  loom_aie2p_bundle_plan_append_idle(builder, logical_issue_cycle, width);
+  return (uint32_t)builder->encoded_byte_length;
 }
 
 static iree_status_t loom_aie2p_bundle_plan_append_terminator(
@@ -1497,7 +1505,7 @@ static iree_status_t loom_aie2p_bundle_plan_append_terminator(
     const loom_aie_branch_t* branch = &block_analysis->branches.values[i];
     const loom_aie2p_encoded_slot_t encoded_branch =
         loom_aie2p_bundle_plan_encode_branch(
-            builder, block_analysis->terminator_packet_index,
+            builder, block_analysis->branches.condition_value_ordinal,
             branch->descriptor_ordinal);
     uint32_t bundle_index = 0;
     // A second branch follows the first branch's complete delay window.
@@ -1794,7 +1802,8 @@ static iree_status_t loom_aie2p_bundle_plan_append_block_packets(
     const loom_aie2p_block_analysis_t* block_analysis) {
   const loom_low_schedule_block_t* block =
       &builder->frame->schedule.blocks[block_index];
-  for (uint32_t ordinal = 0; ordinal < block->scheduled_node_count; ++ordinal) {
+  for (uint32_t ordinal = block_analysis->branches.folded_compare;
+       ordinal < block->scheduled_node_count; ++ordinal) {
     const loom_low_packet_view_t packet = loom_low_packet_at_block_ordinal(
         &builder->frame->schedule, block_index, ordinal);
     if (packet.packet_index == block_analysis->terminator_packet_index) {
@@ -1953,8 +1962,8 @@ static iree_status_t loom_aie2p_bundle_plan_try_append_hardware_loop_impl(
       loom_low_physical_issue_source_ready_cycle(
           &builder->issue, body_analysis->terminator_packet_index);
   while (builder->next_issue_cycle < semantic_ready_cycle) {
-    IREE_RETURN_IF_ERROR(loom_aie2p_bundle_plan_append_nop_bundle(
-        builder, body_analysis->terminator_issue_cycle));
+    loom_aie2p_bundle_plan_append_idle(
+        builder, body_analysis->terminator_issue_cycle, 2);
   }
   if (builder->bundle_count == body_bundle_start) {
     loom_aie2p_bundle_plan_restore_hardware_loop(builder, snapshot, loop);
@@ -1966,8 +1975,8 @@ static iree_status_t loom_aie2p_bundle_plan_try_append_hardware_loop_impl(
     const uint64_t quiescent_cycle =
         loom_low_physical_issue_quiescent_cycle(&builder->issue);
     while (builder->next_issue_cycle < quiescent_cycle) {
-      IREE_RETURN_IF_ERROR(loom_aie2p_bundle_plan_append_nop_bundle(
-          builder, body_analysis->terminator_issue_cycle));
+      loom_aie2p_bundle_plan_append_idle(
+          builder, body_analysis->terminator_issue_cycle, 2);
     }
   }
   const iree_host_size_t loop_end_bundle_index = builder->bundle_count - 1u;
@@ -2116,39 +2125,21 @@ static iree_status_t loom_aie2p_bundle_plan_build_impl(
   }
   const loom_low_descriptor_set_t* descriptor_set =
       frame->target.descriptor_set;
-  iree_host_size_t alignment_bundle_capacity = 0;
-  if (frame->schedule.block_count > 1) {
-    const iree_host_size_t boundary_count = frame->schedule.block_count - 1u;
-    const uint8_t nop_byte_length =
-        loom_aie2p_bundle_encoding_single_slot_byte_length(
-            descriptor_set, AIE2P_CORE_DESCRIPTOR_REF_NOP);
-    IREE_ASSERT(nop_byte_length != 0 && nop_byte_length < 16u &&
-                16u % nop_byte_length == 0 &&
-                "standalone AIE2P NOP must reach block alignment");
-    const iree_host_size_t maximum_boundary_nop_count =
-        16u / nop_byte_length - 1u;
-    if (boundary_count > IREE_HOST_SIZE_MAX / maximum_boundary_nop_count) {
-      return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
-                              "AIE2P block alignment capacity exceeds host "
-                              "size");
-    }
-    alignment_bundle_capacity = boundary_count * maximum_boundary_nop_count;
-  }
   iree_host_size_t bundle_capacity = frame->schedule.scheduled_node_count;
   if (!iree_host_size_checked_add(bundle_capacity, analysis.move_slot_count,
                                   &bundle_capacity) ||
       !iree_host_size_checked_add(bundle_capacity,
                                   analysis.control_bundle_capacity,
                                   &bundle_capacity) ||
-      !iree_host_size_checked_add(bundle_capacity, alignment_bundle_capacity,
+      !iree_host_size_checked_add(bundle_capacity, analysis.aligned_block_count,
                                   &bundle_capacity)) {
     return iree_make_status(
         IREE_STATUS_OUT_OF_RANGE,
         "AIE2P bundle-plan storage capacity exceeds host size");
   }
   // Scheduled nodes and native allocation route steps contribute one slot each.
-  // Control capacity reserves one slot per issue position; call alignment may
-  // fill every remaining physical slot in all six retained JL packets.
+  // Alignment may fill every remaining slot in a jump target's idle packet
+  // or in the six packets of a closed call window.
   iree_host_size_t call_alignment_slot_capacity = 0;
   if (!iree_host_size_checked_mul(
           analysis.call_fixup_count,
@@ -2160,7 +2151,12 @@ static iree_status_t loom_aie2p_bundle_plan_build_impl(
         "AIE2P call-alignment slot capacity exceeds host size");
   }
   iree_host_size_t slot_capacity = bundle_capacity;
-  if (!iree_host_size_checked_add(slot_capacity, call_alignment_slot_capacity,
+  if (!iree_host_size_checked_add(
+          slot_capacity,
+          analysis.aligned_block_count *
+              (LOOM_AIE2P_ENCODING_MAX_BUNDLE_SLOT_COUNT - 1u),
+          &slot_capacity) ||
+      !iree_host_size_checked_add(slot_capacity, call_alignment_slot_capacity,
                                   &slot_capacity)) {
     return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
                             "AIE2P slot capacity exceeds host size");
@@ -2192,6 +2188,7 @@ static iree_status_t loom_aie2p_bundle_plan_build_impl(
       .descriptor_set = descriptor_set,
       .schedule_model = frame->schedule.target.schedule_model,
       .move_route_ids_by_move = analysis.move_route_ids_by_move,
+      .blocks = analysis.blocks,
       .bundle_capacity = bundle_capacity,
       .slot_capacity = slot_capacity,
       .storage_fixups = analysis.storage_fixups,
@@ -2294,12 +2291,12 @@ static iree_status_t loom_aie2p_bundle_plan_build_impl(
     uint32_t block_byte_offset = (uint32_t)builder.encoded_byte_length;
     const loom_aie2p_block_alignment_t alignment = block_analysis->alignment;
     if (alignment != LOOM_AIE2P_BLOCK_ALIGNMENT_NONE) {
-      IREE_RETURN_IF_ERROR(loom_aie2p_bundle_plan_align_next_block(
+      block_byte_offset = loom_aie2p_bundle_plan_align_next_block(
           &builder,
           block_index == 0
               ? 0
               : analysis.blocks[block_index - 1u].terminator_issue_cycle,
-          alignment, &block_byte_offset));
+          alignment);
     }
     loom_aie2p_bundle_plan_begin_block(&builder, block_index,
                                        block_byte_offset);

@@ -32,6 +32,8 @@ enum loom_value_fact_induction_flag_bits_e {
   // The header guard compares the next state produced by the backedge update
   // instead of the current header argument.
   LOOM_VALUE_FACT_INDUCTION_GUARD_USES_NEXT = 1u << 3,
+  // In a two-state structured loop the other argument counts cleared bits.
+  LOOM_VALUE_FACT_INDUCTION_COUNTS_BITS = 1u << 4,
 };
 typedef uint8_t loom_value_fact_induction_flags_t;
 
@@ -41,14 +43,15 @@ enum loom_value_fact_induction_update_e {
   LOOM_VALUE_FACT_INDUCTION_UPDATE_ADDITIVE = 0,
   // Logically shift right by an invariant amount while the state is nonzero.
   LOOM_VALUE_FACT_INDUCTION_UPDATE_SHRUI_TO_ZERO = 1,
+  // Clear one low set bit of the nonzero state on every backedge.
+  LOOM_VALUE_FACT_INDUCTION_UPDATE_CLEAR_LOWEST_BIT = 2,
 };
 typedef uint8_t loom_value_fact_induction_update_t;
 
 // A recognized header-tested recurrence. Its inputs are invariant within the
 // loop. An additive guard may observe either the current header value or the
-// next state produced by the same update; a logical-shift guard observes the
-// current state. Additional exits preserve its iteration bound, not an exact
-// count.
+// next state produced by the same update. Bit recurrences test the current
+// state for zero. Additional exits preserve only the iteration bound.
 // The owning fact solver refreshes this equation after semantic edits; numeric
 // queries consume current table entries, never cached counts.
 typedef struct loom_value_fact_induction_t {
@@ -58,11 +61,11 @@ typedef struct loom_value_fact_induction_t {
   loom_value_id_t next_value;
   // Value entering the header from outside the loop.
   loom_value_fact_recurrence_operand_t initial_value;
-  // Invariant operand tested by the header guard. Logical-shift recurrences
-  // retain the literal zero establishing their nonzero continuation guard.
+  // Invariant operand tested by the header guard. Bit recurrences retain
+  // the literal zero establishing their nonzero continuation guard.
   loom_value_fact_recurrence_operand_t bound;
-  // Invariant additive step or logical-right-shift amount. An absent additive
-  // step can still establish zero trips from a false entry guard.
+  // Invariant additive step or logical-right-shift amount. Bit clearing
+  // needs no step. A false entry guard alone can establish zero trips.
   loom_value_fact_recurrence_operand_t step;
   // Signedness, direction and inclusivity of an additive guard.
   loom_loop_bound_flags_t bound_flags;

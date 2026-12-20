@@ -54,6 +54,10 @@ def _loop_padding(idles: dict[str, InstructionEncoding]) -> tuple[list[tuple[int
             data.extend(packets[width])
         else:
             spans.append(spans[-1])
+    # The writer reserves one short packet for the second cycle. Check its
+    # greedy split up to a 30-byte gap plus two existing short idle packets.
+    for width in range(4, 36, 2):
+        assert width - spans[(width - 2) // 2][1] in packets
     return spans, bytes(data)
 
 

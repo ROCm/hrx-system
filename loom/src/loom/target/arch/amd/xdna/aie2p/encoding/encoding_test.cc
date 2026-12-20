@@ -275,6 +275,29 @@ TEST(EncodingTest, BundleFormatsExposeTheirPhysicalSlots) {
             0u);
 }
 
+TEST(EncodingTest, IdlePacketsCoverEveryFetchGroupWidth) {
+  for (uint8_t width = 2; width <= LOOM_AIE2P_ENCODING_MAX_PACKET_SIZE;
+       width += 2) {
+    SCOPED_TRACE(width);
+    loom_aie2p_decoded_bundle_t idle;
+    loom_aie2p_encoding_idle_bundle(width, &idle);
+    loom_aie2p_encoding_packet_t packet;
+    IREE_ASSERT_OK(loom_aie2p_encoding_pack_bundle(idle.format, idle.slots,
+                                                   idle.slot_count, &packet));
+    EXPECT_EQ(packet.data_length, width);
+    for (uint8_t i = 0; i < idle.slot_count; ++i) {
+      loom_aie2p_instruction_id_t instruction;
+      ASSERT_EQ(loom_aie2p_encoding_query_instruction_candidates(
+                    idle.slots[i].slot, idle.slots[i].value, 1, &instruction),
+                1u);
+      loom_aie2p_instruction_info_t info;
+      ASSERT_TRUE(
+          loom_aie2p_encoding_query_instruction_info(instruction, &info));
+      EXPECT_TRUE(iree_string_view_starts_with(info.name, IREE_SV("NOP")));
+    }
+  }
+}
+
 TEST(EncodingTest, ReproducesRetainedVectorLeaves) {
   const EncodingIds ids = ResolveEncodingIds();
   ASSERT_EQ(loom_aie2p_encoding_instruction_count(), 880);

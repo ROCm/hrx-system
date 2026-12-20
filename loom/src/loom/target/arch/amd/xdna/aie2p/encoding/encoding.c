@@ -120,6 +120,7 @@ static_assert(
             sizeof(kLoomAie2pBundleFields) + sizeof(kLoomAie2pBundleNames) +
             sizeof(kLoomAie2pBundleLayouts) +
             sizeof(kLoomAie2pBundleFormatsByMask) +
+            sizeof(kLoomAie2pIdleFormats) +
             sizeof(kLoomAie2pInstructionSearchOrder) +
             sizeof(kLoomAie2pInstructionSearchRanges) <=
         64 * 1024,
@@ -512,6 +513,19 @@ loom_aie2p_encoded_slot_t loom_aie2p_encoding_instruction_base(
 loom_aie2p_encoded_slot_t loom_aie2p_encoding_slot_nop(loom_aie2p_slot_t slot) {
   return (loom_aie2p_encoded_slot_t){.slot = slot,
                                      .value = kLoomAie2pSlotNops[slot]};
+}
+
+void loom_aie2p_encoding_idle_bundle(uint8_t byte_length,
+                                     loom_aie2p_decoded_bundle_t* out_bundle) {
+  out_bundle->format = kLoomAie2pIdleFormats[byte_length / 2 - 1];
+  const loom_aie2p_bundle_layout_t* layout =
+      &kLoomAie2pBundleLayouts[out_bundle->format];
+  out_bundle->slot_count = layout->field_count;
+  for (uint8_t i = 0; i < layout->field_count; ++i) {
+    out_bundle->slots[i] = loom_aie2p_encoding_slot_nop(
+        (loom_aie2p_slot_t)kLoomAie2pBundleFields[layout->field_offset + i]
+            .slot_id);
+  }
 }
 
 iree_status_t loom_aie2p_encoding_unpack_instruction(

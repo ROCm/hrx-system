@@ -541,3 +541,95 @@ func.def @transient_equal_steps_are_not_one_equation(%guard_input: index, %body_
 CHECK: %result_lo = scalar.constant -9223372036854775808 : i64
 CHECK: %result_hi = scalar.constant 9223372036854775807 : i64
 CHECK-NOT: *test.fact_range_*
+
+// ====
+
+// RUN: pass canonicalize,dce
+
+// A nonzero test bounds the number of shifts. The other guard can stop the
+// walk with all the original bits still set.
+func.def @shift_can_stop_before_zero(%byte: i8, %enabled: i1) -> (i64) {
+  %mask = scalar.extui %byte : i8 to i32
+  %empty = scalar.constant 0 : i32
+  %shift = scalar.constant 1 : i32
+  %remaining = scf.while(%state = %mask : i32) -> (i32) {
+    %nonzero = scalar.cmpi ne, %state, %empty : i32
+    %continue = scalar.andi %nonzero, %enabled : i1
+    scf.condition %continue, %state : i1, i32
+  } do(%bits: i32) {
+    %next = scalar.shrui %bits, %shift : i32
+    scf.yield %next : i32
+  }
+  %high = test.fact_range_hi %remaining : i32 -> i64
+  func.return %high : i64
+}
+
+// ----
+func.def @shift_can_stop_before_zero(%byte: i8, %enabled: i1) -> (i64) {
+  %high = scalar.constant 255 : i64
+  func.return %high : i64
+}
+
+// ====
+
+// RUN: pass canonicalize,dce
+
+// The mask and tally exchange tuple positions on the condition edge. Each
+// cleared bit consumes two bytes, so eight possible bits bound the result.
+func.def @bytes_visited_by_mask(%byte: i8) -> (i64, i64) {
+  %mask = scalar.extui %byte : i8 to i32
+  %empty = scalar.constant 0 : i32
+  %step = scalar.constant 1 : i32
+  %size = scalar.constant 2 : i32
+  %bytes, %remaining = scf.while(%state = %mask : i32, %total = %empty : i32) -> (i32, i32) {
+    %nonzero = scalar.cmpi ult, %empty, %state : i32
+    scf.condition %nonzero, %total, %state : i1, i32, i32
+  } do(%used: i32, %bits: i32) {
+    %below = scalar.subi %bits, %step : i32
+    %next = scalar.andi %below, %bits : i32
+    %advanced = scalar.addi %used, %size : i32
+    scf.yield %next, %advanced : i32, i32
+  }
+  %max_bytes = test.fact_range_hi %bytes : i32 -> i64
+  %last = test.fact_range_hi %remaining : i32 -> i64
+  func.return %max_bytes, %last : i64, i64
+}
+
+// ----
+func.def @bytes_visited_by_mask(%byte: i8) -> (i64, i64) {
+  %max_bytes = scalar.constant 16 : i64
+  %last = scalar.constant 0 : i64
+  func.return %max_bytes, %last : i64, i64
+}
+
+// ====
+
+// RUN: pass canonicalize,dce
+
+// Until a target selects the index width, the number of set sign bits is
+// bounded but cannot be treated as an exact count.
+func.def @unbound_index_mask() -> (i64, i64) {
+  %full = index.constant -1 : index
+  %empty = index.constant 0 : index
+  %step = index.constant 1 : index
+  %size = index.constant 2 : index
+  %remaining, %bytes = scf.while(%bits = %full : index, %cursor = %empty : index) -> (index, index) {
+    %active = index.cmp ne, %bits, %empty : index
+    scf.condition %active, %bits, %cursor : i1, index, index
+  } do(%state: index, %position: index) {
+    %below = index.sub %state, %step : index
+    %next = index.andi %state, %below : index
+    %advance = index.add %position, %size : index
+    scf.yield %next, %advance : index, index
+  }
+  %low = test.fact_range_lo %bytes : index -> i64
+  %high = test.fact_range_hi %bytes : index -> i64
+  func.return %low, %high : i64, i64
+}
+
+// ----
+func.def @unbound_index_mask() -> (i64, i64) {
+  %low = scalar.constant 0 : i64
+  %high = scalar.constant 128 : i64
+  func.return %low, %high : i64, i64
+}

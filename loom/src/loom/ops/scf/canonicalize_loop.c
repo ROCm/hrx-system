@@ -6,6 +6,7 @@
 
 #include <string.h>
 
+#include "loom/analysis/motion_policy.h"
 #include "loom/ir/facts.h"
 #include "loom/ir/module.h"
 #include "loom/ir/types.h"
@@ -1030,6 +1031,101 @@ static iree_status_t loom_scf_rewrite_counted_while_as_for(
   return status;
 }
 
+// Count in the mask's carrier first. Only the nonnegative count crosses
+// into the tally carrier, where the final addition wraps just like the
+// individual increments.
+static iree_status_t loom_scf_build_bit_tally(loom_rewriter_t* rewriter,
+                                              loom_value_id_t mask,
+                                              loom_value_id_t seed,
+                                              loom_location_id_t location,
+                                              loom_value_id_t* out_tally) {
+  loom_builder_t* builder = &rewriter->builder;
+  const loom_type_t mask_type = loom_module_value_type(rewriter->module, mask);
+  const loom_type_t tally_type = loom_module_value_type(rewriter->module, seed);
+  const loom_scalar_type_t source = loom_type_element_type(mask_type);
+  const loom_scalar_type_t destination = loom_type_element_type(tally_type);
+  loom_op_t* count = NULL;
+  if (source == LOOM_SCALAR_TYPE_INDEX) {
+    IREE_RETURN_IF_ERROR(
+        loom_index_ctpopi_build(builder, mask, location, &count));
+  } else {
+    IREE_RETURN_IF_ERROR(
+        loom_scalar_ctpopi_build(builder, mask, mask_type, location, &count));
+  }
+  if (source != destination) {
+    const loom_value_id_t population = loom_op_results(count)[0];
+    if (source == LOOM_SCALAR_TYPE_INDEX ||
+        !loom_scalar_type_is_integer(destination)) {
+      IREE_RETURN_IF_ERROR(loom_index_cast_build(builder, population, mask_type,
+                                                 tally_type, location, &count));
+    } else if (loom_scalar_type_bitwidth(source) <
+               loom_scalar_type_bitwidth(destination)) {
+      IREE_RETURN_IF_ERROR(loom_scalar_extui_build(
+          builder, population, mask_type, tally_type, location, &count));
+    } else {
+      IREE_RETURN_IF_ERROR(loom_scalar_trunci_build(
+          builder, population, mask_type, tally_type, location, &count));
+    }
+  }
+  if (!loom_value_facts_is_zero(loom_rewriter_value_facts(rewriter, seed))) {
+    const loom_value_id_t population = loom_op_results(count)[0];
+    if (loom_scalar_type_is_integer(destination)) {
+      IREE_RETURN_IF_ERROR(loom_scalar_addi_build(
+          builder, 0, seed, population, tally_type, location, &count));
+    } else {
+      IREE_RETURN_IF_ERROR(loom_index_add_build(builder, seed, population,
+                                                tally_type, location, &count));
+    }
+  }
+  *out_tally = loom_op_results(count)[0];
+  return iree_ok_status();
+}
+
+// Both backedge equations come from the loop solver. The condition projects
+// the exit tuple in body argument order, which may differ from header order.
+IREE_ATTRIBUTE_NOINLINE static iree_status_t loom_scf_rewrite_bit_tally(
+    loom_op_t* op, const loom_op_t* condition, loom_rewriter_t* rewriter,
+    const loom_value_fact_induction_t* induction) {
+  const loom_value_slice_t forwarded = loom_scf_condition_forwarded(condition);
+  if (forwarded.count != 2 || loom_motion_op_has_retained_regions(op)) {
+    return iree_ok_status();
+  }
+  const uint16_t tally_index = 1 - loom_value_def_index(loom_module_value(
+                                       rewriter->module, induction->value));
+  const uint16_t mask_result = forwarded.values[0] == induction->value ? 0 : 1;
+  const uint16_t tally_result = 1 - mask_result;
+  if (forwarded.values[mask_result] != induction->value ||
+      forwarded.values[tally_result] !=
+          loom_block_arg_id(condition->parent_block, tally_index)) {
+    return iree_ok_status();
+  }
+  loom_builder_set_before(&rewriter->builder, op);
+  loom_value_id_t replacements[2];
+  replacements[mask_result] = induction->bound.value;
+  if (!loom_scf_counted_while_value_is_external(op, rewriter->module,
+                                                induction->bound.value)) {
+    // A local zero (including a predicate's false yield) dies with the
+    // loop. The literal's defining op has no operands and can move out.
+    loom_value_id_t zero = loom_value_fact_table_query_identity(
+        rewriter->fact_table, induction->bound.value);
+    if (!loom_scf_counted_while_value_is_external(op, rewriter->module, zero)) {
+      IREE_RETURN_IF_ERROR(loom_rewriter_move_before(
+          rewriter,
+          loom_value_def_op(loom_module_value(rewriter->module, zero)), op));
+    }
+    replacements[mask_result] = zero;
+  }
+  const loom_value_id_t seed = loom_scf_while_iter_args(op).values[tally_index];
+  IREE_RETURN_IF_ERROR(
+      loom_scf_build_bit_tally(rewriter, induction->initial_value.value, seed,
+                               op->location, &replacements[tally_result]));
+  IREE_RETURN_IF_ERROR(loom_scf_preserve_value_name(
+      rewriter->module, loom_op_results(op)[tally_result],
+      replacements[tally_result]));
+  return loom_rewriter_replace_all_uses_and_erase(rewriter, op, replacements,
+                                                  2);
+}
+
 iree_status_t loom_scf_while_canonicalize(loom_op_t* op,
                                           loom_rewriter_t* rewriter) {
   loom_region_t* before = loom_scf_while_before(op);
@@ -1044,37 +1140,34 @@ iree_status_t loom_scf_while_canonicalize(loom_op_t* op,
                                     loom_scf_condition_condition(condition)),
           &continues) ||
       continues) {
-    if (!rewriter->fact_table || block->first_op == condition) {
-      return iree_ok_status();
-    }
-
-    // A counted loop erases the final header comparison. Check the direct
-    // pure header shape before consulting retained loop facts; most general
-    // condition loops have no candidate induction and leave after this
-    // bounded pointer/kind test.
-    const loom_value_t* selector = loom_module_value(
-        rewriter->module, loom_scf_condition_condition(condition));
-    if (loom_value_is_block_arg(selector)) {
-      return iree_ok_status();
-    }
-    loom_op_t* comparison = loom_value_def_op(selector);
-    if (comparison->parent_block != block || block->first_op != comparison ||
-        comparison->next_op != condition ||
-        (!loom_index_cmp_isa(comparison) &&
-         !loom_scalar_cmpi_isa(comparison))) {
-      return iree_ok_status();
-    }
-    if (rewriter->fact_table->condition_integer_projection_count == 0) {
+    if (!rewriter->fact_table ||
+        (block->arg_count != 2 &&
+         rewriter->fact_table->condition_integer_projection_count == 0)) {
       return iree_ok_status();
     }
     const loom_value_fact_induction_t* induction =
         loom_value_fact_table_lookup_condition_induction(rewriter->fact_table,
                                                          before);
-    if (!induction || induction->value == LOOM_VALUE_ID_INVALID ||
-        induction->flags != LOOM_VALUE_FACT_INDUCTION_NONE ||
+    if (!induction || induction->value == LOOM_VALUE_ID_INVALID) {
+      return iree_ok_status();
+    }
+    if (induction->flags == LOOM_VALUE_FACT_INDUCTION_COUNTS_BITS) {
+      return loom_scf_rewrite_bit_tally(op, condition, rewriter, induction);
+    }
+    if (induction->flags != LOOM_VALUE_FACT_INDUCTION_NONE ||
         (induction->bound_flags != LOOM_LOOP_BOUND_NONE &&
          induction->bound_flags != LOOM_LOOP_BOUND_SIGNED) ||
         induction->step.value == LOOM_VALUE_ID_INVALID) {
+      return iree_ok_status();
+    }
+    // Conversion to a for erases just the direct header comparison. The
+    // body and all its effects survive.
+    const loom_op_t* comparison = block->first_op;
+    if (comparison->next_op != condition ||
+        (!loom_index_cmp_isa(comparison) &&
+         !loom_scalar_cmpi_isa(comparison)) ||
+        loom_op_results(comparison)[0] !=
+            loom_scf_condition_condition(condition)) {
       return iree_ok_status();
     }
     loom_scf_counted_while_plan_t plan;

@@ -239,7 +239,7 @@ low.func.def target<amd.xdna.aie2p.core>(@target) @repeat_loop(%input: reg<aie2p
 }
 
 // ----
-issue cycles: 29
+issue cycles: 27
 code bytes: 82
 coissued bundles: 2
 coissued components: 4

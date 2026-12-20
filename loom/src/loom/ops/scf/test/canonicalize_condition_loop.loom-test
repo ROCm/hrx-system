@@ -128,3 +128,172 @@ func.def @true_condition_keeps_loop(%output: view<1xi32>, %value: i32) {
 CHECK: *scf.while {
 CHECK: *scf.condition %enabled : i1
 CHECK: *view.store %value, %output[0] : i32, view<1xi32>
+
+// ====
+
+// RUN: pass canonicalize,dce
+
+// Population belongs to the narrow mask. The tally starts at a dynamic
+// value and the condition reverses the order of the two return values.
+func.def @tally_byte(%byte: i8, %seed: i32) -> (i32, i8) {
+  %empty = scalar.constant 0 : i8
+  %remove = scalar.constant -1 : i8
+  %visit = scalar.constant 1 : i32
+  %sum, %left = scf.while(%mask = %byte : i8, %count = %seed : i32) -> (i32, i8) {
+    %more = scalar.cmpi ne, %empty, %mask : i8
+    scf.condition %more, %count, %mask : i1, i32, i8
+  } do(%tally: i32, %bits: i8) {
+    %below = scalar.addi %remove, %bits : i8
+    %next = scalar.andi %below, %bits : i8
+    %total = scalar.addi %visit, %tally : i32
+    scf.yield %next, %total : i8, i32
+  }
+  func.return %sum, %left : i32, i8
+}
+
+// ----
+func.def @tally_byte(%byte: i8, %seed: i32) -> (i32, i8) {
+  %empty = scalar.constant 0 : i8
+  %20 = scalar.ctpopi %byte : i8
+  %21 = scalar.extui %20 : i8 to i32
+  %sum = scalar.addi %seed, %21 : i32
+  func.return %sum, %empty : i32, i8
+}
+
+// ====
+
+// RUN: pass canonicalize,dce
+
+// The tally wraps in its own narrower carrier.
+func.def @tally_wide(%word: i64, %seed: i8) -> (i8) {
+  %empty = scalar.constant 0 : i64
+  %step = scalar.constant 1 : i64
+  %negative_step = scalar.constant -1 : i8
+  %sum, %left = scf.while(%count = %seed : i8, %mask = %word : i64) -> (i8, i64) {
+    %more = scalar.cmpi ugt, %mask, %empty : i64
+    scf.condition %more, %count, %mask : i1, i8, i64
+  } do(%tally: i8, %bits: i64) {
+    %below = scalar.subi %bits, %step : i64
+    %next = scalar.andi %bits, %below : i64
+    %total = scalar.subi %tally, %negative_step : i8
+    scf.yield %total, %next : i8, i64
+  }
+  func.return %sum : i8
+}
+
+// ----
+func.def @tally_wide(%word: i64, %seed: i8) -> (i8) {
+  %21 = scalar.ctpopi %word : i64
+  %22 = scalar.trunci %21 : i64 to i8
+  %sum = scalar.addi %seed, %22 : i8
+  func.return %sum : i8
+}
+
+// ====
+
+// RUN: pass canonicalize,dce
+
+func.def @tally_coordinate(%word: index) -> (offset) {
+  %empty = index.constant 0 : index
+  %step = index.constant 1 : index
+  %origin = index.constant 0 : offset
+  %advance = index.constant 1 : offset
+  %left, %size = scf.while(%mask = %word : index, %bytes = %origin : offset) -> (index, offset) {
+    %more = index.cmp ne, %mask, %empty : index
+    scf.condition %more, %mask, %bytes : i1, index, offset
+  } do(%bits: index, %position: offset) {
+    %below = index.sub %bits, %step : index
+    %next = index.andi %bits, %below : index
+    %total = index.add %position, %advance : offset
+    scf.yield %next, %total : index, offset
+  }
+  func.return %size : offset
+}
+
+// ----
+func.def @tally_coordinate(%word: index) -> (offset) {
+  %16 = index.ctpopi %word : index
+  %size = index.cast %16 : index to offset
+  func.return %size : offset
+}
+
+// ====
+
+// RUN: with-checks pass canonicalize
+
+// The same two equations hold, but every visited mask must be stored.
+func.def @save_masks(%mask: i32, %out: view<32xi32>) -> (i32) {
+  %empty = scalar.constant 0 : i32
+  %visit = scalar.constant 1 : i32
+  %left, %sum = scf.while(%word = %mask : i32, %count = %empty : i32) -> (i32, i32) {
+    %more = scalar.cmpi ne, %word, %empty : i32
+    scf.condition %more, %word, %count : i1, i32, i32
+  } do(%bits: i32, %tally: i32) {
+    %slot = index.cast %tally : i32 to index
+    view.store %bits, %out[%slot] : i32, view<32xi32>
+    %below = scalar.subi %bits, %visit : i32
+    %next = scalar.andi %bits, %below : i32
+    %total = scalar.addi %tally, %visit : i32
+    scf.yield %next, %total : i32, i32
+  }
+  func.return %sum : i32
+}
+
+// ----
+CHECK: *scf.while*
+CHECK: *view.store %bits, %out[%slot] : i32, view<32xi32>
+
+// ====
+
+// RUN: pass canonicalize,dce
+
+// Clearing a one-bit mask folds to false. Keep that exit value live.
+func.def @count_predicate(%flag: i1) -> (i1, i32) {
+  %origin = scalar.constant 0 : i32
+  %visit = scalar.constant 1 : i32
+  %rest, %sum = scf.while(%more = %flag : i1, %count = %origin : i32) -> (i1, i32) {
+    scf.condition %more, %more, %count : i1, i1, i32
+  } do(%active: i1, %tally: i32) {
+    %stop = scalar.constant false : i1
+    %total = scalar.addi %tally, %visit : i32
+    scf.yield %stop, %total : i1, i32
+  }
+  func.return %rest, %sum : i1, i32
+}
+
+// ----
+func.def @count_predicate(%flag: i1) -> (i1, i32) {
+  %stop = scalar.constant false : i1
+  %14 = scalar.ctpopi %flag : i1
+  %sum = scalar.extui %14 : i1 to i32
+  func.return %stop, %sum : i1, i32
+}
+
+// ====
+
+// RUN: pass canonicalize,dce
+
+// A one-bit tally keeps only the parity of the population.
+func.def @mask_parity(%word: i16) -> (i1) {
+  %origin = scalar.constant false : i1
+  %step = scalar.constant 1 : i16
+  %flip = scalar.constant true : i1
+  %rest, %odd = scf.while(%mask = %word : i16, %parity = %origin : i1) -> (i16, i1) {
+    %empty = scalar.constant 0 : i16
+    %more = scalar.cmpi ne, %mask, %empty : i16
+    scf.condition %more, %mask, %parity : i1, i16, i1
+  } do(%bits: i16, %tally: i1) {
+    %below = scalar.subi %bits, %step : i16
+    %next = scalar.andi %bits, %below : i16
+    %flipped = scalar.xori %tally, %flip : i1
+    scf.yield %next, %flipped : i16, i1
+  }
+  func.return %odd : i1
+}
+
+// ----
+func.def @mask_parity(%word: i16) -> (i1) {
+  %18 = scalar.ctpopi %word : i16
+  %odd = scalar.trunci %18 : i16 to i1
+  func.return %odd : i1
+}

@@ -345,6 +345,46 @@ void ExpectNumericRange(loom_value_facts_t facts, int64_t lower, int64_t upper,
   EXPECT_EQ(facts.known_divisor, divisor);
 }
 
+TEST(LoopDomainTest, ClearingOneBitRetainsTheSignBitUntilExit) {
+  auto facts = loom_loop_domain_clear_lowest_bit_facts(
+      64, loom_value_facts_exact_i64(-1));
+  EXPECT_EQ(facts.trip_count_kind, LOOM_LOOP_TRIP_COUNT_EXACT);
+  EXPECT_EQ(facts.trip_count, 64u);
+  ExpectNumericRange(facts.body_values, INT64_MIN, -1, 1);
+  ExpectNumericRange(facts.exit_value, 0, 0, 1);
+
+  facts = loom_loop_domain_clear_lowest_bit_facts(
+      32, loom_value_facts_make(-15, 15, 1));
+  EXPECT_EQ(facts.trip_count_kind, LOOM_LOOP_TRIP_COUNT_BOUNDED);
+  EXPECT_EQ(facts.trip_count, 32u);
+  ExpectNumericRange(facts.values, INT32_MIN, 15, 1);
+  EXPECT_TRUE(loom_value_facts_is_non_zero(facts.body_values));
+}
+
+TEST(LoopDomainTest, BitClearingFactsCoverEveryByteAndIntermediate) {
+  for (int64_t input = 0; input <= 255; ++input) {
+    const auto facts = loom_loop_domain_clear_lowest_bit_facts(
+        8, loom_value_facts_exact_i64(input));
+    ASSERT_EQ(facts.trip_count_kind, LOOM_LOOP_TRIP_COUNT_EXACT);
+    uint64_t visits = 0;
+    int64_t remaining = input;
+    for (int bit = 0; bit < 8; ++bit) {
+      const int64_t lane = INT64_C(1) << bit;
+      if ((input & lane) == 0) {
+        continue;
+      }
+      const int64_t observed = remaining >= 128 ? remaining - 256 : remaining;
+      ASSERT_GE(observed, facts.body_values.range_lo);
+      ASSERT_LE(observed, facts.body_values.range_hi);
+      ASSERT_EQ(observed % facts.body_values.known_divisor, 0);
+      remaining -= lane;
+      ++visits;
+    }
+    EXPECT_EQ(visits, facts.trip_count);
+    EXPECT_TRUE(loom_value_facts_is_zero(facts.exit_value));
+  }
+}
+
 TEST(LoopDomainLogicalRightShiftRecurrenceTest,
      ExactAndRangedSeedsRetainFiniteCounts) {
   const auto shift2 = loom_value_facts_exact_i64(2);

@@ -16,59 +16,41 @@ extern "C" {
 
 typedef struct loom_aie_branch_forms_t {
   // Unconditional jump.
-  uint32_t direct;
+  uint16_t direct;
   // Jump when the tested word is zero.
-  uint32_t zero;
+  uint16_t zero;
   // Jump when the tested word is nonzero.
-  uint32_t nonzero;
+  uint16_t nonzero;
+  // Word comparison producing the predicate for equality to zero.
+  uint16_t eqz;
+  // Word comparison producing the predicate for inequality to zero.
+  uint16_t nez;
 } loom_aie_branch_forms_t;
 
 typedef struct loom_aie_branch_t {
   // Native descriptor selected for this transfer.
-  uint32_t descriptor_ordinal;
+  uint16_t descriptor_ordinal;
   // Destination in scheduled block order.
-  uint32_t target_block_index;
+  uint16_t target_block_index;
 } loom_aie_branch_t;
 
 typedef struct loom_aie_branches_t {
   // Zero, one or two jumps in issue order.
   loom_aie_branch_t values[2];
+  // Allocated value tested by the first jump when it is conditional.
+  uint32_t condition_value_ordinal;
   // Number of transfers remaining after fallthrough selection.
   uint8_t count;
+  // The first packet is a word comparison absorbed by the transfer.
+  bool folded_compare;
 } loom_aie_branches_t;
 
-// Low places parallel argument moves on direct edges. Either arm of a
-// conditional transfer can fall through to the next scheduled block.
-static inline loom_aie_branches_t loom_aie_select_branches(
+// Selects transfers in block order. The preceding block's selection allows
+// a direct backedge to use the same word test after its parallel moves.
+loom_aie_branches_t loom_aie_select_branches(
     loom_aie_branch_forms_t forms, const loom_low_schedule_table_t* schedule,
-    const loom_low_packet_view_t* terminator) {
-  const loom_op_t* op = terminator->node->op;
-  const uint32_t next = terminator->node->block_index + 1;
-  loom_aie_branches_t branches = {0};
-  uint32_t target;
-  if (loom_low_cond_br_isa(op)) {
-    const uint32_t taken =
-        loom_low_packet_block_index(schedule, loom_low_cond_br_true_dest(op));
-    target =
-        loom_low_packet_block_index(schedule, loom_low_cond_br_false_dest(op));
-    if (taken != target) {
-      if (taken == next) {
-        branches.values[branches.count++] =
-            (loom_aie_branch_t){forms.zero, target};
-        return branches;
-      }
-      branches.values[branches.count++] =
-          (loom_aie_branch_t){forms.nonzero, taken};
-    }
-  } else {
-    target = loom_low_packet_block_index(schedule, loom_direct_branch_dest(op));
-  }
-  if (target != next) {
-    branches.values[branches.count++] =
-        (loom_aie_branch_t){forms.direct, target};
-  }
-  return branches;
-}
+    const loom_low_packet_view_t* terminator,
+    const loom_aie_branches_t* previous);
 
 typedef struct loom_aie_counted_loop_t {
   // Exact positive body executions. Zero keeps the software branches.

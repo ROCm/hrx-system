@@ -49,6 +49,8 @@ typedef struct loom_value_fact_induction_guard_t {
   loom_value_id_t step;
   // Whether the observed next state subtracts |step|.
   bool subtract_step;
+  // Whether the guard tests an ordered bound rather than inequality.
+  bool ordered;
 } loom_value_fact_induction_guard_t;
 
 static bool loom_value_fact_induction_update(const loom_op_t* op,
@@ -126,7 +128,7 @@ static bool loom_value_fact_induction_relation(
 
 static bool loom_value_fact_induction_comparison(
     const loom_value_fact_table_t* table, const loom_module_t* module,
-    const loom_op_t* compare, const loom_block_t* header,
+    const loom_op_t* compare, const loom_block_t* header, bool continue_on_true,
     loom_value_fact_induction_guard_t* out_guard, loom_value_id_t* out_bound,
     loom_loop_bound_flags_t* out_flags) {
   loom_condition_integer_comparison_t comparison;
@@ -136,9 +138,13 @@ static bool loom_value_fact_induction_comparison(
                                           &relation, &unsigned_order)) {
     return false;
   }
+  if (!continue_on_true) {
+    relation = loom_symbolic_integer_relation_invert(relation);
+  }
   loom_loop_bound_flags_t bound_flags =
       unsigned_order ? LOOM_LOOP_BOUND_NONE : LOOM_LOOP_BOUND_SIGNED;
   switch (relation) {
+    case LOOM_SYMBOLIC_INTEGER_RELATION_NE:
     case LOOM_SYMBOLIC_INTEGER_RELATION_LT:
       break;
     case LOOM_SYMBOLIC_INTEGER_RELATION_LE:
@@ -164,69 +170,10 @@ static bool loom_value_fact_induction_comparison(
     bound = comparison.lhs;
     bound_flags ^= LOOM_LOOP_BOUND_DESCENDING;
   }
+  guard.ordered = relation != LOOM_SYMBOLIC_INTEGER_RELATION_NE;
   *out_guard = guard;
   *out_bound = bound;
   *out_flags = bound_flags;
-  return true;
-}
-
-static bool loom_value_fact_induction_nonzero_comparison(
-    const loom_value_fact_table_t* table, const loom_module_t* module,
-    const loom_op_t* compare, const loom_block_t* header, bool compare_truth,
-    loom_value_fact_induction_guard_t* out_guard, loom_value_id_t* out_zero) {
-  loom_condition_integer_comparison_t comparison;
-  loom_symbolic_integer_relation_t relation;
-  bool unsigned_order;
-  if (!loom_value_fact_induction_relation(module, compare, &comparison,
-                                          &relation, &unsigned_order)) {
-    return false;
-  }
-  if (!compare_truth) {
-    relation = loom_symbolic_integer_relation_invert(relation);
-  }
-
-  loom_value_id_t candidate = comparison.lhs;
-  loom_value_id_t zero = comparison.rhs;
-  loom_value_fact_recurrence_operand_t zero_operand =
-      loom_value_fact_recurrence_operand_make(table, module, zero);
-  if (!zero_operand.is_literal || zero_operand.literal != 0) {
-    candidate = comparison.rhs;
-    zero = comparison.lhs;
-    relation = loom_symbolic_integer_relation_swap(relation);
-    zero_operand = loom_value_fact_recurrence_operand_make(table, module, zero);
-    if (!zero_operand.is_literal || zero_operand.literal != 0) {
-      return false;
-    }
-  }
-  if (relation != LOOM_SYMBOLIC_INTEGER_RELATION_NE &&
-      !(unsigned_order && relation == LOOM_SYMBOLIC_INTEGER_RELATION_GT)) {
-    return false;
-  }
-
-  candidate = loom_value_fact_table_query_identity(table, candidate);
-  const loom_value_t* candidate_value = loom_module_value(module, candidate);
-  if (!loom_value_is_block_arg(candidate_value) ||
-      loom_value_def_block(candidate_value) != header ||
-      !loom_type_is_scalar(loom_module_value_type(module, candidate))) {
-    return false;
-  }
-  *out_guard = (loom_value_fact_induction_guard_t){
-      .counter = candidate,
-      .step = LOOM_VALUE_ID_INVALID,
-  };
-  *out_zero = zero;
-  return true;
-}
-
-static bool loom_value_fact_induction_shrui_update(const loom_op_t* op,
-                                                   loom_value_id_t* out_source,
-                                                   loom_value_id_t* out_shift) {
-  if (!loom_index_shrui_isa(op) && !loom_scalar_shrui_isa(op)) {
-    return false;
-  }
-  const loom_value_id_t* operands = loom_op_const_operands(op);
-  *out_source = operands[0];
-  *out_shift = operands[1];
   return true;
 }
 
@@ -249,6 +196,208 @@ static bool loom_value_fact_induction_steps_equal(
       loom_value_fact_recurrence_operand_make(table, module, rhs);
   return lhs_operand.is_literal && rhs_operand.is_literal &&
          lhs_operand.literal == rhs_operand.literal;
+}
+
+// The CFG refers to the header argument directly. In a structured loop the
+// condition may forward that argument in any position of the body tuple.
+static bool loom_value_fact_induction_carries(
+    const loom_value_fact_table_t* table, const loom_module_t* module,
+    const loom_value_fact_recurrence_scope_t* scope, loom_value_id_t operand,
+    loom_value_id_t counter) {
+  operand = loom_value_fact_table_query_identity(table, operand);
+  if (!scope->forwarding_block) {
+    return operand == counter;
+  }
+  const loom_value_t* value = loom_module_value(module, operand);
+  return loom_value_is_block_arg(value) &&
+         loom_value_def_block(value) == scope->forwarding_block &&
+         loom_value_fact_table_query_identity(
+             table,
+             scope->forwarding_values.values[loom_value_def_index(value)]) ==
+             counter;
+}
+
+// Returns the other input of a binary update rooted at the carried value.
+static loom_value_id_t loom_value_fact_induction_other_operand(
+    const loom_value_fact_table_t* table, const loom_module_t* module,
+    const loom_value_fact_recurrence_scope_t* scope, const loom_op_t* update,
+    loom_value_id_t counter) {
+  const loom_value_id_t* operands = loom_op_const_operands(update);
+  if (loom_value_fact_induction_carries(table, module, scope, operands[0],
+                                        counter)) {
+    return operands[1];
+  }
+  if (iree_any_bit_set(update->traits, LOOM_TRAIT_COMMUTATIVE) &&
+      loom_value_fact_induction_carries(table, module, scope, operands[1],
+                                        counter)) {
+    return operands[0];
+  }
+  return LOOM_VALUE_ID_INVALID;
+}
+
+// Both inputs to the AND must come from the same carried mask. Numeric facts
+// from the first visit cannot prove that an operand is one on every backedge.
+static bool loom_value_fact_induction_clears_bit(
+    const loom_value_fact_table_t* table, const loom_module_t* module,
+    const loom_value_fact_recurrence_scope_t* scope, const loom_op_t* update,
+    loom_value_id_t counter) {
+  const loom_value_id_t below = loom_value_fact_induction_other_operand(
+      table, module, scope, update, counter);
+  if (below == LOOM_VALUE_ID_INVALID) {
+    return false;
+  }
+  const loom_op_t* decrement = loom_value_fact_induction_defining_op(
+      module, loom_value_fact_table_query_identity(table, below));
+  bool subtract;
+  if (!decrement || !loom_value_fact_induction_update(decrement, &subtract)) {
+    return false;
+  }
+  const loom_value_id_t amount = loom_value_fact_induction_other_operand(
+      table, module, scope, decrement, counter);
+  const loom_value_fact_recurrence_operand_t step =
+      loom_value_fact_recurrence_operand_make(table, module, amount);
+  return step.is_literal && step.literal == (subtract ? 1 : -1);
+}
+
+// CFG and structured loops use the same normalized guard and backedge
+// equations. Their owners supply the two boundary tuples and capture scope.
+static loom_value_fact_induction_t loom_value_fact_induction_match(
+    const loom_value_fact_table_t* table, const loom_module_t* module,
+    const loom_value_fact_recurrence_scope_t* scope, const loom_block_t* header,
+    const loom_value_id_t* initial, const loom_value_id_t* backedge,
+    loom_value_id_t condition, const loom_op_t* compare, bool continue_on_true,
+    loom_value_fact_induction_flags_t flags) {
+  const loom_value_fact_induction_t unknown = {.value = LOOM_VALUE_ID_INVALID};
+  loom_value_fact_induction_guard_t guard;
+  loom_value_id_t bound;
+  loom_loop_bound_flags_t bound_flags;
+  if (!compare) {
+    // For a one-bit mask x != 0 becomes x and x & (x - 1) becomes
+    // false. The backedge itself must supply the immutable zero.
+    const loom_value_t* predicate = loom_module_value(module, condition);
+    if (!continue_on_true || !loom_value_is_block_arg(predicate) ||
+        loom_value_def_block(predicate) != header) {
+      return unknown;
+    }
+    guard = (loom_value_fact_induction_guard_t){.counter = condition,
+                                                .step = LOOM_VALUE_ID_INVALID};
+    bound = backedge[loom_value_def_index(predicate)];
+    bound_flags = LOOM_LOOP_BOUND_NONE;
+  } else if (!loom_value_fact_induction_comparison(
+                 table, module, compare, header, continue_on_true, &guard,
+                 &bound, &bound_flags)) {
+    return unknown;
+  }
+  const loom_value_id_t counter = guard.counter;
+  const uint16_t slot =
+      loom_value_def_index(loom_module_value(module, counter));
+  if ((!scope->forwarding_block &&
+       !scope->is_invariant(
+           scope->user_data,
+           loom_value_fact_table_query_identity(table, initial[slot]))) ||
+      !scope->is_invariant(
+          scope->user_data,
+          loom_value_fact_table_query_identity(table, bound)) ||
+      (guard.step != LOOM_VALUE_ID_INVALID &&
+       !scope->is_invariant(
+           scope->user_data,
+           loom_value_fact_table_query_identity(table, guard.step)))) {
+    return unknown;
+  }
+  loom_value_fact_induction_t induction = {
+      .value = counter,
+      .next_value = backedge[slot],
+      .initial_value =
+          loom_value_fact_recurrence_operand_make(table, module, initial[slot]),
+      .bound = loom_value_fact_recurrence_operand_make(table, module, bound),
+      .step = {.value = LOOM_VALUE_ID_INVALID},
+      .bound_flags = bound_flags,
+      .flags = flags,
+  };
+  if (!compare) {
+    induction.update = LOOM_VALUE_FACT_INDUCTION_UPDATE_CLEAR_LOWEST_BIT;
+    return induction.bound.is_literal && induction.bound.literal == 0
+               ? induction
+               : unknown;
+  }
+  const loom_value_id_t next =
+      loom_value_fact_table_query_identity(table, induction.next_value);
+  const loom_op_t* update = loom_value_fact_induction_defining_op(module, next);
+  bool subtract_step = false;
+  if (!update || !loom_value_fact_induction_update(update, &subtract_step)) {
+    // "x != 0" and unsigned "x > 0" have the same continuation domain.
+    const bool nonzero =
+        guard.step == LOOM_VALUE_ID_INVALID && induction.bound.is_literal &&
+        induction.bound.literal == 0 &&
+        (!guard.ordered || bound_flags == LOOM_LOOP_BOUND_DESCENDING);
+    if (update && nonzero) {
+      const loom_value_id_t* operands = loom_op_const_operands(update);
+      if ((loom_index_shrui_isa(update) || loom_scalar_shrui_isa(update)) &&
+          loom_value_fact_induction_carries(table, module, scope, operands[0],
+                                            counter) &&
+          scope->is_invariant(
+              scope->user_data,
+              loom_value_fact_table_query_identity(table, operands[1]))) {
+        induction.step =
+            loom_value_fact_recurrence_operand_make(table, module, operands[1]);
+        induction.bound_flags = LOOM_LOOP_BOUND_NONE;
+        induction.update = LOOM_VALUE_FACT_INDUCTION_UPDATE_SHRUI_TO_ZERO;
+        return induction;
+      }
+      if ((loom_index_andi_isa(update) || loom_scalar_andi_isa(update)) &&
+          loom_value_fact_induction_clears_bit(table, module, scope, update,
+                                               counter)) {
+        induction.bound_flags = LOOM_LOOP_BOUND_NONE;
+        induction.update = LOOM_VALUE_FACT_INDUCTION_UPDATE_CLEAR_LOWEST_BIT;
+        return induction;
+      }
+    }
+    // A false ordered guard can still prove zero trips after a dead increment
+    // folds away. A next-state guard needs the matching backedge update.
+    return guard.ordered && guard.step == LOOM_VALUE_ID_INVALID ? induction
+                                                                : unknown;
+  }
+  if (!guard.ordered) {
+    return unknown;
+  }
+
+  const loom_value_id_t step = loom_value_fact_induction_other_operand(
+      table, module, scope, update, counter);
+  if (step == LOOM_VALUE_ID_INVALID ||
+      !scope->is_invariant(scope->user_data,
+                           loom_value_fact_table_query_identity(table, step))) {
+    return guard.step == LOOM_VALUE_ID_INVALID ? induction : unknown;
+  }
+  if (guard.step != LOOM_VALUE_ID_INVALID &&
+      !loom_value_fact_induction_steps_equal(table, module, guard.step,
+                                             guard.subtract_step, step,
+                                             subtract_step)) {
+    return unknown;
+  }
+  induction.step = loom_value_fact_recurrence_operand_make(table, module, step);
+  if (subtract_step) {
+    induction.flags |= LOOM_VALUE_FACT_INDUCTION_SUBTRACT_STEP;
+  }
+  if (guard.step != LOOM_VALUE_ID_INVALID) {
+    induction.flags |= LOOM_VALUE_FACT_INDUCTION_GUARD_USES_NEXT;
+  }
+  return induction;
+}
+
+typedef struct loom_value_fact_cfg_loop_scope_t {
+  // Module defining the queried values.
+  const loom_module_t* module;
+  // Natural-loop membership established by the CFG owner.
+  const loom_cfg_loop_nest_t* loops;
+  // Loop whose captures are invariant.
+  uint16_t loop_index;
+} loom_value_fact_cfg_loop_scope_t;
+
+static bool loom_value_fact_cfg_loop_scope_is_invariant(void* user_data,
+                                                        loom_value_id_t value) {
+  const loom_value_fact_cfg_loop_scope_t* scope = user_data;
+  return loom_value_fact_induction_is_invariant(scope->module, scope->loops,
+                                                scope->loop_index, value);
 }
 
 static loom_value_fact_induction_t loom_value_fact_induction_recognize(
@@ -288,39 +437,6 @@ static loom_value_fact_induction_t loom_value_fact_induction_recognize(
         .flags = LOOM_VALUE_FACT_INDUCTION_EXITS_AT_HEADER,
     };
   }
-  if (!compare) {
-    return unknown;
-  }
-  loom_loop_bound_flags_t bound_flags = LOOM_LOOP_BOUND_NONE;
-  loom_value_fact_induction_guard_t guard_match = {
-      .counter = LOOM_VALUE_ID_INVALID,
-      .step = LOOM_VALUE_ID_INVALID,
-  };
-  loom_value_id_t bound = LOOM_VALUE_ID_INVALID;
-  const bool has_additive_guard = loom_value_fact_induction_comparison(
-      table, module, compare, header, &guard_match, &bound, &bound_flags);
-  loom_value_fact_induction_guard_t shrui_guard = {
-      .counter = LOOM_VALUE_ID_INVALID,
-      .step = LOOM_VALUE_ID_INVALID,
-  };
-  loom_value_id_t shrui_zero = LOOM_VALUE_ID_INVALID;
-  bool has_shrui_guard = false;
-  if (!has_additive_guard) {
-    has_shrui_guard = loom_value_fact_induction_nonzero_comparison(
-        table, module, compare, header, continue_on_true, &shrui_guard,
-        &shrui_zero);
-    if (!has_shrui_guard) {
-      return unknown;
-    }
-    guard_match = shrui_guard;
-    bound = shrui_zero;
-  }
-  const loom_value_id_t counter = guard_match.counter;
-  if (has_additive_guard && !continue_on_true) {
-    bound_flags ^= LOOM_LOOP_BOUND_DESCENDING | LOOM_LOOP_BOUND_INCLUSIVE;
-  }
-  const loom_value_t* value = loom_module_value(module, counter);
-  const uint16_t argument_index = loom_value_def_index(value);
   const loom_cfg_edge_info_t* entry = &graph->edges[loop->entries.unique_index];
   const loom_cfg_edge_info_t* backedge =
       &graph->edges[loop->backedges.unique_index];
@@ -331,95 +447,18 @@ static loom_value_fact_induction_t loom_value_fact_induction_recognize(
   if (!loom_cfg_br_isa(entry_branch) || !loom_cfg_br_isa(backedge_branch)) {
     return unknown;
   }
-  const loom_value_id_t initial_value =
-      loom_cfg_br_args(entry_branch).values[argument_index];
-  if (!loom_value_fact_induction_is_invariant(
-          module, loops, loop_index,
-          loom_value_fact_table_query_identity(table, initial_value)) ||
-      !loom_value_fact_induction_is_invariant(
-          module, loops, loop_index,
-          loom_value_fact_table_query_identity(table, bound)) ||
-      (guard_match.step != LOOM_VALUE_ID_INVALID &&
-       !loom_value_fact_induction_is_invariant(
-           module, loops, loop_index,
-           loom_value_fact_table_query_identity(table, guard_match.step)))) {
-    return unknown;
-  }
-  loom_value_fact_induction_t induction = {
-      .value = counter,
-      .next_value = loom_cfg_br_args(backedge_branch).values[argument_index],
-      .initial_value =
-          loom_value_fact_recurrence_operand_make(table, module, initial_value),
-      .bound = loom_value_fact_recurrence_operand_make(table, module, bound),
-      .step = {.value = LOOM_VALUE_ID_INVALID},
-      .bound_flags = bound_flags,
-      .flags = loop->exits.count > 1 ? LOOM_VALUE_FACT_INDUCTION_MAY_EXIT_EARLY
-                                     : LOOM_VALUE_FACT_INDUCTION_NONE,
-      .update = LOOM_VALUE_FACT_INDUCTION_UPDATE_ADDITIVE,
+  loom_value_fact_cfg_loop_scope_t owner = {
+      .module = module, .loops = loops, .loop_index = loop_index};
+  const loom_value_fact_recurrence_scope_t scope = {
+      .user_data = &owner,
+      .is_invariant = loom_value_fact_cfg_loop_scope_is_invariant,
   };
-  // A false entry guard proves an empty loop even when its dead increment has
-  // folded away. Retain the guard equation independently of the backedge form.
-  const loom_value_id_t next =
-      loom_value_fact_table_query_identity(table, induction.next_value);
-  const loom_op_t* update = loom_value_fact_induction_defining_op(module, next);
-  bool subtract_step = false;
-  if (!update || !loom_value_fact_induction_update(update, &subtract_step)) {
-    loom_value_id_t source = LOOM_VALUE_ID_INVALID;
-    loom_value_id_t shift = LOOM_VALUE_ID_INVALID;
-    const bool has_shrui_update =
-        update &&
-        loom_value_fact_induction_shrui_update(update, &source, &shift) &&
-        loom_value_fact_table_query_identity(table, source) == counter;
-    if (has_shrui_update && !has_shrui_guard) {
-      has_shrui_guard = loom_value_fact_induction_nonzero_comparison(
-          table, module, compare, header, continue_on_true, &shrui_guard,
-          &shrui_zero);
-    }
-    if (has_shrui_update && has_shrui_guard && shrui_guard.counter == counter &&
-        loom_value_fact_induction_is_invariant(
-            module, loops, loop_index,
-            loom_value_fact_table_query_identity(table, shift))) {
-      induction.bound =
-          loom_value_fact_recurrence_operand_make(table, module, shrui_zero);
-      induction.step =
-          loom_value_fact_recurrence_operand_make(table, module, shift);
-      induction.bound_flags = LOOM_LOOP_BOUND_NONE;
-      induction.update = LOOM_VALUE_FACT_INDUCTION_UPDATE_SHRUI_TO_ZERO;
-      return induction;
-    }
-    return has_additive_guard && guard_match.step == LOOM_VALUE_ID_INVALID
-               ? induction
-               : unknown;
-  }
-  if (!has_additive_guard) {
-    return unknown;
-  }
-  const loom_value_id_t* operands = loom_op_const_operands(update);
-  const loom_value_id_t lhs =
-      loom_value_fact_table_query_identity(table, operands[0]);
-  const loom_value_id_t rhs =
-      loom_value_fact_table_query_identity(table, operands[1]);
-  const loom_value_id_t step = lhs == counter ? operands[1] : operands[0];
-  if ((lhs != counter && (subtract_step || rhs != counter)) ||
-      !loom_value_fact_induction_is_invariant(
-          module, loops, loop_index,
-          loom_value_fact_table_query_identity(table, step))) {
-    return guard_match.step == LOOM_VALUE_ID_INVALID ? induction : unknown;
-  }
-  if (guard_match.step != LOOM_VALUE_ID_INVALID &&
-      !loom_value_fact_induction_steps_equal(table, module, guard_match.step,
-                                             guard_match.subtract_step, step,
-                                             subtract_step)) {
-    return unknown;
-  }
-  induction.step = loom_value_fact_recurrence_operand_make(table, module, step);
-  if (subtract_step) {
-    induction.flags |= LOOM_VALUE_FACT_INDUCTION_SUBTRACT_STEP;
-  }
-  if (guard_match.step != LOOM_VALUE_ID_INVALID) {
-    induction.flags |= LOOM_VALUE_FACT_INDUCTION_GUARD_USES_NEXT;
-  }
-  return induction;
+  return loom_value_fact_induction_match(
+      table, module, &scope, header, loom_cfg_br_args(entry_branch).values,
+      loom_cfg_br_args(backedge_branch).values, condition, compare,
+      continue_on_true,
+      loop->exits.count > 1 ? LOOM_VALUE_FACT_INDUCTION_MAY_EXIT_EARLY
+                            : LOOM_VALUE_FACT_INDUCTION_NONE);
 }
 
 // A value visible at this single-block boundary is either a local definition
@@ -442,16 +481,32 @@ static bool loom_value_fact_loop_is_invariant(const loom_module_t* module,
          block->parent_region != loom_loop_like_body(loop);
 }
 
-static bool loom_value_fact_condition_forwards_counter(
-    const loom_module_t* module, const loom_value_fact_table_t* table,
-    const loom_op_t* condition, const loom_block_t* body,
-    loom_value_id_t value_id, loom_value_id_t counter) {
-  const loom_value_t* value = loom_module_value(module, value_id);
-  return loom_value_is_block_arg(value) &&
-         loom_value_def_block(value) == body &&
-         loom_value_fact_table_query_identity(
-             table, loom_op_const_operands(
-                        condition)[1 + loom_value_def_index(value)]) == counter;
+typedef struct loom_value_fact_loop_scope_t {
+  // Module defining the queried values.
+  const loom_module_t* module;
+  // Structured loop whose captures are invariant.
+  loom_loop_like_t loop;
+} loom_value_fact_loop_scope_t;
+
+static bool loom_value_fact_loop_scope_is_invariant(void* user_data,
+                                                    loom_value_id_t value) {
+  const loom_value_fact_loop_scope_t* scope = user_data;
+  return loom_value_fact_loop_is_invariant(scope->module, scope->loop, value);
+}
+
+static loom_value_fact_recurrence_scope_t loom_value_fact_loop_scope(
+    loom_value_fact_loop_scope_t* owner, loom_loop_like_exits_t exits) {
+  const loom_block_t* body = exits.yield->parent_block;
+  return (loom_value_fact_recurrence_scope_t){
+      .user_data = owner,
+      .is_invariant = loom_value_fact_loop_scope_is_invariant,
+      .forwarding_block = exits.condition ? body : NULL,
+      .forwarding_values =
+          exits.condition
+              ? (loom_value_slice_t){loom_op_operands(exits.condition) + 1,
+                                     body->arg_count}
+              : (loom_value_slice_t){0},
+  };
 }
 
 loom_value_fact_induction_t loom_value_fact_condition_loop_induction(
@@ -464,7 +519,6 @@ loom_value_fact_induction_t loom_value_fact_condition_loop_induction(
   const loom_op_t* condition = exits.condition;
   const loom_op_t* yield = exits.yield;
   const loom_block_t* before = condition->parent_block;
-  const loom_block_t* body = yield->parent_block;
   const loom_value_slice_t initial = loom_loop_like_iter_args(loop);
   const loom_value_id_t selector = loom_value_fact_table_query_identity(
       table, loom_op_const_operands(condition)[0]);
@@ -480,142 +534,18 @@ loom_value_fact_induction_t loom_value_fact_condition_loop_induction(
         .flags = LOOM_VALUE_FACT_INDUCTION_EXITS_AT_HEADER,
     };
   }
-  loom_loop_bound_flags_t bound_flags = LOOM_LOOP_BOUND_NONE;
-  loom_value_fact_induction_guard_t guard_match = {
-      .counter = LOOM_VALUE_ID_INVALID,
-      .step = LOOM_VALUE_ID_INVALID,
-  };
-  loom_value_id_t bound = LOOM_VALUE_ID_INVALID;
-  if (!compare || compare->parent_block != before) {
+  if (compare && compare->parent_block != before) {
     return unknown;
   }
-  const bool has_additive_guard = loom_value_fact_induction_comparison(
-      table, module, compare, before, &guard_match, &bound, &bound_flags);
-  loom_value_fact_induction_guard_t shrui_guard = {
-      .counter = LOOM_VALUE_ID_INVALID,
-      .step = LOOM_VALUE_ID_INVALID,
-  };
-  loom_value_id_t shrui_zero = LOOM_VALUE_ID_INVALID;
-  bool has_shrui_guard = false;
-  if (!has_additive_guard) {
-    has_shrui_guard = loom_value_fact_induction_nonzero_comparison(
-        table, module, compare, before, guard_truth, &shrui_guard, &shrui_zero);
-    if (!has_shrui_guard) {
-      return unknown;
-    }
-    guard_match = shrui_guard;
-    bound = shrui_zero;
-  }
-  const loom_value_id_t counter = guard_match.counter;
-  if (has_additive_guard && !guard_truth) {
-    bound_flags ^= LOOM_LOOP_BOUND_DESCENDING | LOOM_LOOP_BOUND_INCLUSIVE;
-  }
-  const loom_value_t* value = loom_module_value(module, counter);
-  const uint16_t index = loom_value_def_index(value);
-  if (!loom_value_fact_loop_is_invariant(
-          module, loop, loom_value_fact_table_query_identity(table, bound)) ||
-      (guard_match.step != LOOM_VALUE_ID_INVALID &&
-       !loom_value_fact_loop_is_invariant(
-           module, loop,
-           loom_value_fact_table_query_identity(table, guard_match.step)))) {
-    return unknown;
-  }
-  loom_value_fact_induction_t induction = {
-      .value = counter,
-      .next_value = loom_op_const_operands(yield)[index],
-      .initial_value = loom_value_fact_recurrence_operand_make(
-          table, module, initial.values[index]),
-      .bound = loom_value_fact_recurrence_operand_make(table, module, bound),
-      .step = {.value = LOOM_VALUE_ID_INVALID},
-      .bound_flags = bound_flags,
-      .flags = guard != selector || !guard_truth
-                   ? LOOM_VALUE_FACT_INDUCTION_MAY_EXIT_EARLY
-                   : LOOM_VALUE_FACT_INDUCTION_NONE,
-      .update = LOOM_VALUE_FACT_INDUCTION_UPDATE_ADDITIVE,
-  };
-  const loom_value_id_t next =
-      loom_value_fact_table_query_identity(table, induction.next_value);
-  const loom_op_t* update = loom_value_fact_induction_defining_op(module, next);
-  bool subtract_step = false;
-  if (!update || !loom_value_fact_induction_update(update, &subtract_step)) {
-    loom_value_id_t source = LOOM_VALUE_ID_INVALID;
-    loom_value_id_t shift = LOOM_VALUE_ID_INVALID;
-    const bool has_shrui_update =
-        update &&
-        loom_value_fact_induction_shrui_update(update, &source, &shift) &&
-        loom_value_fact_condition_forwards_counter(module, table, condition,
-                                                   body, source, counter);
-    if (has_shrui_update && !has_shrui_guard) {
-      has_shrui_guard = loom_value_fact_induction_nonzero_comparison(
-          table, module, compare, before, guard_truth, &shrui_guard,
-          &shrui_zero);
-    }
-    if (has_shrui_update && has_shrui_guard && shrui_guard.counter == counter &&
-        loom_value_fact_loop_is_invariant(
-            module, loop, loom_value_fact_table_query_identity(table, shift))) {
-      induction.bound =
-          loom_value_fact_recurrence_operand_make(table, module, shrui_zero);
-      induction.step =
-          loom_value_fact_recurrence_operand_make(table, module, shift);
-      induction.bound_flags = LOOM_LOOP_BOUND_NONE;
-      induction.update = LOOM_VALUE_FACT_INDUCTION_UPDATE_SHRUI_TO_ZERO;
-      return induction;
-    }
-    return has_additive_guard && guard_match.step == LOOM_VALUE_ID_INVALID
-               ? induction
-               : unknown;
-  }
-  if (!has_additive_guard) {
-    return unknown;
-  }
-  const loom_value_id_t* operands = loom_op_const_operands(update);
-  const loom_value_id_t lhs =
-      loom_value_fact_table_query_identity(table, operands[0]);
-  const loom_value_id_t rhs =
-      loom_value_fact_table_query_identity(table, operands[1]);
-  loom_value_id_t step = LOOM_VALUE_ID_INVALID;
-  if (loom_value_fact_condition_forwards_counter(module, table, condition, body,
-                                                 lhs, counter)) {
-    step = operands[1];
-  } else if (!subtract_step &&
-             loom_value_fact_condition_forwards_counter(
-                 module, table, condition, body, rhs, counter)) {
-    step = operands[0];
-  }
-  if (step != LOOM_VALUE_ID_INVALID &&
-      loom_value_fact_loop_is_invariant(
-          module, loop, loom_value_fact_table_query_identity(table, step))) {
-    if (guard_match.step != LOOM_VALUE_ID_INVALID &&
-        !loom_value_fact_induction_steps_equal(table, module, guard_match.step,
-                                               guard_match.subtract_step, step,
-                                               subtract_step)) {
-      return unknown;
-    }
-    induction.step =
-        loom_value_fact_recurrence_operand_make(table, module, step);
-    if (subtract_step) {
-      induction.flags |= LOOM_VALUE_FACT_INDUCTION_SUBTRACT_STEP;
-    }
-    if (guard_match.step != LOOM_VALUE_ID_INVALID) {
-      induction.flags |= LOOM_VALUE_FACT_INDUCTION_GUARD_USES_NEXT;
-    }
-  } else if (guard_match.step != LOOM_VALUE_ID_INVALID) {
-    return unknown;
-  }
-  return induction;
-}
-
-typedef struct loom_value_fact_loop_scope_t {
-  // Module defining the queried values.
-  const loom_module_t* module;
-  // Structured loop whose captures are invariant.
-  loom_loop_like_t loop;
-} loom_value_fact_loop_scope_t;
-
-static bool loom_value_fact_loop_scope_is_invariant(void* user_data,
-                                                    loom_value_id_t value) {
-  const loom_value_fact_loop_scope_t* scope = user_data;
-  return loom_value_fact_loop_is_invariant(scope->module, scope->loop, value);
+  loom_value_fact_loop_scope_t owner = {.module = module, .loop = loop};
+  const loom_value_fact_recurrence_scope_t scope =
+      loom_value_fact_loop_scope(&owner, exits);
+  return loom_value_fact_induction_match(
+      table, module, &scope, before, initial.values,
+      loom_op_const_operands(yield), guard, compare, guard_truth,
+      guard != selector || !guard_truth
+          ? LOOM_VALUE_FACT_INDUCTION_MAY_EXIT_EARLY
+          : LOOM_VALUE_FACT_INDUCTION_NONE);
 }
 
 iree_status_t loom_value_fact_loop_build_recurrences(
@@ -629,15 +559,8 @@ iree_status_t loom_value_fact_loop_build_recurrences(
   const loom_block_t* header = condition ? condition->parent_block : body;
   const loom_value_slice_t initial = loom_loop_like_iter_args(loop);
   loom_value_fact_loop_scope_t owner = {.module = module, .loop = loop};
-  const loom_value_fact_recurrence_scope_t scope = {
-      .user_data = &owner,
-      .is_invariant = loom_value_fact_loop_scope_is_invariant,
-      .forwarding_block = condition ? body : NULL,
-      .forwarding_values =
-          condition ? (loom_value_slice_t){loom_op_operands(condition) + 1,
-                                           body->arg_count}
-                    : (loom_value_slice_t){0},
-  };
+  const loom_value_fact_recurrence_scope_t scope =
+      loom_value_fact_loop_scope(&owner, exits);
   const uint16_t argument_offset =
       loop.vtable->iv_block_arg_index == LOOM_BLOCK_ARG_INDEX_NONE
           ? 0
@@ -646,22 +569,6 @@ iree_status_t loom_value_fact_loop_build_recurrences(
       table, module, header, argument_offset, initial,
       (loom_value_slice_t){loom_op_operands(yield), initial.count}, &scope,
       arena, out_set);
-}
-
-typedef struct loom_value_fact_cfg_loop_scope_t {
-  // Module defining the queried values.
-  const loom_module_t* module;
-  // Natural-loop membership established by the CFG owner.
-  const loom_cfg_loop_nest_t* loops;
-  // Loop whose captures are invariant.
-  uint16_t loop_index;
-} loom_value_fact_cfg_loop_scope_t;
-
-static bool loom_value_fact_cfg_loop_scope_is_invariant(void* user_data,
-                                                        loom_value_id_t value) {
-  const loom_value_fact_cfg_loop_scope_t* scope = user_data;
-  return loom_value_fact_induction_is_invariant(scope->module, scope->loops,
-                                                scope->loop_index, value);
 }
 
 iree_status_t loom_value_fact_cfg_build_recurrences(
@@ -742,21 +649,29 @@ static uint8_t loom_value_fact_induction_bitwidth(
     const loom_value_fact_induction_t* induction) {
   const loom_scalar_type_t scalar_type =
       loom_type_element_type(loom_module_value_type(module, induction->value));
-  uint8_t bitwidth = (uint8_t)loom_scalar_type_bitwidth(scalar_type);
+  if (scalar_type != LOOM_SCALAR_TYPE_INDEX &&
+      scalar_type != LOOM_SCALAR_TYPE_OFFSET) {
+    return (uint8_t)loom_scalar_type_bitwidth(scalar_type);
+  }
   const loom_value_t* induction_value =
       loom_module_value(module, induction->value);
   const loom_target_facts_t* target_facts =
       loom_value_fact_table_block_target_facts(
           table, loom_value_def_block(induction_value));
-  if (target_facts) {
-    const loom_target_snapshot_t* target = &target_facts->storage.snapshot;
-    if (scalar_type == LOOM_SCALAR_TYPE_INDEX) {
-      bitwidth = target->index_bitwidth;
-    } else if (scalar_type == LOOM_SCALAR_TYPE_OFFSET) {
-      bitwidth = target->offset_bitwidth;
-    }
+  const loom_target_snapshot_t* target =
+      target_facts ? &target_facts->storage.snapshot : NULL;
+  if (induction->update != LOOM_VALUE_FACT_INDUCTION_UPDATE_ADDITIVE &&
+      (!target || loom_target_snapshot_maximum_index_bitwidth(target) !=
+                      target->index_bitwidth)) {
+    // Logical bit operations can see a wider computed index. Without one
+    // selected width the sign extension bits are only potentially present.
+    return 0;
   }
-  return bitwidth;
+  if (!target) {
+    return (uint8_t)loom_scalar_type_bitwidth(scalar_type);
+  }
+  return scalar_type == LOOM_SCALAR_TYPE_INDEX ? target->index_bitwidth
+                                               : target->offset_bitwidth;
 }
 
 bool loom_value_fact_induction_final_outcome(
@@ -858,11 +773,15 @@ loom_loop_recurrence_facts_t loom_value_fact_induction_facts(
   const uint8_t bitwidth =
       loom_value_fact_induction_bitwidth(table, module, induction);
   loom_loop_recurrence_facts_t result;
-  if (induction->update == LOOM_VALUE_FACT_INDUCTION_UPDATE_SHRUI_TO_ZERO) {
+  if (induction->update == LOOM_VALUE_FACT_INDUCTION_UPDATE_CLEAR_LOWEST_BIT) {
+    result = loom_loop_domain_clear_lowest_bit_facts(bitwidth ? bitwidth : 64,
+                                                     initial);
+  } else if (induction->update ==
+             LOOM_VALUE_FACT_INDUCTION_UPDATE_SHRUI_TO_ZERO) {
     const loom_value_facts_t shift =
         loom_value_fact_recurrence_operand_facts(table, induction->step);
-    result = loom_loop_domain_shrui_to_zero_recurrence_facts(bitwidth, initial,
-                                                             shift);
+    result = loom_loop_domain_shrui_to_zero_recurrence_facts(
+        bitwidth ? bitwidth : 64, initial, shift);
   } else {
     const loom_value_facts_t bound =
         loom_value_fact_recurrence_operand_facts(table, induction->bound);
@@ -875,9 +794,12 @@ loom_loop_recurrence_facts_t loom_value_fact_induction_facts(
                  : loom_loop_domain_recurrence_facts(
                        induction->bound_flags, bitwidth, initial, bound, step);
   }
+  if (!bitwidth && initial.range_lo < 0 &&
+      result.trip_count_kind == LOOM_LOOP_TRIP_COUNT_EXACT) {
+    result.trip_count_kind = LOOM_LOOP_TRIP_COUNT_BOUNDED;
+  }
   if (iree_any_bit_set(induction->flags,
                        LOOM_VALUE_FACT_INDUCTION_MAY_EXIT_EARLY) &&
-      result.trip_count_kind == LOOM_LOOP_TRIP_COUNT_EXACT &&
       result.trip_count != 0) {
     result.trip_count_kind = LOOM_LOOP_TRIP_COUNT_BOUNDED;
     result.exit_value = result.values;

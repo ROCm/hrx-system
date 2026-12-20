@@ -90,7 +90,6 @@ _VM_REFERENCE_COMPATIBLE_WITH = loom_config_compatible_with([
         "scalar_conversion",
         "segmented_streams",
         "serial_streams",
-        "source_owned_accumulation",
         "strided_records",
         "vector_lanes",
         "vector_slices",
@@ -98,6 +97,20 @@ _VM_REFERENCE_COMPATIBLE_WITH = loom_config_compatible_with([
         "word_extrema",
     ]
 ]
+
+loom_test(
+    name = "source_owned_accumulation_execution_test",
+    srcs = ["source_owned_accumulation.loom"],
+    benchmark_smoke = False,
+    execution_profiles = [XDNA_PORTABLE_HARDWARE_PROFILE],
+    workloads = {
+        "default": {},
+        "runs": {
+            "case": "mask_counts",
+            "config": {"count_runs": "true"},
+        },
+    },
+)
 
 [
     loom_test(

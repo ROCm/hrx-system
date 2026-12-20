@@ -361,9 +361,12 @@ iree_status_t loom_aie2p_bundle_plan_analyze(
             .direct = AIE2P_CORE_DESCRIPTOR_REF_BRANCH_DIRECT,
             .zero = AIE2P_CORE_DESCRIPTOR_REF_BRANCH_ZERO,
             .nonzero = AIE2P_CORE_DESCRIPTOR_REF_BRANCH_NONZERO,
+            .eqz = AIE2P_CORE_DESCRIPTOR_REF_CMP_EQZ_I32,
+            .nez = AIE2P_CORE_DESCRIPTOR_REF_CMP_NEZ_I32,
         };
         block_analysis->branches = loom_aie_select_branches(
-            forms, &frame->schedule, &terminator_packet);
+            forms, &frame->schedule, &terminator_packet,
+            block_index ? &blocks[block_index - 1].branches : NULL);
         for (uint8_t i = 0; i < block_analysis->branches.count; ++i) {
           control_bundle_count += loom_aie2p_bundle_plan_control_bundle_count(
               descriptor_set,
@@ -385,8 +388,7 @@ iree_status_t loom_aie2p_bundle_plan_analyze(
             return iree_ok_status();
           }
         }
-        control_bundle_count = loom_aie2p_bundle_plan_control_bundle_count(
-            descriptor_set, AIE2P_CORE_DESCRIPTOR_REF_RETURN_);
+        control_bundle_count = 1;
         break;
       }
       case LOOM_AIE2P_BLOCK_TERMINATOR_NONE:
@@ -408,6 +410,9 @@ iree_status_t loom_aie2p_bundle_plan_analyze(
           target_block_index <= block_index
               ? LOOM_AIE2P_BLOCK_ALIGNMENT_DIRECT
               : LOOM_AIE2P_BLOCK_ALIGNMENT_NOP_PREFIX;
+      out_analysis->aligned_block_count +=
+          blocks[target_block_index].alignment ==
+          LOOM_AIE2P_BLOCK_ALIGNMENT_NONE;
       blocks[target_block_index].alignment =
           iree_max(blocks[target_block_index].alignment, alignment);
     }
