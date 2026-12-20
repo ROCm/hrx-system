@@ -331,7 +331,13 @@ def _word_products(descriptor):
         program.op(_RESULT, "vshuffle.x", *parts, mode)
         return program.emits
 
-    yield from word_pairs.packed_word_rules(multiply, project, minimum_wrapping_lanes=4)
+    yield from word_pairs.packed_word_rules(
+        multiply,
+        project,
+        move=descriptor("mov.r.long"),
+        broadcast=descriptor("vbroadcast.32.x"),
+        minimum_wrapping_lanes=4,
+    )
 
 
 def _integer_narrowing(descriptor, source_bits, result_bits, pair):

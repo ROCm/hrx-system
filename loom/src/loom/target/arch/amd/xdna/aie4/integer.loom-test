@@ -511,18 +511,17 @@ func.def target(@core) @square_doublewords(%v: vector<8xi64>) -> (vector<8xi64>)
 }
 
 func.def target(@core) @divmod(%v: vector<4xi64>) -> (vector<4xi64>, vector<4xi64>) {
-  %d = vector.splati 8 : vector<4xi64>
-  %19 = index.constant 0 : index
-  %20 = index.constant 1 : index
-  %21 = index.constant 4 : index
-  %q, %r = scf.for %22 = [%19 to %21 step %20](%23 = %v : vector<4xi64>, %24 = %d : vector<4xi64>) -> (vector<4xi64>, vector<4xi64>) {
-    %28 = vector.extract %23[%22] : vector<4xi64> -> i64
+  %20 = index.constant 0 : index
+  %21 = index.constant 1 : index
+  %22 = index.constant 4 : index
+  %q, %r = scf.for %23 = [%20 to %22 step %21](%24 = %v : vector<4xi64>, %25 = %v : vector<4xi64>) -> (vector<4xi64>, vector<4xi64>) {
+    %28 = vector.extract %24[%23] : vector<4xi64> -> i64
     %37 = scalar.constant 3 : i64
     %38 = scalar.shrui %28, %37 : i64
     %35 = scalar.constant 7 : i64
     %36 = scalar.andi %28, %35 : i64
-    %31 = vector.insert %38 into %23[%22] : i64, vector<4xi64>
-    %32 = vector.insert %36 into %24[%22] : i64, vector<4xi64>
+    %31 = vector.insert %38 into %24[%23] : i64, vector<4xi64>
+    %32 = vector.insert %36 into %25[%23] : i64, vector<4xi64>
     scf.yield %31, %32 : vector<4xi64>, vector<4xi64>
   }
   func.return %q, %r : vector<4xi64>, vector<4xi64>

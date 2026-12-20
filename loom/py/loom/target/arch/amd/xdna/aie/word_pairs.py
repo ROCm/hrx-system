@@ -41,8 +41,40 @@ _I64 = Scalar("i64")
 _RESULT = ValueRef.result("result")
 
 
+def _word_product_inputs(word, move, broadcast):
+    """Supply the low word of each factor after separate range checks."""
+    fields = ("lhs", "rhs")
+    yield (
+        fields,
+        tuple(Guard.exact_lane_origin_type(field, word) for field in fields),
+        (),
+        tuple(ValueRef.exact_lane_origin_operand(field) for field in fields),
+    )
+
+    # Keep the broadcast on the same physical port for either source order.
+    scalar, splat = map(ValueRef.temporary, ("factor", "factors"))
+    expand = register_op(broadcast, splat, scalar)
+    for lanes, factor in (fields, fields[::-1]):
+        guard = Guard.exact_lane_origin_type(lanes, word)
+        inputs = (ValueRef.exact_lane_origin_operand(lanes), splat)
+        bits = ValueProject.exact_i64_i32_word(factor, word_index=0)
+        low = EmitRegisterSlice(
+            ValueRef.uniform_element_origin_operand(factor), scalar, unit_count=1
+        )
+        for origin, materialize in (
+            (Guard.value_exact_i64(factor), constant(move, scalar, bits)),
+            (Guard.uniform_element_origin_type(factor, _I64), low),
+        ):
+            yield (lanes, factor), (guard, origin), (materialize, expand), inputs
+
+
 def packed_word_rules(
-    multiply, project, *, minimum_wrapping_lanes: int
+    multiply,
+    project,
+    *,
+    move: Descriptor,
+    broadcast: Descriptor,
+    minimum_wrapping_lanes: int,
 ) -> Iterator[DescriptorRule]:
     """Select packed word products and projections of doubleword lanes."""
     # The low word is independent of how the two inputs are signed. For
@@ -73,28 +105,25 @@ def packed_word_rules(
         pair = Vector(
             "i64", minimum_static_elements=first, maximum_static_elements=last
         )
-        # A lane origin gives us the actual bits before extension. The range
-        # in the *extended* domain chooses how the multiply interprets them.
-        for signs in product((False, True), repeat=2):
-            guards = [Guard.value_type("result", pair)]
-            inputs = []
-            for field, signed in zip(("lhs", "rhs"), signs, strict=True):
-                bounds = (-(1 << 31), (1 << 31) - 1) if signed else (0, (1 << 32) - 1)
-                guards.extend(
-                    (
-                        Guard.exact_lane_origin_type(field, word),
-                        Guard.value_i64_range(field, *bounds),
+        # The range in the extended domain chooses the sign on each port.
+        for fields, origins, setup, inputs in _word_product_inputs(
+            word, move, broadcast
+        ):
+            for signs in product((False, True), repeat=2):
+                guards = [Guard.value_type("result", pair), *origins]
+                for field, signed in zip(fields, signs, strict=True):
+                    bounds = (
+                        (-(1 << 31), (1 << 31) - 1) if signed else (0, (1 << 32) - 1)
                     )
+                    guards.append(Guard.value_i64_range(field, *bounds))
+                operation, emits = multiply(inputs, signs, wide)
+                yield DescriptorRule(
+                    source_op=vector.vector_muli,
+                    descriptor=operation,
+                    guards=tuple(guards),
+                    emit=(*setup, *emits),
+                    report_key="integer_product.widening",
                 )
-                inputs.append(ValueRef.exact_lane_origin_operand(field))
-            operation, emits = multiply(inputs, signs, wide)
-            yield DescriptorRule(
-                source_op=vector.vector_muli,
-                descriptor=operation,
-                guards=tuple(guards),
-                emit=emits,
-                report_key="integer_product.widening",
-            )
 
         guards = (Guard.value_type("input", pair), Guard.value_type("result", word))
         # Either shift by one word followed by truncation extracts the

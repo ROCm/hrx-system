@@ -110,17 +110,11 @@ static iree_status_t loom_vector_to_scalar_lower_static_aggregates(
 // Dynamic aggregate lowering
 //===----------------------------------------------------------------------===//
 
-// Each static lane is visited exactly once. The carried result still holds
-// its seed's value at the current coordinate, even for a repeated operand.
-// Read every input before updating any result. Uniform operands can supply
-// their scalar directly because these generated coordinates are in bounds.
-static iree_status_t loom_vector_to_scalar_build_carried_lanes(
-    loom_vector_to_scalar_state_t* state,
-    loom_vector_to_scalar_index_list_t indices, uint16_t result_count,
-    const loom_value_id_t* seeds, const loom_value_id_t* carried,
-    loom_value_id_t* out_lanes) {
+// Static coordinates are in bounds. Capture a splat's scalar before
+// choosing a loop seed so the loop need never materialize the wide splat.
+static iree_status_t loom_vector_to_scalar_capture_lane_inputs(
+    loom_vector_to_scalar_state_t* state, loom_value_id_t* inputs) {
   const loom_value_id_t* operands = loom_op_const_operands(state->op);
-  loom_value_id_t inputs[LOOM_VECTOR_TO_SCALAR_OPERAND_LIMIT];
   for (uint16_t i = 0; i < state->op->operand_count; ++i) {
     loom_op_t* producer =
         loom_rewriter_value_defining_op(state->rewriter, operands[i]);
@@ -134,8 +128,21 @@ static iree_status_t loom_vector_to_scalar_build_carried_lanes(
       continue;
     }
     inputs[i] = operands[i];
+  }
+  return iree_ok_status();
+}
+
+// Each static lane is visited exactly once. At the current coordinate all
+// carried results still contain the corresponding seed's lane. Substitute
+// every use of each seed before emitting any writes.
+static iree_status_t loom_vector_to_scalar_build_carried_lanes(
+    loom_vector_to_scalar_state_t* state,
+    loom_vector_to_scalar_index_list_t indices, uint16_t result_count,
+    loom_value_id_t* inputs, const loom_value_id_t* seeds,
+    const loom_value_id_t* carried, loom_value_id_t* out_lanes) {
+  for (uint16_t i = 0; i < state->op->operand_count; ++i) {
     for (uint16_t j = 0; j < result_count; ++j) {
-      if (operands[i] == seeds[j]) {
+      if (inputs[i] == seeds[j]) {
         inputs[i] = carried[j];
         break;
       }
@@ -148,7 +155,7 @@ static iree_status_t loom_vector_to_scalar_build_carried_lanes(
 
 static iree_status_t loom_vector_to_scalar_aggregate_loop_axis(
     loom_vector_to_scalar_state_t* state, uint16_t result_count, uint8_t axis,
-    const loom_value_id_t* lane_seeds,
+    loom_value_id_t* lane_inputs, const loom_value_id_t* lane_seeds,
     const loom_value_id_t* current_aggregates, loom_value_id_t* dynamic_indices,
     loom_value_id_t* out_aggregates) {
   loom_value_id_t lower_bound = LOOM_VALUE_ID_INVALID;
@@ -203,9 +210,10 @@ static iree_status_t loom_vector_to_scalar_aggregate_loop_axis(
           iree_arena_allocate_array(state->rewriter->arena, result_count,
                                     sizeof(*lanes), (void**)&lanes));
     }
-    if (lane_seeds) {
+    if (lane_inputs) {
       IREE_RETURN_IF_ERROR(loom_vector_to_scalar_build_carried_lanes(
-          state, index_list, result_count, lane_seeds, aggregate_args, lanes));
+          state, index_list, result_count, lane_inputs, lane_seeds,
+          aggregate_args, lanes));
     } else {
       IREE_RETURN_IF_ERROR(loom_vector_to_scalar_build_lanes(
           state, index_list, result_count, lanes));
@@ -222,8 +230,8 @@ static iree_status_t loom_vector_to_scalar_aggregate_loop_axis(
     }
   } else {
     IREE_RETURN_IF_ERROR(loom_vector_to_scalar_aggregate_loop_axis(
-        state, result_count, (uint8_t)(axis + 1), lane_seeds, aggregate_args,
-        dynamic_indices, yielded_aggregates));
+        state, result_count, (uint8_t)(axis + 1), lane_inputs, lane_seeds,
+        aggregate_args, dynamic_indices, yielded_aggregates));
     if (loom_pass_has_error_diagnostics(state->pass)) {
       loom_builder_restore(&state->rewriter->builder, saved);
       return iree_ok_status();
@@ -250,12 +258,18 @@ static iree_status_t loom_vector_to_scalar_lower_dynamic_aggregates(
       state->descriptor.lane_kind == LOOM_VECTOR_TO_SCALAR_LANE_GENERIC &&
       iree_any_bit_set(state->flags,
                        LOOM_VECTOR_TO_SCALAR_FLAG_LOOP_STATIC_LANES);
+  loom_value_id_t lane_inputs[LOOM_VECTOR_TO_SCALAR_OPERAND_LIMIT];
+  if (carry_inputs) {
+    IREE_RETURN_IF_ERROR(
+        loom_vector_to_scalar_capture_lane_inputs(state, lane_inputs));
+  }
   loom_value_id_t single_seed;
   loom_value_id_t* seeds = &single_seed;
   if (result_count > 1) {
     IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
         state->rewriter->arena, result_count, sizeof(*seeds), (void**)&seeds));
   }
+  const loom_module_t* module = state->rewriter->module;
   for (uint16_t i = 0; i < result_count; ++i) {
     const loom_type_t type = loom_vector_to_scalar_result_type(state, i);
     // A generated static lane loop owns its input packets. A unary or
@@ -266,9 +280,24 @@ static iree_status_t loom_vector_to_scalar_lower_dynamic_aggregates(
       operand = i;
     }
     if (operand != UINT8_MAX && operand < state->op->operand_count) {
-      const loom_value_id_t seed = loom_op_const_operands(state->op)[operand];
-      if (loom_type_equal(
-              type, loom_module_value_type(state->rewriter->module, seed))) {
+      const loom_value_id_t preferred =
+          loom_op_const_operands(state->op)[operand];
+      loom_value_id_t seed =
+          loom_type_equal(type, loom_module_value_type(module, preferred))
+              ? preferred
+              : LOOM_VALUE_ID_INVALID;
+      // If the preferred input is now scalar, carry an existing vector
+      // instead of initializing every lane with a value the loop overwrites.
+      if (carry_inputs && lane_inputs[operand] != preferred) {
+        for (uint16_t j = 0; j < state->op->operand_count; ++j) {
+          if (loom_type_equal(type,
+                              loom_module_value_type(module, lane_inputs[j]))) {
+            seed = lane_inputs[j];
+            break;
+          }
+        }
+      }
+      if (seed != LOOM_VALUE_ID_INVALID) {
         seeds[i] = seed;
         continue;
       }
@@ -283,7 +312,7 @@ static iree_status_t loom_vector_to_scalar_lower_dynamic_aggregates(
                                                  sizeof(*dynamic_indices),
                                                  (void**)&dynamic_indices));
   return loom_vector_to_scalar_aggregate_loop_axis(
-      state, result_count, 0, carry_inputs ? seeds : NULL, seeds,
+      state, result_count, 0, carry_inputs ? lane_inputs : NULL, seeds, seeds,
       dynamic_indices, out_replacements);
 }
 

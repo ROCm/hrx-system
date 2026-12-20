@@ -15,142 +15,14 @@ func.def target(@target) @dense_packets(%input: view<8x16xbf16>, %output: view<8
 test.target<low_core> @target
 
 func.def target(@target) @dense_packets(%input: view<8x16xbf16>, %output: view<8x16xbf16>, %row: index, %column: index, %active: i1, %previous: vector<2x4xbf16>) -> (vector<2x4xbf16>) {
-  %40 = scf.if %active -> (bf16) {
-    %41 = view.load %input[%row, %column] {cache_scope = device, cache_temporal = non_temporal} : view<8x16xbf16> -> bf16
-    scf.yield %41 : bf16
+  %value = scf.if %active -> (vector<2x4xbf16>) {
+    %13 = vector.load %input[%row, %column] {cache_scope = device, cache_temporal = non_temporal} : view<8x16xbf16> -> vector<2x4xbf16>
+    scf.yield %13 : vector<2x4xbf16>
   } else {
-    %42 = vector.extract %previous[0, 0] : vector<2x4xbf16> -> bf16
-    scf.yield %42 : bf16
-  }
-  %43 = scf.if %active -> (bf16) {
-    %44 = index.constant 1 : index
-    %45 = index.add %column, %44 : index
-    %46 = view.load %input[%row, %45] {cache_scope = device, cache_temporal = non_temporal} : view<8x16xbf16> -> bf16
-    scf.yield %46 : bf16
-  } else {
-    %47 = vector.extract %previous[0, 1] : vector<2x4xbf16> -> bf16
-    scf.yield %47 : bf16
-  }
-  %48 = scf.if %active -> (bf16) {
-    %49 = index.constant 2 : index
-    %50 = index.add %column, %49 : index
-    %51 = view.load %input[%row, %50] {cache_scope = device, cache_temporal = non_temporal} : view<8x16xbf16> -> bf16
-    scf.yield %51 : bf16
-  } else {
-    %52 = vector.extract %previous[0, 2] : vector<2x4xbf16> -> bf16
-    scf.yield %52 : bf16
-  }
-  %53 = scf.if %active -> (bf16) {
-    %54 = index.constant 3 : index
-    %55 = index.add %column, %54 : index
-    %56 = view.load %input[%row, %55] {cache_scope = device, cache_temporal = non_temporal} : view<8x16xbf16> -> bf16
-    scf.yield %56 : bf16
-  } else {
-    %57 = vector.extract %previous[0, 3] : vector<2x4xbf16> -> bf16
-    scf.yield %57 : bf16
-  }
-  %58 = scf.if %active -> (bf16) {
-    %59 = index.constant 1 : index
-    %60 = index.add %row, %59 : index
-    %61 = view.load %input[%60, %column] {cache_scope = device, cache_temporal = non_temporal} : view<8x16xbf16> -> bf16
-    scf.yield %61 : bf16
-  } else {
-    %62 = vector.extract %previous[1, 0] : vector<2x4xbf16> -> bf16
-    scf.yield %62 : bf16
-  }
-  %63 = scf.if %active -> (bf16) {
-    %64 = index.constant 1 : index
-    %65 = index.add %row, %64 : index
-    %66 = index.constant 1 : index
-    %67 = index.add %column, %66 : index
-    %68 = view.load %input[%65, %67] {cache_scope = device, cache_temporal = non_temporal} : view<8x16xbf16> -> bf16
-    scf.yield %68 : bf16
-  } else {
-    %69 = vector.extract %previous[1, 1] : vector<2x4xbf16> -> bf16
-    scf.yield %69 : bf16
-  }
-  %70 = scf.if %active -> (bf16) {
-    %71 = index.constant 1 : index
-    %72 = index.add %row, %71 : index
-    %73 = index.constant 2 : index
-    %74 = index.add %column, %73 : index
-    %75 = view.load %input[%72, %74] {cache_scope = device, cache_temporal = non_temporal} : view<8x16xbf16> -> bf16
-    scf.yield %75 : bf16
-  } else {
-    %76 = vector.extract %previous[1, 2] : vector<2x4xbf16> -> bf16
-    scf.yield %76 : bf16
-  }
-  %77 = scf.if %active -> (bf16) {
-    %78 = index.constant 1 : index
-    %79 = index.add %row, %78 : index
-    %80 = index.constant 3 : index
-    %81 = index.add %column, %80 : index
-    %82 = view.load %input[%79, %81] {cache_scope = device, cache_temporal = non_temporal} : view<8x16xbf16> -> bf16
-    scf.yield %82 : bf16
-  } else {
-    %83 = vector.extract %previous[1, 3] : vector<2x4xbf16> -> bf16
-    scf.yield %83 : bf16
-  }
-  %value = vector.from_elements %40, %43, %48, %53, %58, %63, %70, %77 : vector<2x4xbf16>
-  %12 = vector.extract %value[0, 0] : vector<2x4xbf16> -> bf16
-  %13 = vector.extract %value[0, 1] : vector<2x4xbf16> -> bf16
-  %14 = index.constant 1 : index
-  %15 = index.add %column, %14 : index
-  %16 = vector.extract %value[0, 2] : vector<2x4xbf16> -> bf16
-  %17 = index.constant 2 : index
-  %18 = index.add %column, %17 : index
-  %19 = vector.extract %value[0, 3] : vector<2x4xbf16> -> bf16
-  %20 = index.constant 3 : index
-  %21 = index.add %column, %20 : index
-  %22 = vector.extract %value[1, 0] : vector<2x4xbf16> -> bf16
-  %23 = index.constant 1 : index
-  %24 = index.add %row, %23 : index
-  %25 = vector.extract %value[1, 1] : vector<2x4xbf16> -> bf16
-  %26 = index.constant 1 : index
-  %27 = index.add %row, %26 : index
-  %28 = index.constant 1 : index
-  %29 = index.add %column, %28 : index
-  %30 = vector.extract %value[1, 2] : vector<2x4xbf16> -> bf16
-  %31 = index.constant 1 : index
-  %32 = index.add %row, %31 : index
-  %33 = index.constant 2 : index
-  %34 = index.add %column, %33 : index
-  %35 = vector.extract %value[1, 3] : vector<2x4xbf16> -> bf16
-  %36 = index.constant 1 : index
-  %37 = index.add %row, %36 : index
-  %38 = index.constant 3 : index
-  %39 = index.add %column, %38 : index
-  scf.if %active {
-    view.store %12, %output[%row, %column] {cache_scope = system, cache_temporal = writeback} : bf16, view<8x16xbf16>
-  } else {
+    scf.yield %previous : vector<2x4xbf16>
   }
   scf.if %active {
-    view.store %13, %output[%row, %15] {cache_scope = system, cache_temporal = writeback} : bf16, view<8x16xbf16>
-  } else {
-  }
-  scf.if %active {
-    view.store %16, %output[%row, %18] {cache_scope = system, cache_temporal = writeback} : bf16, view<8x16xbf16>
-  } else {
-  }
-  scf.if %active {
-    view.store %19, %output[%row, %21] {cache_scope = system, cache_temporal = writeback} : bf16, view<8x16xbf16>
-  } else {
-  }
-  scf.if %active {
-    view.store %22, %output[%24, %column] {cache_scope = system, cache_temporal = writeback} : bf16, view<8x16xbf16>
-  } else {
-  }
-  scf.if %active {
-    view.store %25, %output[%27, %29] {cache_scope = system, cache_temporal = writeback} : bf16, view<8x16xbf16>
-  } else {
-  }
-  scf.if %active {
-    view.store %30, %output[%32, %34] {cache_scope = system, cache_temporal = writeback} : bf16, view<8x16xbf16>
-  } else {
-  }
-  scf.if %active {
-    view.store %35, %output[%37, %39] {cache_scope = system, cache_temporal = writeback} : bf16, view<8x16xbf16>
-  } else {
+    vector.store %value, %output[%row, %column] {cache_scope = system, cache_temporal = writeback} : vector<2x4xbf16>, view<8x16xbf16>
   }
   func.return %value : vector<2x4xbf16>
 }

@@ -63,3 +63,51 @@ func.def @nonuniform_slice(%source: vector<8xf16>, %position: index) -> (vector<
   %result = vector.slice %source[%position] : vector<8xf16> -> vector<4xf16>
   func.return %result : vector<4xf16>
 }
+
+// ====
+
+// A slice can cross the packet boundary and still use the original scalar.
+func.def @joined_packets(%value: i64, %position: index) -> (vector<4xi64>) {
+  %body = vector.splat %value : vector<8xi64>
+  %tail = vector.splat %value : vector<3xi64>
+  %joined = vector.concat<0> %body, %tail : vector<8xi64>, vector<3xi64> -> vector<11xi64>
+  %result = vector.slice %joined[%position] : vector<11xi64> -> vector<4xi64>
+  func.return %result : vector<4xi64>
+}
+
+// ----
+func.def @joined_packets(%value: i64, %position: index) -> (vector<4xi64>) {
+  %result = vector.splat %value : vector<4xi64>
+  func.return %result : vector<4xi64>
+}
+
+// ====
+
+func.def @reordered_packets(%value: f16, %position: index) -> (vector<3xf16>) {
+  %pair = vector.splat %value : vector<2xf16>
+  %rows = vector.broadcast %pair : vector<2xf16> -> vector<4x2xf16>
+  %cols = vector.transpose<[1, 0]> %rows : vector<4x2xf16> -> vector<2x4xf16>
+  %flat = vector.bitcast %cols : vector<2x4xf16> to vector<8xf16>
+  %even, %odd = vector.deinterleave<0> %flat : vector<8xf16> -> vector<4xf16>, vector<4xf16>
+  %permuted = vector.shuffle<[1, 3, 2, 0]> %odd : vector<4xf16>
+  %joined = vector.interleave<0> %permuted, %even : vector<4xf16>, vector<4xf16> -> vector<8xf16>
+  %result = vector.slice %joined[%position] : vector<8xf16> -> vector<3xf16>
+  func.return %result : vector<3xf16>
+}
+
+// ----
+func.def @reordered_packets(%value: f16, %position: index) -> (vector<3xf16>) {
+  %result = vector.splat %value : vector<3xf16>
+  func.return %result : vector<3xf16>
+}
+
+// ====
+
+// Two individually uniform packets may carry different runtime values.
+func.def @distinct_scalars(%x: i32, %y: i32, %position: index) -> (vector<3xi32>) {
+  %a = vector.splat %x : vector<4xi32>
+  %b = vector.splat %y : vector<4xi32>
+  %joined = vector.concat<0> %a, %b : vector<4xi32>, vector<4xi32> -> vector<8xi32>
+  %result = vector.slice %joined[%position] : vector<8xi32> -> vector<3xi32>
+  func.return %result : vector<3xi32>
+}

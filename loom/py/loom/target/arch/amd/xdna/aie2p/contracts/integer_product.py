@@ -241,7 +241,15 @@ AIE2P_INTEGER_PRODUCT_RULES = (
     _wrapping_halfword_product(),
     *_widening_halfword_products(1, 16),
     *word_pairs.packed_word_rules(
-        _word_multiply, _word_project, minimum_wrapping_lanes=5
+        _word_multiply,
+        _word_project,
+        move=descriptor_by_key(
+            AIE2P_CORE_DESCRIPTOR_SET, "amd.xdna.aie2p.constant.i32"
+        ),
+        broadcast=descriptor_by_key(
+            AIE2P_CORE_DESCRIPTOR_SET, "amd.xdna.aie2p.splat.i32x16"
+        ),
+        minimum_wrapping_lanes=5,
     ),
     *_widening_halfword_products(17, 32),
 )
