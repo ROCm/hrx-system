@@ -1,0 +1,175 @@
+type.decl import("hal", "buffer") @HalBuffer
+
+type.decl import("vm", "buffer") @VmBuffer
+
+func.decl import("prepare") @stage(%root: buffer, %tag: i64) -> (i32)
+
+func.decl import("input") @require(%condition: i32, %diagnostic: buffer)
+
+func.decl import("runner") @execute_5(%stage: i32, %work: ptr<@HalBuffer>, %request: ptr<@HalBuffer>, %conditioning: ptr<@HalBuffer>, %stream: ptr<@HalBuffer>, %output: ptr<@HalBuffer>) -> (i64)
+
+func.decl import("runner") @feedback(%slot: i32, %source: ptr<@HalBuffer>, %offset: i64, %length: i64) -> (i64)
+
+func.decl @fixture_recording(%model: buffer, %samples: buffer, %rate: i64, %channels: i64, %transcript: buffer) -> (buffer, buffer, i64)
+
+// One position per prompt byte and two waveform positions. Each state plane
+// grows from 16 to 4112 bytes on the second dispatch.
+func.def public @speech_prepare_v3(%directory: buffer, %options: buffer, %context: i64) -> (i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, buffer, buffer, buffer, buffer) {
+  %none = scalar.constant 0 : i64
+  %unit = scalar.constant 1 : i64
+  // Portable takes and explicit context usage, with one speaker.
+  %features = scalar.constant 5 : i64
+  %f32le = scalar.constant 2 : i64
+  %planes = scalar.constant 2 : i64
+  %word = scalar.constant 4 : i64
+  %stream = scalar.constant 16 : i64
+  %work = scalar.constant 64 : i64
+  %rate = scalar.constant 24000 : i64
+  %capacity = scalar.constant 8224 : i64
+  %empty = buffer.constant utf8("") : buffer
+  %name = buffer.constant utf8("fixture-context") : buffer
+  %root = buffer.constant utf8("context_audio") : buffer
+  %stage = func.call @stage(%root, %none) : (buffer, i64) -> (i32)
+  %origin = index.constant 0 : offset
+  %size = index.constant 8 : offset
+  %model = buffer.alloca<private> align(8) %size : buffer
+  %limit = buffer.view %model[%origin] : buffer -> view<1xi64>
+  view.store %context, %limit[0] : i64, view<1xi64>
+  func.return %unit, %unit, %none, %none, %stream, %work, %word, %word, %unit, %rate, %unit, %word, %none, %features, %f32le, %capacity, %planes, %empty, %name, %model, %empty : i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, buffer, buffer, buffer, buffer
+}
+
+// Enrollment uses the waveform fixture's PCM reduction. Phase 3 returns its
+// gain through device feedback into the state that the registration retains.
+func.def public @speech_prepare_voice_v3(%model: buffer, %samples: buffer, %rate: i64, %channels: i64, %transcript: buffer) -> (buffer, buffer, i64) {
+  %size = buffer.length %samples
+  %limit = index.constant 1048576 : offset
+  %fits = index.cmp ule, %size, %limit : offset
+  %valid = scalar.extui %fits : i1 to i32
+  %diagnostic = buffer.constant utf8("samples exceed the waveform fixture reduction length") : buffer
+  func.call @require(%valid, %diagnostic) : (i32, buffer)
+  %state, %payload, %unused = func.call @fixture_recording(%model, %samples, %rate, %channels, %transcript) : (buffer, buffer, i64, i64, buffer) -> (buffer, buffer, i64)
+  %origin = index.constant 0 : offset
+  %upload = scalar.constant 3 : i32
+  %phase = buffer.view %state[%origin] : buffer -> view<1xi32>
+  %tag = buffer.view %payload[%origin] : buffer -> view<1xi32>
+  view.store %upload, %phase[0] : i32, view<1xi32>
+  view.store %upload, %tag[0] : i32, view<1xi32>
+  %checkpoint = scalar.constant 4 : i64
+  func.return %state, %payload, %checkpoint : buffer, buffer, i64
+}
+
+func.def public @speech_publish_voice_v3(%model: buffer, %state: buffer) -> (buffer) {
+  func.return %state : buffer
+}
+
+func.def public @speech_prepare_request_v3(%model: buffer, %text: buffer, %count: index, %voices: view<[%count]xref<@VmBuffer>> {access = read}, %instructions: buffer, %seed: i64, %speed: f32, %references: buffer, %history: buffer, %capture: i32) -> (buffer, buffer, i64, i64) {
+  %required_speakers = index.constant 1 : index
+  %named = index.cmp eq, %count, %required_speakers : index
+  %valid = scalar.extui %named : i1 to i32
+  %diagnostic = buffer.constant utf8("expected one enrolled speaker") : buffer
+  func.call @require(%valid, %diagnostic) : (i32, buffer)
+  %origin = index.constant 0 : offset
+  %size = index.constant 24 : offset
+  %state = buffer.alloca<private> align(8) %size : buffer
+  %bytes = buffer.length %text
+  %length = index.cast %bytes : offset to i64
+  %positions = scalar.trunci %length : i64 to i32
+  %header = buffer.view %state[%origin] : buffer -> view<2xi32>
+  view.store %positions, %header[1] : i32, view<2xi32>
+  %empty = buffer.constant utf8("") : buffer
+  %ordinal = scalar.constant 0 : i64
+  %initial = scalar.constant 32 : i64
+  func.return %state, %empty, %ordinal, %initial : buffer, buffer, i64, i64
+}
+
+func.def public @speech_bind_voice_v3(%model: buffer, %state: buffer, %voice: buffer, %address: i64, %access: i32) -> (buffer) {
+  %origin = index.constant 0 : offset
+  %source = buffer.view %voice[%origin] : buffer -> view<1xi32>
+  %gain = view.load %source[0] : view<1xi32> -> i32
+  %words = buffer.view %state[%origin] : buffer -> view<6xi32>
+  %wide = buffer.view %state[%origin] : buffer -> view<2xi64>
+  %initial = scalar.constant 0 : i32
+  view.store %initial, %words[0] : i32, view<6xi32>
+  view.store %gain, %words[5] : i32, view<6xi32>
+  view.store %address, %wide[1] : i64, view<2xi64>
+  view.store %access, %words[4] : i32, view<6xi32>
+  func.return %state : buffer
+}
+
+func.def public @speech_prepare_work_v3(%model: buffer, %state: buffer, %payload: buffer) -> (buffer, i64, i64, buffer, i64) {
+  %origin = index.constant 0 : offset
+  %cursor = buffer.view %state[%origin] : buffer -> view<1xi32>
+  %phase = view.load %cursor[0] : view<1xi32> -> i32
+  %first = scalar.constant 0 : i32
+  %last = scalar.constant 3 : i32
+  %initial = scalar.cmpi eq, %phase, %first : i32
+  %upload = scalar.cmpi eq, %phase, %last : i32
+  %none = scalar.constant 0 : i64
+  %units = scalar.constant 1 : i64
+  %small = scalar.constant 32 : i64
+  %large = scalar.constant 8224 : i64
+  %length = scf.select %initial, %small, %large : i64
+  %bytes = scf.select %upload, %none, %length : i64
+  %packet = scf.select %upload, %payload, %state : buffer
+  func.return %packet, %units, %none, %state, %bytes : buffer, i64, i64, buffer, i64
+}
+
+// The single member carries its proposed stream origin and total plane pitch.
+func.def public @speech_prepare_batch_v3(%model: buffer, %tags: buffer, %ranges: buffer, %packed: buffer) -> (buffer, buffer) {
+  %origin = index.constant 0 : offset
+  %prefix = buffer.length %ranges
+  %size = buffer.length %packed
+  %total = index.add %prefix, %size : offset
+  %packet = buffer.alloca<private> align(8) %total : buffer
+  buffer.copy %ranges[%origin], %packet[%origin], %prefix
+  buffer.copy %packed[%origin], %packet[%prefix], %size
+  func.return %packet, %ranges : buffer, buffer
+}
+
+func.def public @speech_generate_v3(%plan: buffer, %work: ptr<@HalBuffer>, %request: ptr<@HalBuffer>, %conditioning: ptr<@HalBuffer>, %stream: ptr<@HalBuffer>, %output: ptr<@HalBuffer>) {
+  %slot = scalar.constant 0 : i32
+  %origin = scalar.constant 0 : i64
+  %word = scalar.constant 4 : i64
+  %dispatch = func.call @execute_5(%slot, %work, %request, %conditioning, %stream, %output) : (i32, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>) -> (i64)
+  %result = func.call @feedback(%slot, %output, %origin, %word) : (i32, ptr<@HalBuffer>, i64, i64) -> (i64)
+  func.return
+}
+
+// A two-position prompt fills the window at synthesis end. A shorter prompt
+// or a transcript that fills the window produces an invalid length stop.
+func.def public @speech_complete_v3(%model: buffer, %state: buffer, %plan: buffer, %ordinal: i64, %feedback: buffer) -> (i64, i64, i64, i32, i64, i64) {
+  %origin = index.constant 0 : offset
+  %cursor = buffer.view %state[%origin] : buffer -> view<2xi32>
+  %phase = view.load %cursor[0] : view<2xi32> -> i32
+  %positions = view.load %cursor[1] : view<2xi32> -> i32
+  %prompt = scalar.extui %positions : i32 to i64
+  %limit = buffer.view %model[%origin] : buffer -> view<1xi64>
+  %capacity = view.load %limit[0] : view<1xi64> -> i64
+  %sample_offset = scalar.constant 0 : i64
+  %first_frame = scalar.constant 1 : i32
+  %final_frame = scalar.constant 2 : i32
+  %upload_phase = scalar.constant 3 : i32
+  %upload = scalar.cmpi eq, %phase, %upload_phase : i32
+  %done = scalar.cmpi uge, %phase, %final_frame : i32
+  %final = scalar.cmpi eq, %phase, %final_frame : i32
+  %first = scalar.cmpi eq, %phase, %first_frame : i32
+  %audio = scalar.ori %first, %final : i1
+  scf.if %upload {
+    %word = index.constant 4 : offset
+    buffer.copy %feedback[%origin], %state[%origin], %word
+  } else {
+    %step = scalar.constant 1 : i32
+    %next = scalar.addi %phase, %step : i32
+    view.store %next, %cursor[0] : i32, view<2xi32>
+  }
+  %position = scalar.extui %final : i1 to i64
+  %count = scalar.extui %audio : i1 to i64
+  %full = scalar.cmpi eq, %prompt, %capacity : i64
+  %full_upload = scalar.andi %upload, %full : i1
+  %exhausted = scalar.ori %final, %full_upload : i1
+  %ordinary = scalar.extui %done : i1 to i32
+  %length_stop = scalar.constant 2 : i32
+  %complete = scf.select %exhausted, %length_stop, %ordinary : i32
+  %generated = scalar.addi %position, %count : i64
+  func.return %position, %sample_offset, %count, %complete, %prompt, %generated : i64, i64, i64, i32, i64, i64
+}

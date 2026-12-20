@@ -432,9 +432,9 @@ static iree_status_t loom_serve_model_configuration_definition_parse(
                            .kinds = retained_kinds},
       [DEFINITION_MAX_SESSIONS] = {"max_sessions", IREE_JSON_VALUE_TYPE_NUMBER,
                                    .kinds = retained_kinds},
-      [DEFINITION_CONTEXT_CAPACITY] = {"context_capacity",
-                                       IREE_JSON_VALUE_TYPE_NUMBER,
-                                       .kinds = retained_kinds},
+      [DEFINITION_CONTEXT_CAPACITY] =
+          {"context_capacity", IREE_JSON_VALUE_TYPE_NUMBER,
+           .kinds = retained_kinds | (1u << LOOM_SERVICE_KIND_SPEECH)},
       [DEFINITION_PREFILL_CAPACITY] = {"prefill_capacity",
                                        IREE_JSON_VALUE_TYPE_NUMBER,
                                        .kinds = retained_kinds},
@@ -526,8 +526,9 @@ static iree_status_t loom_serve_model_configuration_definition_parse(
         iree_string_view_equal(selection->kind, IREE_SV("text")) ||
         iree_string_view_equal(selection->kind, IREE_SV("sequence"));
     const uint32_t last_version =
-        text || iree_string_view_equal(selection->kind, IREE_SV("speech")) ? 2
-                                                                           : 1;
+        iree_string_view_equal(selection->kind, IREE_SV("speech")) ? 3
+        : text                                                     ? 2
+                                                                   : 1;
     if (selection->version > last_version) {
       return iree_make_status(
           IREE_STATUS_UNIMPLEMENTED,
@@ -637,6 +638,19 @@ static iree_status_t loom_serve_model_configuration_definition_parse(
   IREE_RETURN_IF_ERROR(loom_serve_model_configuration_size(
       &fields[DEFINITION_PENDING_REQUESTS], 1, IREE_HOST_SIZE_MAX,
       &model->pending_requests));
+  if (model->kind == LOOM_SERVICE_KIND_SPEECH &&
+      fields[DEFINITION_CONTEXT_CAPACITY].value.data) {
+    // An unresolved external reference is checked again once the card loads.
+    if (model->sources.card
+            ? loom_model_card_selection(model->sources.card)->version != 3
+            : !model->sources.reference.path.size) {
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "speech context_capacity requires speech ABI 3");
+    }
+    IREE_RETURN_IF_ERROR(loom_serve_model_configuration_size(
+        &fields[DEFINITION_CONTEXT_CAPACITY], 1, INT32_MAX,
+        &model->speech_context_capacity));
+  }
   model->variant_capacity =
       fields[DEFINITION_VARIANT_CAPACITY].kinds & (1u << model->kind) ? 16 : 0;
   IREE_RETURN_IF_ERROR(loom_serve_model_configuration_size(

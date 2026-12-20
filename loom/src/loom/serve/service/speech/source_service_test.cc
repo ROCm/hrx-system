@@ -33,6 +33,7 @@
 #include "loom/serve/server/configuration.h"
 #include "loom/serve/server/model_registration.h"
 #include "loom/serve/server/router.h"
+#include "loom/serve/service/speech/checkpoint.h"
 #include "loom/serve/service/speech/model.h"
 #include "loom/serve/service/speech/service.h"
 #include "loom/serve/service/speech/service_test.h"
@@ -1304,28 +1305,37 @@ using VoiceUpload =
 
 class SourceVoiceServiceTest : public SourceSpeechServiceTest {
  protected:
-  void SetUp() override {
-    ASSERT_NO_FATAL_FAILURE(SourceSpeechServiceTest::SetUp());
+  void StartVoices(const char* card,
+                   iree_string_view_t preset = iree_string_view_empty()) {
     loom_serve::testing::ModelDocument document;
-    IREE_ASSERT_OK(document.Load(directory_ + "/voice_card.json"));
+    IREE_ASSERT_OK(document.Load(directory_ + "/" + card, preset));
     const auto& configuration = document.value();
     const loom_serve_speech_model_options_t options = {
         .sources = configuration.sources,
         .asset_directory = configuration.assets,
         .options = configuration.options,
+        .context_capacity = configuration.speech_context_capacity,
     };
     auto status = loom_serve_speech_model_allocate(
         loom_runtime_device_group_at(group_, 0), model_pool(), &options,
         allocator_, &model_);
     IREE_ASSERT_OK(status);
     generator_ = loom_serve_speech_model_generator(model_);
-    EXPECT_EQ(generator_.voice_capacity, 2u);
     ASSERT_NO_FATAL_FAILURE(StartManual(LOOM_SERVICE_HISTORY_DISABLED));
     ASSERT_EQ(interface_.telemetry.stream, nullptr);
   }
 
+  void SetUp() override {
+    ASSERT_NO_FATAL_FAILURE(SourceSpeechServiceTest::SetUp());
+    ASSERT_NO_FATAL_FAILURE(StartVoices("voice_card.json"));
+    EXPECT_EQ(generator_.voice_capacity, 2u);
+    EXPECT_EQ(generator_.prepare_selection, nullptr);
+  }
+
   iree_status_t Upload(const char* id, float value, VoiceUpload* upload,
-                       bool floating = true, uint32_t channels = 2) {
+                       bool floating = true, uint32_t channels = 2,
+                       iree_string_view_t transcript = iree_string_view_empty(),
+                       bool return_take = false) {
     const size_t sample_bytes = floating ? 4 : 2;
     std::vector<uint8_t> samples(7 * channels * sample_bytes);
     for (size_t i = 0; i < 7 * channels; ++i) {
@@ -1339,11 +1349,22 @@ class SourceVoiceServiceTest : public SourceSpeechServiceTest {
     const std::string type =
         "audio/pcm;rate=44100;channels=" + std::to_string(channels) +
         (floating ? ";format=f32le" : ";format=s16le");
+    return UploadRecording(id, transcript, type.c_str(), samples, return_take,
+                           upload);
+  }
+
+  iree_status_t UploadRecording(const char* id, iree_string_view_t transcript,
+                                const char* type,
+                                const std::vector<uint8_t>& samples,
+                                bool return_take, VoiceUpload* upload) {
     loom_serve_speech_voice_request_t request;
-    IREE_RETURN_IF_ERROR(loom_serve_speech_voice_request_initialize(
-        iree_make_cstring_view(id), iree_make_cstring_view(type.c_str()),
-        iree_make_const_byte_span(samples.data(), samples.size()), allocator_,
-        &request));
+    IREE_RETURN_IF_ERROR(
+        loom_serve_speech_voice_request_initialize_with_transcript(
+            iree_make_cstring_view(id), transcript,
+            iree_make_cstring_view(type),
+            iree_make_const_byte_span(samples.data(), samples.size()),
+            allocator_, &request));
+    request.return_take = return_take;
     loom_serve_speech_voice_upload_t* raw = nullptr;
     auto status =
         loom_serve_speech_service_try_upload_voice(service_, &request, &raw);
@@ -1376,12 +1397,14 @@ class SourceVoiceServiceTest : public SourceSpeechServiceTest {
     return client;
   }
 
-  void FinishUpload(VoiceUpload& upload) {
+  void FinishUpload(const VoiceUpload& upload,
+                    iree_status_code_t expected = IREE_STATUS_OK) {
     ASSERT_NE(upload, nullptr);
     ASSERT_NO_FATAL_FAILURE(AdvanceUntil([&] {
       return loom_serve_speech_voice_upload_is_complete(upload.get());
     }));
-    IREE_ASSERT_OK(loom_serve_speech_voice_upload_status(upload.get()));
+    IREE_ASSERT_STATUS_IS(expected,
+                          loom_serve_speech_voice_upload_status(upload.get()));
   }
 
   void CheckNative(SpeechStream& stream, float gain) {
@@ -1416,6 +1439,13 @@ class SourceVoiceServiceTest : public SourceSpeechServiceTest {
     }
   }
 };
+
+TEST_P(SourceVoiceServiceTest, EarlierVoiceAbiRejectsTranscript) {
+  VoiceUpload upload(nullptr, loom_serve_speech_voice_upload_close);
+  IREE_ASSERT_OK(
+      Upload("reader", 0.125f, &upload, true, 1, IREE_SV("spoken line")));
+  ASSERT_NO_FATAL_FAILURE(FinishUpload(upload, IREE_STATUS_INVALID_ARGUMENT));
+}
 
 TEST_P(SourceVoiceServiceTest,
        UploadRetiresBeforePublicationAndReusesConditioning) {
@@ -1474,25 +1504,30 @@ TEST_P(SourceVoiceServiceTest,
   ASSERT_NO_FATAL_FAILURE(CheckNative(fresh, -0.125f));
 }
 
-TEST_P(SourceVoiceServiceTest, HttpUploadProducesReusableNativeAndHttpVoice) {
-  std::vector<uint8_t> samples(44 + 8 * sizeof(float));
+static std::vector<uint8_t> StereoWave(size_t frames, uint32_t rate) {
+  std::vector<uint8_t> samples(44 + frames * 2 * sizeof(float));
   memcpy(samples.data(), "RIFF", 4);
   iree_unaligned_store_le_u32(samples.data() + 4, samples.size() - 8);
   memcpy(samples.data() + 8, "WAVEfmt ", 8);
   iree_unaligned_store_le_u32(samples.data() + 16, 16);
   iree_unaligned_store_le_u16(samples.data() + 20, 3);
   iree_unaligned_store_le_u16(samples.data() + 22, 2);
-  iree_unaligned_store_le_u32(samples.data() + 24, 44100);
-  iree_unaligned_store_le_u32(samples.data() + 28, 44100 * 8);
+  iree_unaligned_store_le_u32(samples.data() + 24, rate);
+  iree_unaligned_store_le_u32(samples.data() + 28, rate * 8);
   iree_unaligned_store_le_u16(samples.data() + 32, 8);
   iree_unaligned_store_le_u16(samples.data() + 34, 32);
   memcpy(samples.data() + 36, "data", 4);
   iree_unaligned_store_le_u32(samples.data() + 40, samples.size() - 44);
-  for (size_t i = 0; i < 8; ++i) {
+  for (size_t i = 0; i < frames * 2; ++i) {
     // CPU source processing must combine both channels of the original PCM.
     iree_unaligned_store_le_f32(samples.data() + 44 + i * 4,
                                 i % 2 ? 0.25f : 0.0f);
   }
+  return samples;
+}
+
+TEST_P(SourceVoiceServiceTest, HttpUploadProducesReusableNativeAndHttpVoice) {
+  const auto samples = StereoWave(4, 44100);
   for (bool encoded : {true, false}) {
     const auto recording =
         encoded ? samples
@@ -1533,7 +1568,11 @@ TEST_P(SourceVoiceServiceTest, HttpUploadProducesReusableNativeAndHttpVoice) {
     const int remove = Send("POST", "/v1/audio/voices/remove",
                             R"({"model":"speech","id":"voice"})");
     ASSERT_NO_FATAL_FAILURE(Accept(remove, &connection));
-    EXPECT_EQ(Read(remove).find("HTTP/1.1 200 OK"), 0u);
+    const std::string removed = Read(remove);
+    EXPECT_EQ(removed.find("HTTP/1.1 200 OK"), 0u);
+    const size_t header_end = removed.find("\r\n\r\n");
+    ASSERT_NE(header_end, std::string::npos);
+    EXPECT_EQ(removed.substr(header_end + 4), R"({"id":"voice"})");
     SpeechStream absent(nullptr, loom_serve_speech_stream_close);
     IREE_EXPECT_STATUS_IS(
         IREE_STATUS_NOT_FOUND,
@@ -1645,6 +1684,214 @@ TEST_P(SourceVoiceServiceTest, CancelledAndMalformedUploadsNeverPublish) {
   IREE_ASSERT_OK(
       OpenSpeech(service_, IREE_SV("hi"), IREE_SV("voice"), 3, &speech));
   ASSERT_NO_FATAL_FAILURE(CheckNative(speech, 0.125f));
+}
+
+TEST_P(SourceVoiceServiceTest, LegacyModelRejectsDialogueAndTakeRequests) {
+  VoiceUpload upload(nullptr, loom_serve_speech_voice_upload_close);
+  IREE_ASSERT_OK(Upload("reader", 0.125f, &upload));
+  ASSERT_NO_FATAL_FAILURE(FinishUpload(upload));
+  const iree_string_view_t names[] = {IREE_SVL("reader"), IREE_SVL("reader")};
+  for (bool capture : {false, true}) {
+    loom_serve_speech_request_t request;
+    IREE_ASSERT_OK(loom_serve_speech_request_initialize_text_voices(
+        IREE_SV("hi"), {capture ? 1u : 2u, names}, {}, 3, 1.0f, allocator_,
+        &request));
+    request.return_take = capture;
+    loom_serve_speech_stream_t* stream = nullptr;
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_INVALID_ARGUMENT,
+        loom_serve_speech_service_try_open(service_, &request, &stream));
+    EXPECT_EQ(stream, nullptr);
+    loom_serve_speech_request_deinitialize(&request);
+  }
+  SpeechStream stream(nullptr, loom_serve_speech_stream_close);
+  IREE_ASSERT_OK(
+      OpenSpeech(service_, IREE_SV("hi"), IREE_SV("reader"), 3, &stream));
+  ASSERT_NO_FATAL_FAILURE(CheckNative(stream, 0.125f));
+}
+
+class SourceOrderedVoiceServiceTest : public SourceVoiceServiceTest {
+ protected:
+  void SetUp() override {
+    ASSERT_NO_FATAL_FAILURE(SourceSpeechServiceTest::SetUp());
+  }
+
+  iree_status_t OpenDialogue(SpeechStream* result) {
+    const iree_string_view_t names[] = {IREE_SVL("first"), IREE_SVL("second")};
+    loom_serve_speech_request_t request;
+    IREE_RETURN_IF_ERROR(loom_serve_speech_request_initialize_text_voices(
+        IREE_SV("hi"), {IREE_ARRAYSIZE(names), names}, {}, 3, 1.0f, allocator_,
+        &request));
+    loom_serve_speech_stream_t* stream = nullptr;
+    iree_status_t status =
+        loom_serve_speech_service_try_open(service_, &request, &stream);
+    result->reset(stream);
+    loom_serve_speech_request_deinitialize(&request);
+    return status;
+  }
+};
+
+TEST_P(SourceOrderedVoiceServiceTest, WindowRequiresPositionReporting) {
+  loom_serve::testing::ModelDocument document;
+  IREE_ASSERT_OK(
+      document.Load(directory_ + "/take_card.json", IREE_SV("check")));
+  const auto& configuration = document.value();
+  const loom_serve_speech_model_options_t options = {
+      .sources = configuration.sources,
+      .asset_directory = configuration.assets,
+      .options = configuration.options,
+      .context_capacity = 4,
+  };
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        loom_serve_speech_model_allocate(
+                            loom_runtime_device_group_at(group_, 0),
+                            model_pool(), &options, allocator_, &model_));
+  EXPECT_EQ(model_, nullptr);
+}
+
+TEST_P(SourceOrderedVoiceServiceTest,
+       QueuedDialogueRetainsReplacedSecondVoice) {
+  ASSERT_NO_FATAL_FAILURE(StartVoices("take_card.json", IREE_SV("waveform")));
+  ASSERT_NE(generator_.prepare_selection, nullptr);
+  ASSERT_FALSE(generator_.portable_takes);
+  VoiceUpload upload(nullptr, loom_serve_speech_voice_upload_close);
+  for (const auto* name : {"first", "second"}) {
+    IREE_ASSERT_OK(Upload(name, 0.125f, &upload, true, 1, IREE_SV("positive")));
+    ASSERT_NO_FATAL_FAILURE(FinishUpload(upload));
+  }
+
+  // Four execution rows and two queued dialogues all capture the same pair.
+  std::vector<SpeechStream> old;
+  for (int i = 0; i < 6; ++i) {
+    old.emplace_back(nullptr, loom_serve_speech_stream_close);
+    IREE_ASSERT_OK(OpenDialogue(&old.back()));
+    ASSERT_NE(old.back(), nullptr);
+  }
+  IREE_ASSERT_OK(
+      loom_serve_speech_service_remove_voice(service_, IREE_SV("second")));
+  SpeechStream new_line(nullptr, loom_serve_speech_stream_close);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_NOT_FOUND, OpenDialogue(&new_line));
+  IREE_ASSERT_OK(
+      Upload("second", 0.125f, &upload, true, 1, IREE_SV("negative")));
+  old.front().reset();
+  old.back().reset();
+  for (auto& stream : old) {
+    if (stream) {
+      ASSERT_NO_FATAL_FAILURE(CheckNative(stream, 0.125f));
+    }
+  }
+  ASSERT_NO_FATAL_FAILURE(FinishUpload(upload));
+  IREE_ASSERT_OK(OpenDialogue(&new_line));
+  ASSERT_NO_FATAL_FAILURE(CheckNative(new_line, -0.125f));
+}
+
+TEST_P(SourceOrderedVoiceServiceTest, EnrollmentTakeOutlivesItsRegistration) {
+  ASSERT_NO_FATAL_FAILURE(StartVoices("take_card.json", IREE_SV("check")));
+  ASSERT_TRUE(generator_.portable_takes);
+  VoiceUpload upload(nullptr, loom_serve_speech_voice_upload_close);
+  IREE_ASSERT_OK(
+      Upload("reader", 0.125f, &upload, true, 1, IREE_SV("negative"), true));
+  ASSERT_NE(upload, nullptr);
+  EXPECT_EQ(loom_serve_speech_voice_upload_take(upload.get()).data_length, 0u);
+  ASSERT_NO_FATAL_FAILURE(FinishUpload(upload));
+  IREE_ASSERT_OK(
+      loom_serve_speech_service_remove_voice(service_, IREE_SV("reader")));
+  const auto take = loom_serve_speech_voice_upload_take(upload.get());
+  ASSERT_EQ(take.data_length, 4u);
+  EXPECT_EQ(iree_unaligned_load_le_u32(take.data), 8u);
+}
+
+TEST_P(SourceOrderedVoiceServiceTest, BoundBytesBeforeChannelMixing) {
+  ASSERT_NO_FATAL_FAILURE(StartVoices("take_card.json", IREE_SV("check")));
+  VoiceUpload upload(nullptr, loom_serve_speech_voice_upload_close);
+  // Both seven-frame S16 recordings fit the duration and wire byte budgets.
+  // Before mixing, three F32 channels need 84 bytes and two need exactly 56.
+  IREE_ASSERT_OK(Upload("reader", 0.125f, &upload, false, 3));
+  ASSERT_NO_FATAL_FAILURE(FinishUpload(upload, IREE_STATUS_INVALID_ARGUMENT));
+  IREE_ASSERT_OK(Upload("reader", 0.125f, &upload, false, 2));
+  ASSERT_NO_FATAL_FAILURE(FinishUpload(upload));
+}
+
+TEST_P(SourceOrderedVoiceServiceTest, NativeSpeakerDurationBoundsContainers) {
+  if (!LOOM_TEST_AUDIO_WAV) {
+    GTEST_SKIP() << "WAV decoding disabled";
+  }
+  ASSERT_NO_FATAL_FAILURE(StartVoices("context_card.json"));
+  VoiceUpload upload(nullptr, loom_serve_speech_voice_upload_close);
+  // The last partial model frame counts. Sixteen stereo frames at 96 kHz
+  // exactly fit the four native 24 kHz frames, despite the larger PCM size.
+  IREE_ASSERT_OK(UploadRecording("voice", {}, "audio/wav",
+                                 StereoWave(17, 96000), false, &upload));
+  ASSERT_NO_FATAL_FAILURE(FinishUpload(upload, IREE_STATUS_INVALID_ARGUMENT));
+  EXPECT_EQ(interface_.telemetry.counters->rejected, 1u);
+  IREE_ASSERT_OK(UploadRecording("voice", {}, "audio/wav",
+                                 StereoWave(16, 96000), false, &upload));
+  ASSERT_NO_FATAL_FAILURE(FinishUpload(upload));
+}
+
+TEST_P(SourceOrderedVoiceServiceTest,
+       GrowingPlanesAndSpeakerSurviveLengthStops) {
+  ASSERT_NO_FATAL_FAILURE(StartVoices("context_card.json"));
+  ASSERT_EQ(generator_.context_capacity, 4u);
+  VoiceUpload upload(nullptr, loom_serve_speech_voice_upload_close);
+  // Enrollment claiming a length stop fails even with exact usage.
+  IREE_ASSERT_OK(
+      Upload("voice", 0.25f, &upload, false, 6, IREE_SV("full"), true));
+  ASSERT_NO_FATAL_FAILURE(FinishUpload(upload, IREE_STATUS_INVALID_ARGUMENT));
+  EXPECT_EQ(loom_serve_speech_voice_upload_take(upload.get()).data_length, 0u);
+  IREE_ASSERT_OK(
+      Upload("voice", 0.125f, &upload, false, 6, IREE_SV("ok"), true));
+  ASSERT_NO_FATAL_FAILURE(FinishUpload(upload));
+  EXPECT_EQ(loom_serve_speech_voice_upload_take(upload.get()).data_length, 4u);
+
+  // First fail a premature stop. Then reconstruct, and restore the completed
+  // speaker checkpoint on an elastic pool. Both planes cross a page boundary.
+  for (auto prompt : {IREE_SV("h"), IREE_SV("hi"), IREE_SV("hi")}) {
+    loom_serve_speech_request_t request;
+    IREE_ASSERT_OK(loom_serve_speech_request_initialize_text(
+        prompt, IREE_SV("voice"), {}, 3, 1.0f, allocator_, &request));
+    request.return_take = true;
+    loom_serve_speech_stream_t* raw = nullptr;
+    auto opened = loom_serve_speech_service_try_open(service_, &request, &raw);
+    loom_serve_speech_request_deinitialize(&request);
+    IREE_ASSERT_OK(opened);
+    SpeechStream stream(raw, loom_serve_speech_stream_close);
+    ASSERT_NE(stream, nullptr);
+    std::vector<float> samples;
+    bool exhausted = false;
+    ASSERT_NO_FATAL_FAILURE(AdvanceUntil([&] {
+      if (const auto* block = loom_serve_speech_stream_peek(stream.get())) {
+        EXPECT_EQ(block->take.data_length, 0u);
+        if (block->complete) {
+          exhausted = block->context_exhausted;
+          EXPECT_EQ(block->prompt_positions, 2u);
+          EXPECT_EQ(block->generated_positions, 2u);
+          EXPECT_EQ(block->context_capacity, 4u);
+        }
+        for (size_t i = 0; i < block->frame_count; ++i) {
+          samples.push_back(
+              iree_unaligned_load_le_f32(block->samples.data + i * 4));
+        }
+        loom_serve_speech_stream_consume(stream.get());
+      }
+      return loom_serve_speech_stream_is_complete(stream.get());
+    }));
+    if (prompt.size == 1) {
+      IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                            loom_serve_speech_stream_status(stream.get()));
+      EXPECT_EQ(loom_serve_speech_stream_statistics(stream.get()), nullptr);
+      EXPECT_EQ(samples, std::vector<float>({0.125f}));
+      EXPECT_FALSE(exhausted);
+    } else {
+      IREE_ASSERT_OK(loom_serve_speech_stream_status(stream.get()));
+      EXPECT_EQ(samples, std::vector<float>({0.125f, -0.125f}));
+      EXPECT_TRUE(exhausted);
+      if (generator_.checkpoints) {
+        EXPECT_NE(generator_.checkpoints->newest, nullptr);
+      }
+    }
+  }
+  EXPECT_EQ(interface_.telemetry.counters->failed, 2u);
 }
 
 class SourceStockVoiceServiceTest : public SourceVoiceServiceTest {
@@ -1768,6 +2015,9 @@ TEST_P(SourceStockVoiceServiceTest, MissingOriginalFailsBeforePublication) {
   EXPECT_FALSE(interface_.runtime.vtable->is_pending(interface_.runtime.self));
   EXPECT_EQ(interface_.telemetry.counters->completed, 0u);
 }
+
+INSTANTIATE_TEST_SUITE_P(Registered, SourceOrderedVoiceServiceTest,
+                         ::testing::Values(false));
 
 INSTANTIATE_TEST_SUITE_P(Originals, SourceStockVoiceServiceTest,
                          ::testing::Values(false));

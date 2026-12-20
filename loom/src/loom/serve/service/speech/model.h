@@ -29,6 +29,8 @@ typedef struct loom_serve_speech_model_options_t {
   iree_string_view_t asset_directory;
   // Source-owned JSON object selecting capacities, voices and model policy.
   iree_string_view_t options;
+  // Window in model positions for ABI 3. Zero selects the default window.
+  iree_host_size_t context_capacity;
 } loom_serve_speech_model_options_t;
 
 // Completion callbacks only schedule the serialized owner; they never reenter
@@ -123,6 +125,25 @@ iree_status_t loom_serve_speech_load_free(loom_serve_speech_load_t* load);
 // Request payload may be empty when source carries all request inputs in its
 // host state or subsequent work. Admission uploads only nonempty payloads and
 // conditioning, while still retiring accepted residency activation.
+//
+// ABI 3 uses one set of signatures for fixed and growable models. Cold
+// prepare takes the deployment window and appends recording frames and bytes,
+// feature bits, waveform encoding, variable state bytes, and plane count
+// to the ABI 1 scalars. Features select portable takes, ordered speakers,
+// and position accounting. The service binds roles once at link time.
+// See the speech model program contract for the complete signatures.
+//
+// A registration retains a model-owned speaker independently of any device
+// checkpoint. Request preparation selects an optional checkpoint. Its lease
+// covers every device use, including reconstruction when it is cold. Removing
+// a name preserves captures. Successful completion can export a client-owned
+// take. Reaching the context limit reports usage and produces no take.
+//
+// ABI 3 work receives the retained input payload and may replace host state
+// and request additional backing. The directory adds the row's current span
+// offset and extent. Its plane pitch is the extent divided by the number
+// of planes. Growth preserves every live prefix. The cursor only advances
+// when complete retires the selected work.
 //
 // prepare_work is CPU-only and does not advance request progress. Offers are
 // refreshed at a retired model cut. Equal tags and additive units fitting

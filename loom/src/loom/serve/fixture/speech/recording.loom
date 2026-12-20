@@ -1,0 +1,30 @@
+func.decl @speech_prepare_voice_v2(%model: buffer, %slot: i64, %samples: buffer, %rate: i64, %channels: i64) -> (buffer, buffer, buffer)
+
+// The transcript selects the waveform polarity. Recognition happens at upload
+// time and later synthesis receives the retained UTF-8 bytes.
+func.def @fixture_recording(%model: buffer, %samples: buffer, %rate: i64, %channels: i64, %transcript: buffer) -> (buffer, buffer, i64) {
+  %slot = scalar.constant 0 : i64
+  %unused, %state, %payload = func.call @speech_prepare_voice_v2(%model, %slot, %samples, %rate, %channels) : (buffer, i64, buffer, i64, i64) -> (buffer, buffer, buffer)
+  %origin = index.constant 0 : offset
+  %word = index.constant 4 : offset
+  %text_start = index.constant 8 : offset
+  %length = buffer.length %transcript
+  %size = index.add %text_start, %length : offset
+  %record = buffer.alloca<private> align(4) %size : buffer
+  buffer.copy %state[%origin], %record[%origin], %word
+  buffer.copy %transcript[%origin], %record[%text_start], %length
+  %wide = index.cast %length : offset to i64
+  %phase = scalar.trunci %wide : i64 to i32
+  %field = buffer.view %record[%word] : buffer -> view<1xi32>
+  view.store %phase, %field[0] : i32, view<1xi32>
+  %checkpoint_bytes = scalar.constant 0 : i64
+  func.return %record, %payload, %checkpoint_bytes : buffer, buffer, i64
+}
+
+func.def public @speech_take_v3(%model: buffer, %state: buffer) -> (buffer) {
+  %origin = index.constant 0 : offset
+  %take_bytes = index.constant 4 : offset
+  %result = buffer.alloca<private> align(4) %take_bytes : buffer
+  buffer.copy %state[%take_bytes], %result[%origin], %take_bytes
+  func.return %result : buffer
+}

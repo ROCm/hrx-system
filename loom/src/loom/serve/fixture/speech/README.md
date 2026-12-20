@@ -83,3 +83,14 @@ with queued captures. Text, bytecode, and mixed-provider card tests repeat the
 HTTP upload-to-speech flow through the actual server binary, including removal
 while inference is drained. The fixture qualifies the serving contract; Pocket's
 learned encoder separately qualifies model-specific voice preparation.
+
+## Portable performances and context limits
+
+`take_card.json` selects ABI 3. Its `check` preset supports a transcript,
+ordered speakers, and portable references and history. The `waveform`
+preset disables take export. `context_card.json` uses the same ABI with a
+four-position context in its `check` preset. Its waveform makes variable
+state growth and a full window observable in the samples and the final block.
+
+The [speech program contract](../../../../../docs/src/serving/model-programs.md#voice-and-take-providers)
+defines the signatures and the units of each limit.

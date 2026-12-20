@@ -43,11 +43,12 @@ class ModelDocument {
   ModelDocument& operator=(const ModelDocument& other) = delete;
   ~ModelDocument() { loom_serve_model_configuration_deinitialize(&value_); }
 
-  iree_status_t Load(const std::string& path) {
+  iree_status_t Load(const std::string& path,
+                     iree_string_view_t preset = iree_string_view_empty()) {
     loom_serve_model_configuration_deinitialize(&value_);
     return loom_serve_model_configuration_load(
-        iree_make_cstring_view(path.c_str()), iree_string_view_empty(),
-        iree_allocator_system(), &value_);
+        iree_make_cstring_view(path.c_str()), preset, iree_allocator_system(),
+        &value_);
   }
 
   const loom_serve_model_configuration_t& value() const { return value_; }

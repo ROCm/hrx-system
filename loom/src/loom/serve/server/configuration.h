@@ -142,8 +142,14 @@ typedef struct loom_serve_model_configuration_t {
     loom_serve_text_configuration_t text;
     // Finite image deployment geometry and checkpoint inputs.
     loom_serve_image_configuration_t image;
-    // Owned source asset directory for vector, speech, and recognition models.
-    iree_string_view_t assets;
+    // Source-backed vector, speech, and recognition deployments.
+    struct {
+      // Owned source asset directory.
+      iree_string_view_t assets;
+      // Explicit speech window in model positions. Zero lets the speech
+      // provider select its default and is required for ABI 1 and 2.
+      iree_host_size_t speech_context_capacity;
+    };
   };
 } loom_serve_model_configuration_t;
 

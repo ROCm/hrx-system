@@ -149,7 +149,7 @@ INSTANTIATE_TEST_SUITE_P(NativeServices, CardConfigurationTest,
                                            ServiceVersions{"image", 1, 1},
                                            ServiceVersions{"embedding", 1, 1},
                                            ServiceVersions{"decision", 1, 1},
-                                           ServiceVersions{"speech", 1, 2},
+                                           ServiceVersions{"speech", 1, 3},
                                            ServiceVersions{"recognition", 1, 1},
                                            ServiceVersions{"activity", 1, 1}));
 
@@ -233,6 +233,22 @@ TEST_F(ConfigurationTest, OwnsAuthoredPathsAndBaseSeparately) {
   loom_serve_model_configuration_deinitialize(&model_);
   EXPECT_EQ(model_.name.data, nullptr);
   EXPECT_EQ(model_.sources.values, nullptr);
+}
+
+TEST_F(ConfigurationTest, SpeechContextComesFromDeployment) {
+  IREE_ASSERT_OK(Load(Card("speech", 3)));
+  EXPECT_EQ(model_.speech_context_capacity, 0u);
+  for (int version : {1, 2, 3}) {
+    auto card = Card("speech", version);
+    card.insert(card.find("\"pending_requests\":"),
+                "\"context_capacity\":262144,");
+    if (version == 3) {
+      IREE_ASSERT_OK(Load(card));
+      EXPECT_EQ(model_.speech_context_capacity, 262144u);
+    } else {
+      IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, Load(card));
+    }
+  }
 }
 
 TEST_F(ConfigurationTest, SpeechOwnsAssetsAndSourceOptions) {
