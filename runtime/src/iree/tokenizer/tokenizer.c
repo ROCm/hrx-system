@@ -956,16 +956,19 @@ iree_status_t iree_tokenizer_encode_state_calculate_size(
                                             NULL, NULL, NULL);
 }
 
-iree_host_size_t iree_tokenizer_raw_token_size_hint(
+iree_tokenizer_match_hints_t iree_tokenizer_match_hints(
     const iree_tokenizer_t* tokenizer, iree_tokenizer_encode_flags_t flags) {
+  iree_tokenizer_match_hints_t hints = {0};
   if (iree_any_bit_set(flags,
-                       IREE_TOKENIZER_ENCODE_FLAG_NO_SPECIAL_TOKEN_MATCHING) ||
-      iree_tokenizer_special_tokens_is_empty(&tokenizer->special_tokens) ||
-      tokenizer->special_tokens.combined_flags ||
-      tokenizer->special_tokens_post_norm.combined_flags) {
-    return 0;
+                       IREE_TOKENIZER_ENCODE_FLAG_NO_SPECIAL_TOKEN_MATCHING)) {
+    return hints;
   }
-  return tokenizer->special_tokens.min_length;
+  hints.flags = tokenizer->special_tokens.combined_flags |
+                tokenizer->special_tokens_post_norm.combined_flags;
+  if (!hints.flags) {
+    hints.raw_width = (uint8_t)tokenizer->special_tokens.min_length;
+  }
+  return hints;
 }
 
 iree_status_t iree_tokenizer_encode_state_initialize(

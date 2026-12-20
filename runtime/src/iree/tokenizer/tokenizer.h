@@ -501,13 +501,20 @@ iree_status_t iree_tokenizer_decode_batch(
 iree_status_t iree_tokenizer_encode_state_calculate_size(
     const iree_tokenizer_t* tokenizer, iree_host_size_t* out_size);
 
-// Returns the shortest raw spelling in bytes, or zero if raw matching is
-// disabled, absent, or either matching stage needs surrounding context.
-// With a nonzero hint, callers can size the transform buffer for the largest
-// gap between expected raw matches and divide the total matched byte length
-// by the hint to estimate their ID count. Both buffers may require growth if
-// the text does not match.
-iree_host_size_t iree_tokenizer_raw_token_size_hint(
+// Added-token matching properties for sizing initial encoder storage.
+typedef struct iree_tokenizer_match_hints_t {
+  // Shortest raw spelling in bytes, or zero if there are no raw tokens or
+  // either matching stage needs surrounding context. A nonzero width lets
+  // callers estimate IDs from expected raw runs and size the transform for
+  // the largest gap between runs. Either estimate can require growth.
+  uint8_t raw_width;
+  // Union of word and strip flags before and after normalization. LSTRIP
+  // can defer an arbitrarily long run of spaces before the first ID.
+  iree_tokenizer_special_token_flags_t flags;
+} iree_tokenizer_match_hints_t;
+
+// Both hints are zero when added-token matching is disabled for this call.
+iree_tokenizer_match_hints_t iree_tokenizer_match_hints(
     const iree_tokenizer_t* tokenizer, iree_tokenizer_encode_flags_t flags);
 
 // Calculates the recommended transform buffer size for encoding text.

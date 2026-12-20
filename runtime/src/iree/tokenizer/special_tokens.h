@@ -59,7 +59,7 @@ typedef struct iree_tokenizer_special_tokens_t {
   iree_host_size_t count;
   // Longest spelling in bytes.
   iree_host_size_t max_length;
-  // Shortest spelling in bytes.
+  // Shortest spelling in bytes (1 to 255), or zero for an empty table.
   iree_host_size_t min_length;
   // Root index for each byte. An index >= bucket_count means absent.
   uint8_t first_byte_to_bucket[256];

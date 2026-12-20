@@ -13,6 +13,7 @@
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
 #include "iree/tokenizer/format/huggingface/tokenizer_json.h"
+#include "iree/tokenizer/testing/build_allocator.h"
 #include "iree/vm/buffer.h"
 #include "iree/vm/sync.h"
 #include "loom/runtime/program/program.h"
@@ -82,8 +83,9 @@ class InputTest : public ::testing::TestWithParam<bool> {
     LoadProgram(tokenizer);
   }
   void LoadProgram(const iree_tokenizer_t* capability_tokenizer) {
-    IREE_ASSERT_OK(loom_runtime_input_module_create(
-        environment, capability_tokenizer, host_allocator, &module));
+    IREE_ASSERT_OK(
+        loom_runtime_input_module_create(environment, capability_tokenizer,
+                                         input_allocator.allocator(), &module));
     const iree_string_view_t roots[] = {IREE_SVL("tokens"), IREE_SVL("marked"),
                                         IREE_SVL("find"), IREE_SVL("check"),
                                         IREE_SVL("text")};
@@ -97,6 +99,7 @@ class InputTest : public ::testing::TestWithParam<bool> {
   void TearDown() override {
     loom_runtime_program_free(program);
     iree_vm_module_release(module);
+    EXPECT_EQ(input_allocator.live_count, 0u);
     iree_tokenizer_free(tokenizer);
     iree_vm_environment_free(environment);
     loomc_target_environment_release(target_environment);
@@ -132,8 +135,30 @@ class InputTest : public ::testing::TestWithParam<bool> {
     }
     return Text(iree_make_string_view(bytes.data(), bytes.size()), access);
   }
-  // Allocator for the actual tokenizer, module and VM process.
+  void LimitPrefixWorkspace() {
+    // Room for the encoder, one streaming window, and a small result.
+    // Doubling the window alone would consume the entire result budget.
+    iree_host_size_t state_size = 0;
+    IREE_ASSERT_OK(
+        iree_tokenizer_encode_state_calculate_size(tokenizer, &state_size));
+    input_allocator.remaining_bytes =
+        state_size + 2 * IREE_TOKENIZER_TRANSFORM_BUFFER_MAX_SIZE;
+  }
+  void ExpectSingleId(iree_vm_variant_t* results, uint32_t expected) {
+    int64_t count = 0;
+    IREE_ASSERT_OK(iree_vm_i64_from_variant(results[1], &count));
+    ASSERT_EQ(count, 1);
+    iree_vm_buffer_t* ids = nullptr;
+    IREE_ASSERT_OK(
+        iree_vm_buffer_ptr_from_variant_borrowed(&types, results[0], &ids));
+    ASSERT_EQ(iree_vm_buffer_length(ids), sizeof(int32_t));
+    EXPECT_EQ(iree_unaligned_load_le_u32(iree_vm_buffer_const_data(ids)),
+              expected);
+  }
+  // Allocator for the tokenizer, VM process, and source text.
   const iree_allocator_t host_allocator = iree_allocator_system();
+  // Accounts for just the input module, its results, and encoder workspace.
+  iree::tokenizer::testing::BuildAllocator input_allocator;
   // Environment outliving every returned reference.
   iree_vm_environment_t* environment = nullptr;
   // VM-only grammar for the authored capability fixtures.
@@ -241,21 +266,54 @@ TEST_P(InputTest, UnmatchedMarkerPreservesWordBoundary) {
   })");
   // The model drops the unknown letters, but the last one still prevents
   // a whole-word match. Marking them cannot start a new word at the '#'.
-  std::string text = std::string(2048, 'a') + "##!";
+  constexpr int32_t kBoundary = IREE_TOKENIZER_TRANSFORM_BUFFER_MAX_SIZE / 2;
+  const std::string text = std::string(kBoundary, 'a') + "##!";
+  LimitPrefixWorkspace();
   iree_vm_variant_t arguments[] = {
       Text(iree_make_string_view(text.data(), text.size())),
       iree_vm_variant_from_i32(0), iree_vm_variant_from_i64(1),
-      Words({0, 0, 2048}, kReadWrite)};
+      Words({0, 0, kBoundary}, kReadWrite)};
   iree_vm_variant_t results[3] = {};
   IREE_ASSERT_OK(Invoke(IREE_SV("marked"),
                         iree_vm_variant_span_from_array(arguments),
                         iree_vm_variant_span_from_array(results)));
-  iree_vm_buffer_t* ids = nullptr;
-  IREE_ASSERT_OK(
-      iree_vm_buffer_ptr_from_variant_borrowed(&types, results[0], &ids));
-  EXPECT_EQ(iree_unaligned_load_le_u32(iree_vm_buffer_const_data(ids)), 0u);
+  ExpectSingleId(results, 0);
   iree_vm_variant_span_reset(iree_vm_variant_span_from_array(arguments));
   iree_vm_variant_span_reset(iree_vm_variant_span_from_array(results));
+}
+
+TEST_P(InputTest, OneIdCanConsumeAnEntireWhitespaceRun) {
+  LoadTokenizer(R"({
+    "model":{"type":"BPE","vocab":{" ":0,"!":1},"merges":[]},
+    "added_tokens":[{"id":2,"content":"!!","single_word":false,
+      "lstrip":true,"rstrip":false,"normalized":true,"special":true}]
+  })");
+  const std::string text =
+      std::string(2 * IREE_TOKENIZER_TRANSFORM_BUFFER_MAX_SIZE, ' ') + "!!";
+  for (auto flags : {IREE_TOKENIZER_ENCODE_FLAG_NONE,
+                     IREE_TOKENIZER_ENCODE_FLAG_NO_SPECIAL_TOKEN_MATCHING}) {
+    SCOPED_TRACE(flags);
+    const bool literal =
+        flags == IREE_TOKENIZER_ENCODE_FLAG_NO_SPECIAL_TOKEN_MATCHING;
+    // Matching needs all the spaces until the final spelling is confirmed.
+    // With matching off, the first space is already the result.
+    if (literal) {
+      LimitPrefixWorkspace();
+    }
+    const size_t allocations = input_allocator.allocation_count;
+    iree_vm_variant_t arguments[] = {Text(iree_make_cstring_view(text.c_str())),
+                                     iree_vm_variant_from_i32(flags),
+                                     iree_vm_variant_from_i64(1)};
+    iree_vm_variant_t results[2] = {};
+    IREE_ASSERT_OK(Invoke(IREE_SV("tokens"),
+                          iree_vm_variant_span_from_array(arguments),
+                          iree_vm_variant_span_from_array(results)));
+    // One result and one workspace, including the entire undecided run.
+    EXPECT_LE(input_allocator.allocation_count - allocations, 2u);
+    ExpectSingleId(results, literal ? 0 : 2);
+    iree_vm_variant_span_reset(iree_vm_variant_span_from_array(arguments));
+    iree_vm_variant_span_reset(iree_vm_variant_span_from_array(results));
+  }
 }
 
 TEST_P(InputTest, ShortBufferCanGrowWithinARawRun) {
