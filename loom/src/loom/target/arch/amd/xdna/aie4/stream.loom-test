@@ -795,9 +795,10 @@ pipeline.def<kernel> @consume(%row: index, %period: index, %padding: index) run(
   }
 }
 
-// Periods of 128 and 256 panels fill the column's 3 MiB exactly when
-// packed. An unscoped input and one that arrives after SRAM is full stay
-// on the shim. The next program group can reuse the entire memory tile.
+// No worker modifies external storage. Both 128-panel inputs can replay
+// from SRAM even though the second has no alias scope. The 256-panel
+// input exceeds the remaining space, but the single-panel input fits.
+// The next program group can reuse the entire memory tile.
 // The first three cores can share instructions across those different
 // transports. The fourth core's FIFO starts 64 bytes higher in local SRAM.
 pipeline.def<kernel> public retain @retained() run(%a: buffer, %b: buffer, %unknown: buffer) {
@@ -891,11 +892,11 @@ low.func.def public retain target<amd.xdna.aie4.array> abi(array_program) abi_la
   program.run @__pipeline_worker_1, 0, 2 {storage_bytes = 16384}
   fifo.replay 0, 0, 0, 8192 {records = 512, period = 128, binding_stride = 12288, capacity = 1, tile_stride = 8192, free_lock = 0, via_offset = 0, word_d0_wrap = 1024, word_d1_step = 1280}
   program.run @__pipeline_worker_1, 0, 3 {storage_bytes = 8192}
-  fifo.load 2, 0, 0, 8192 {records = 512, period = 128, binding_stride = 12288, capacity = 1, tile_stride = 8192, free_lock = 0, word_d0_wrap = 1024, word_d1_step = 1280}
+  fifo.replay 2, 0, 0, 8192 {records = 512, period = 128, binding_stride = 12288, capacity = 1, tile_stride = 8192, free_lock = 0, via_offset = 1048576, word_d0_wrap = 1024, word_d1_step = 1280}
   program.run @__pipeline_worker_1, 0, 4 {storage_bytes = 8192}
-  fifo.replay 1, 0, 0, 8192 {records = 512, period = 256, binding_stride = 12288, capacity = 1, tile_stride = 8192, free_lock = 0, via_offset = 1048576, word_d0_wrap = 1024, word_d1_step = 1280}
+  fifo.load 1, 0, 0, 8192 {records = 512, period = 256, binding_stride = 12288, capacity = 1, tile_stride = 8192, free_lock = 0, word_d0_wrap = 1024, word_d1_step = 1280}
   program.run @__pipeline_worker_7, 0, 5 {storage_bytes = 8256}
-  fifo.load 0, 0, 64, 8192 {records = 512, period = 1, binding_stride = 0, capacity = 1, tile_stride = 8192, free_lock = 0, word_d0_wrap = 1024, word_d1_step = 1280}
+  fifo.replay 0, 0, 64, 8192 {records = 512, period = 1, binding_stride = 0, capacity = 1, tile_stride = 8192, free_lock = 0, via_offset = 2097152, word_d0_wrap = 1024, word_d1_step = 1280}
   program.run @__pipeline_worker_9, 0, 2 {storage_bytes = 16384}
   fifo.replay 1, 0, 8192, 8192 {records = 512, period = 1, binding_stride = 0, capacity = 1, tile_stride = 8192, free_lock = 0, via_offset = 0, word_d0_wrap = 1024, word_d1_step = 1280}
   return
@@ -1139,9 +1140,10 @@ pipeline.def<kernel> public retain @partial_record() run(%source: buffer) {
 
 // RUN: with-checks emit source-low @writers target=amd.xdna.aie4:1x6 output=low
 
-// Four writers use distinct bindings. The first worker's records fit the
-// column memory tile exactly. The two longer streams keep their direct
-// routes and the last worker needs a new group.
+// Four writers share one binding. Each owns 1 KiB of every 4 KiB row.
+// Deferring the first output to a drain fills the memory tile exactly.
+// The two longer streams keep their direct routes. The last worker
+// needs a new group.
 pipeline.def<kernel> @write(%row: index, %count: index) run(%output: buffer) {
   %pool = pipeline.memory<workgroup>[0, %row] : pool
   %origin = index.constant 0 : offset
@@ -1163,9 +1165,13 @@ pipeline.def<kernel> @write(%row: index, %count: index) run(%output: buffer) {
     }
   }
   pipeline.strand workers([0, %row], [1, 1], [1, 1]) {
-    %pitch = index.constant 2048 : index
+    %pitch = index.constant 4096 : index
+    %first_core = index.constant 2 : index
+    %column = index.sub %row, %first_core : index
+    %stripe_bytes = index.constant 1024 : index
+    %base = index.mul %column, %stripe_bytes : index
     scf.for %i = [%c0 to %count step %c1] {
-      %address = index.mul %i, %pitch : index
+      %address = index.madd %i, %pitch, %base : index
       %offset = index.cast %address : index to offset
       %dst = buffer.view %output[%offset] : buffer -> view<256xi32>
       %r, %slot = channel.acquire %results : channel<tile<256xi32>> -> (read<tile<256xi32>>, view<256xi32>)
@@ -1177,9 +1183,8 @@ pipeline.def<kernel> @write(%row: index, %count: index) run(%output: buffer) {
   }
 }
 
-pipeline.def<kernel> public retain @writers() run(%a: buffer, %b: buffer, %c: buffer, %d: buffer) {
-  %u, %v, %w, %x = buffer.assume.noalias %a, %b, %c, %d : buffer, buffer, buffer, buffer
-  %out0, %out1, %out2, %out3 = buffer.assume.alignment %u, %v, %w, %x {minimum_alignment = 4} : buffer, buffer, buffer, buffer
+pipeline.def<kernel> public retain @writers() run(%binding: buffer) {
+  %output = buffer.assume.alignment %binding {minimum_alignment = 4} : buffer
   %c2 = index.constant 2 : index
   %c3 = index.constant 3 : index
   %c4 = index.constant 4 : index
@@ -1187,15 +1192,15 @@ pipeline.def<kernel> public retain @writers() run(%a: buffer, %b: buffer, %c: bu
   %full = index.constant 3072 : index
   %large = index.constant 3073 : index
   %tail = index.constant 2 : index
-  pipeline.compose @write[%c2, %full](%out0) : [index, index](buffer)
-  pipeline.compose @write[%c3, %large](%out1) : [index, index](buffer)
-  pipeline.compose @write[%c4, %large](%out2) : [index, index](buffer)
-  pipeline.compose @write[%c5, %tail](%out3) : [index, index](buffer)
+  pipeline.compose @write[%c2, %full](%output) : [index, index](buffer)
+  pipeline.compose @write[%c3, %large](%output) : [index, index](buffer)
+  pipeline.compose @write[%c4, %large](%output) : [index, index](buffer)
+  pipeline.compose @write[%c5, %tail](%output) : [index, index](buffer)
 }
 
 // ----
 CHECK: program.group 3
-CHECK: fifo.drain 0, 0, 0, 1024 {records = 3072, period = 3072, binding_stride = 2048, capacity = 1, tile_stride = 1024, free_lock = 0, via_offset = 0}
+CHECK: fifo.drain 0, 0, 0, 1024 {records = 3072, period = 3072, binding_stride = 4096, capacity = 1, tile_stride = 1024, free_lock = 0, via_offset = 0}
 
 // ====
 

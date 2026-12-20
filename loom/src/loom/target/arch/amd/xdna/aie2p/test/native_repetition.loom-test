@@ -244,9 +244,8 @@ CHECK: COMPILE-REPORT: pipeline root=unscoped_input realization=resident-configu
 // ====
 // RUN: with-checks emit aie2p-xdna input=source-low output=pipeline-report
 
-// An unscoped output retains an instruction worker for its authored wait.
-// Local MM2S completion cannot replace global-write completion before release.
-// The producer can reclaim the capacity-one slot while the invocation continues.
+// Only DMA sees the external binding. The producer can reuse the one local
+// slot as soon as DMA reads it. Both external writes must finish before join.
 aie2p.target<array> @device {device_profile = "amd.xdna.strix.17f0_10"}
 
 pipeline.def<kernel> public retain target(@device) @repeated_egress() run(%output_arg: buffer) {
@@ -286,7 +285,7 @@ pipeline.def<kernel> public retain target(@device) @repeated_egress() run(%outpu
 }
 
 // ----
-CHECK: COMPILE-REPORT: pipeline root=repeated_egress realization=resident-configuration workers=2 *
+CHECK: COMPILE-REPORT: pipeline root=repeated_egress realization=resident-configuration workers=1 *
 
 // ====
 // RUN: with-checks emit aie2p-xdna input=source-low output=pipeline-report

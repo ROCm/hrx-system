@@ -736,7 +736,7 @@ static iree_status_t loom_aie4_select_stream(
               : LOOM_AIE4_STREAM_STABLE_INPUT;
     }
   } else if (stageable && worker->transport.destination_exclusive &&
-             transfer.binding_scope != LOOM_VALUE_FACT_ALIAS_SCOPE_ID_NONE) {
+             copy->dest.root_value_id == copy->dest.byte_origin_value_id) {
     stream.binding_policy = LOOM_AIE4_STREAM_EXCLUSIVE_OUTPUT;
   }
   iree_host_size_t count = 1;
