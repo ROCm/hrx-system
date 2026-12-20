@@ -70,7 +70,7 @@ TEST(BPEEncodeTest, OnlyLeadingMissingAtomsRetireWithoutSymbols) {
   }
   builder.AddMerge(0, 1);
   testing::ScopedVocab vocab(builder.Build());
-  const std::string text = "xxxxxxxxéa?b";
+  const std::string text = "xxxxxxxxéa" + std::string(8192, '?') + "b";
   for (auto flags : {IREE_TOKENIZER_BPE_FLAG_NONE,
                      IREE_TOKENIZER_BPE_FLAG_BYTE_LEVEL_INPUT}) {
     SCOPED_TRACE(flags);
@@ -97,8 +97,8 @@ TEST(BPEEncodeTest, OnlyLeadingMissingAtomsRetireWithoutSymbols) {
     ASSERT_EQ(start,
               flags == IREE_TOKENIZER_BPE_FLAG_BYTE_LEVEL_INPUT ? 9u : 8u);
 
-    // Discard the released prefix. The interior '?' also disappears, so
-    // 'a' and 'b' must merge, with the span covering the original gap.
+    // Discard the released prefix. The interior gap exceeds the stack,
+    // but its two surviving atoms fit and merge across the entire gap.
     segment = {start, text.size()};
     segments.buffer_offset = start;
     segments.last_is_partial = false;
@@ -318,7 +318,8 @@ TEST(BPEEncodeTest, ExplicitSymbolsUseCallerAllocationBudget) {
   const size_t large_workspace_size = 128 * 1024 * 1024;
   const size_t bytes_per_symbol = sizeof(iree_tokenizer_bpe_symbol_t) +
                                   2 * sizeof(iree_tokenizer_bpe_heap_entry_t);
-  std::string input(large_workspace_size / bytes_per_symbol + 1, 'a');
+  // One more live 'a' than the budget allows, plus the omitted '?'.
+  std::string input(large_workspace_size / bytes_per_symbol + 2, 'a');
   input[1] = '?';
   iree_tokenizer_segment_t segment = {0, input.size()};
   size_t consumed = 0, written = 0;
@@ -335,7 +336,7 @@ TEST(BPEEncodeTest, ExplicitSymbolsUseCallerAllocationBudget) {
   EXPECT_GT(requested_size, large_workspace_size);
 }
 
-TEST(BPEEncodeTest, InlineWorkspaceAccountsForByteLevelFallbackAndSuffix) {
+TEST(BPEEncodeTest, SymbolGrowthAccountsForByteLevelFallbackAndSuffix) {
   testing::ScopedVocabBuilder builder;
   for (const char* spelling :
        {"a", "a!!", "<0xC4>", "<0xA0>", "<0x21>", "<0xC4><0xA0>",
@@ -358,31 +359,38 @@ TEST(BPEEncodeTest, InlineWorkspaceAccountsForByteLevelFallbackAndSuffix) {
     testing::ScopedModel model(raw_model);
     IREE_ASSERT_OK(iree_tokenizer_bpe_model_set_end_of_word_suffix(
         model.get(), IREE_SV("!!")));
-    testing::ScopedModelState state(model.get(), iree_allocator_null());
+    testing::ScopedModelState fixed(model.get(), iree_allocator_null());
+    testing::ScopedModelState growing(model.get());
 
-    // Both segments fill the inline 512-symbol budget. The final a!! is
-    // one token. Each missing Ġ falls back to C4 A0, plus 21 21 once at
-    // the end. Merging the two final pairs must retain a one-byte span.
-    std::string input =
-        fallback ? std::string(255, ' ') : std::string(512, 'a');
-    iree_tokenizer_segment_t segment = {0, input.size()};
-    std::vector<int32_t> ids(input.size());
-    std::vector<iree_tokenizer_offset_t> offsets(input.size());
-    size_t consumed = 0, written = 0;
-    IREE_ASSERT_OK(iree_tokenizer_model_state_encode(
-        state.get(), iree_make_const_byte_span(input.data(), input.size()),
-        iree_tokenizer_make_segment_list(&segment, 1),
-        iree_tokenizer_make_token_output(ids.data(), offsets.data(), nullptr,
-                                         ids.size()),
-        &consumed, &written));
-    ASSERT_EQ(consumed, 1u);
-    ASSERT_EQ(written, input.size());
-    const int32_t ordinary = fallback ? 5 : 0;
-    const int32_t last = fallback ? 7 : 1;
-    for (size_t i = 0; i < written; ++i) {
-      ASSERT_EQ(ids[i], i + 1 == written ? last : ordinary);
-      ASSERT_EQ(offsets[i].start, i);
-      ASSERT_EQ(offsets[i].end, i + 1);
+    // Fill the inline 512-symbol budget, then cross it and grow the owned
+    // storage across a reset. The final a!! is one token. Each missing Ġ
+    // falls back to C4 A0, plus 21 21 once at the end. Merging the final
+    // two pairs must retain a one-byte span.
+    const size_t limit = fallback ? 255 : 512;
+    for (size_t length : {limit, limit + 1, 2 * (limit + 1)}) {
+      SCOPED_TRACE(length);
+      auto* state = length == limit ? fixed.get() : growing.get();
+      std::string input(length, fallback ? ' ' : 'a');
+      iree_tokenizer_segment_t segment = {0, input.size()};
+      std::vector<int32_t> ids(input.size());
+      std::vector<iree_tokenizer_offset_t> offsets(input.size());
+      size_t consumed = 0, written = 0;
+      IREE_ASSERT_OK(iree_tokenizer_model_state_encode(
+          state, iree_make_const_byte_span(input.data(), input.size()),
+          iree_tokenizer_make_segment_list(&segment, 1),
+          iree_tokenizer_make_token_output(ids.data(), offsets.data(), nullptr,
+                                           ids.size()),
+          &consumed, &written));
+      ASSERT_EQ(consumed, 1u);
+      ASSERT_EQ(written, input.size());
+      const int32_t ordinary = fallback ? 5 : 0;
+      const int32_t last = fallback ? 7 : 1;
+      for (size_t i = 0; i < written; ++i) {
+        ASSERT_EQ(ids[i], i + 1 == written ? last : ordinary);
+        ASSERT_EQ(offsets[i].start, i);
+        ASSERT_EQ(offsets[i].end, i + 1);
+      }
+      iree_tokenizer_model_state_reset(state);
     }
   }
 }

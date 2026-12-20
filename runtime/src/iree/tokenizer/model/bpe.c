@@ -205,8 +205,9 @@ static void iree_tokenizer_bpe_state_deinitialize(
     iree_tokenizer_model_state_t* state) {
   IREE_TRACE_ZONE_BEGIN(z0);
   iree_tokenizer_bpe_state_t* bpe_state = (iree_tokenizer_bpe_state_t*)state;
-  iree_allocator_free(bpe_state->workspace_allocator,
-                      bpe_state->symbol_storage);
+  if (bpe_state->owned_symbol_capacity) {
+    iree_allocator_free(bpe_state->workspace_allocator, bpe_state->symbols);
+  }
   IREE_TRACE_ZONE_END(z0);
 }
 

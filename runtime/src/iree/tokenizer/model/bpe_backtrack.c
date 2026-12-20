@@ -147,6 +147,21 @@ static iree_host_size_t iree_tokenizer_bpe_boundary_atom_length(
   return length == 1 ? 0 : length;
 }
 
+// Both ends of this atom are known. Only the terminal ID matters, even
+// if the trie contains spellings that end partway through a scalar.
+static int32_t iree_tokenizer_bpe_atom_id(
+    const iree_tokenizer_bpe_model_t* model, const uint8_t* data,
+    iree_host_size_t length) {
+  iree_tokenizer_trie_cursor_t cursor;
+  iree_tokenizer_trie_cursor_reset(&cursor, model->trie);
+  for (iree_host_size_t i = 0; i < length; ++i) {
+    if (!iree_tokenizer_trie_cursor_advance(&cursor, data[i])) {
+      return -1;
+    }
+  }
+  return iree_tokenizer_trie_cursor_token_id(&cursor);
+}
+
 iree_host_size_t iree_tokenizer_bpe_find_split(
     const iree_tokenizer_bpe_model_t* model, iree_string_view_t input) {
   const iree_host_size_t limit = model->backtrack_stack_capacity;
@@ -180,13 +195,11 @@ iree_host_size_t iree_tokenizer_bpe_find_split(
       continue;
     }
 
-    int32_t left =
-        iree_tokenizer_bpe_match_prefix(model, data + start, left_size, true)
-            .token_id;
+    int32_t left = iree_tokenizer_bpe_atom_id(model, data + start, left_size);
     int32_t right =
-        iree_tokenizer_bpe_match_prefix(model, data + split, right_size, true)
-            .token_id;
-    if (left < 0 || right < 0) {
+        left < 0 ? -1
+                 : iree_tokenizer_bpe_atom_id(model, data + split, right_size);
+    if (right < 0) {
       // A missing atom might disappear, fuse with an unknown, or merge
       // under another spelling. Only isolated byte IDs guarantee a break.
       if (model->missing_atom == IREE_TOKENIZER_BPE_MISSING_ISOLATED_BYTES) {
