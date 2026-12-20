@@ -427,7 +427,10 @@ each spelling before or after normalization as requested. Each index covers
 every possible first byte and shares common prefixes in a compressed radix
 tree. An open input window can borrow a viable spelling from the index while
 waiting for enough bytes to choose the longest match. Each matching spelling
-can contain up to 255 bytes after any normalization.
+can contain up to 255 bytes after any normalization. If the winning entry has
+no longer extension, word constraint, or whitespace stripping, adjacent copies
+can share one match decision. The encoder checks their bytes in place and
+emits as many IDs as fit in the current output.
 
 The **[tiktoken loader](format/tiktoken/tiktoken.h)** reads the BPE vocabulary
 format used by GPT-4, GPT-4o, GPT-3, and Codex models. A `.tiktoken` file

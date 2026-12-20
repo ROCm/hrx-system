@@ -99,6 +99,16 @@ static size_t CheckWindow(const iree_tokenizer_special_tokens_t* tokens,
            spellings[best]))) {
     std::abort();
   }
+  // All entries here are unconditional. Even a complete spelling cannot
+  // be repeated by equality alone if a later copy could extend farther.
+  bool repeatable = complete;
+  for (size_t i = 0; repeatable && i < tokens->count; ++i) {
+    repeatable = spellings[i].size <= spellings[best].size ||
+                 !iree_string_view_starts_with(spellings[i], spellings[best]);
+  }
+  if (match.repeatable != repeatable) {
+    std::abort();
+  }
   return complete ? position + spellings[best].size : position;
 }
 

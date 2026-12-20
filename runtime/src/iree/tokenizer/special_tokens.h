@@ -183,6 +183,9 @@ typedef struct iree_tokenizer_special_token_match_t {
   uint32_t index;
   // Whether the longest spelling at offset is fully determined.
   bool complete;
+  // True if another exact copy of this spelling always consumes its own
+  // bytes and selects this same entry, regardless of surrounding text.
+  bool repeatable;
 } iree_tokenizer_special_token_match_t;
 
 // Borrows one spelling for the lifetime of the immutable collection.

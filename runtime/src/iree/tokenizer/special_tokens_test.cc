@@ -342,17 +342,22 @@ TEST(SpecialTokensSearch, CollisionAndPrefixPrecedence) {
   add("abcd", 5, IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_SINGLE_WORD);
   add("abcxyz", 4, IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_NONE);
   add("abcuvw", 3, IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_LSTRIP);
+  add("abcxyz", 2, IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_SINGLE_WORD);
+  add("word", 1, IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_SINGLE_WORD);
+  add("word", 0, IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_NONE);
   iree_tokenizer_special_tokens_t tokens;
   IREE_ASSERT_OK(iree_tokenizer_special_tokens_builder_build(
       &builder, iree_allocator_system(), &tokens));
   iree_tokenizer_special_tokens_builder_deinitialize(&builder);
-  auto check = [&](const char* input, bool final, bool complete, int32_t id) {
+  auto check = [&](const char* input, bool final, bool complete, int32_t id,
+                   bool repeatable = false) {
     SCOPED_TRACE(input);
     auto match = iree_tokenizer_special_tokens_find(
         &tokens, iree_make_cstring_view(input), final);
     ASSERT_EQ(match.offset, 0u);
     EXPECT_EQ(match.complete, complete);
     EXPECT_EQ(tokens.ids[match.index], id);
+    EXPECT_EQ(match.repeatable, repeatable);
   };
   // Incomplete entries supply their flags too. Ties among the longest
   // extensions choose the lexical first. Identical spellings retain order.
@@ -363,6 +368,9 @@ TEST(SpecialTokensSearch, CollisionAndPrefixPrecedence) {
   check("abcd?", true, true, 5);
   check("abcdz", true, true, 7);
   check("abcxy", true, true, 7);
+  check("abcuvw", true, true, 3);
+  check("abcxyz", false, true, 4, true);
+  check("words", true, true, 0);
   iree_tokenizer_special_tokens_deinitialize(&tokens);
 }
 

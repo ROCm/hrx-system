@@ -122,6 +122,33 @@ TEST_F(TokenizerInputTokensTest, AcceptedMatchWaitsForOutputCredit) {
   }
 }
 
+TEST_F(TokenizerInputTokensTest, OnlyUnambiguousLiteralRunsRepeat) {
+  // The second "ab" and the second normalized "bc" have longer matches.
+  std::string text = "ababé中BCBC中";
+  std::vector<int32_t> expected = {14, 15, 19, 20};
+  for (int i = 0; i < 19; ++i) {
+    text += "<N>";
+  }
+  expected.insert(expected.end(), 19, 12);
+  for (int i = 0; i < 23; ++i) {
+    text += "é🙂";
+  }
+  expected.insert(expected.end(), 23, 16);
+  text += "é<R>";
+  expected.insert(expected.end(), {7, 10});
+
+  std::vector<int32_t> ids(expected.size());
+  iree_host_size_t count = 0;
+  IREE_ASSERT_OK(iree_tokenizer_encode(
+      tokenizer_, iree_make_string_view(text.data(), text.size()),
+      IREE_TOKENIZER_ENCODE_FLAG_NONE,
+      iree_tokenizer_make_token_output(ids.data(), nullptr, nullptr,
+                                       ids.size()),
+      iree_allocator_system(), &count));
+  EXPECT_EQ(count, expected.size());
+  EXPECT_EQ(ids, expected);
+}
+
 TEST_F(TokenizerInputTokensTest,
        PartitionedMatchesPreserveOrderUnderShortCredit) {
   struct TestCase {

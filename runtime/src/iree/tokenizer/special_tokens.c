@@ -158,6 +158,8 @@ typedef struct iree_tokenizer_special_tokens_branch_t {
   uint16_t child_count;
   // Spelling bytes from the root through the end of this edge.
   uint8_t length;
+  // The first terminal wins unconditionally and has no longer extension.
+  bool repeatable;
 } iree_tokenizer_special_tokens_branch_t;
 
 // The slab doubles as a breadth-first work queue at construction. Each
@@ -322,6 +324,9 @@ iree_tokenizer_special_tokens_build_branch(
     }
     tokens->nodes[*next_node - 1].range.end = i + 1;
   }
+  branch.repeatable =
+      !branch.child_count &&
+      builder->entries[begin].flags == IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_NONE;
   return branch;
 }
 
@@ -513,6 +518,12 @@ iree_tokenizer_special_token_match_t iree_tokenizer_special_tokens_find(
       // Each visited terminal is longer than its predecessor. Distinct
       // entries that normalize to one spelling keep insertion precedence.
       uint32_t terminal = branch->terminal;
+      if (branch->repeatable) {
+        return (iree_tokenizer_special_token_match_t){.offset = position,
+                                                      .index = terminal,
+                                                      .complete = true,
+                                                      .repeatable = true};
+      }
       if (terminal != UINT32_MAX) {
         if (!iree_tokenizer_special_tokens_flags_allow_match(
                 tokens->flags[terminal], input, position, position + length)) {
