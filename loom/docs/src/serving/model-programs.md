@@ -412,18 +412,24 @@ separate execution mechanism.
 
 Request preparation can use the `input` capability to encode text and decode
 token spans with the deployment's tokenizer. `encode(text, flags, capacity)`
-returns a zero-padded little-endian I32 ID buffer and live token count. A
-nonnegative capacity limits the number of IDs. With capacity `-1`, it consumes
-the complete input and returns the exact count and an empty ID buffer. Both
-modes apply the same tokenizer flags, including beginning- and end-of-sequence
-framing. `decode(ids, flags, byte_capacity)` consumes
-the complete ID buffer and returns a zero-padded UTF-8 buffer and live byte
-length. An insufficient decoding capacity fails instead of returning partial
-text. Pass only live IDs, excluding encoding padding. Each call starts fresh
-tokenizer state, including leading-space handling. Encoding flags are
-`ADD_SPECIAL_TOKENS = 4` and `NO_SPECIAL_TOKEN_MATCHING = 8`; decoding supports
-`SKIP_SPECIAL_TOKENS = 1`, with zero retaining special tokens. The source owns
-text normalization, sentence boundaries, and capacity admission.
+returns little-endian 32-bit token IDs and a live `count`. A nonnegative
+`capacity` limits the number of IDs. By default, the buffer has exactly
+`capacity` slots. Programs that read only the live IDs can set
+`ALLOW_SHORT_BUFFER = 65536` (bit 16) to accept any length from `count` to
+`capacity` slots. Unused slots are zero in either case. Capacity `-1`
+measures the complete input and returns an empty ID buffer and the exact count.
+
+The storage flag works with both `encode` and `encode_marked`. It can be
+combined with `ADD_SPECIAL_TOKENS = 4` for tokenizer-defined framing and
+`NO_SPECIAL_TOKEN_MATCHING = 8` to encode special-token spellings as ordinary
+text. Measurement applies the same tokenization flags.
+
+`decode(ids, flags, byte_capacity)` consumes the complete ID buffer, so pass
+only the live IDs. It returns a zero-padded UTF-8 buffer and live byte length.
+Insufficient capacity fails without returning partial text.
+`SKIP_SPECIAL_TOKENS = 1` omits special tokens and zero retains them. Each
+call starts fresh tokenizer state, including leading-space handling. The
+source owns text normalization, sentence boundaries, and capacity admission.
 
 ## Trace one finite request end to end
 
@@ -587,6 +593,10 @@ it would return with enough room for all IDs.
 
 The source owns framing and validation in both calls. A text-only policy can
 use `input.encode(text, flags, -1)` to measure without retaining IDs.
+
+Chat consumes only the live IDs. For example, `input.encode(text, 65536, 262145)`
+uses `ALLOW_SHORT_BUFFER` to probe a 262,144-token window without reserving
+the whole window for a short prompt. A count of 262,145 still indicates overflow.
 
 For media represented by repeated raw added tokens, use
 `input.encode_marked(text, flags, capacity, markers)`. It returns the same

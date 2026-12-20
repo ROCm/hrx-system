@@ -16,6 +16,10 @@
 extern "C" {
 #endif
 
+// Storage option for the two Loom encode imports. Only the tokenizer flags
+// in the low bits are passed to the tokenizer.
+enum { LOOM_RUNTIME_INPUT_ENCODE_FLAG_ALLOW_SHORT_BUFFER = 1u << 16 };
+
 // Synchronous model-input capabilities, with no model policy or device access.
 // The "input" module exports:
 //   require(i32 condition, buffer diagnostic)
@@ -26,11 +30,15 @@ extern "C" {
 //   decode(buffer little_endian_ids, i32 flags, i64 byte_capacity)
 //       -> (buffer text, i64 byte_length)
 //   lookup(buffer token) -> i32 id
-// encode retains at most capacity IDs and returns a zero-padded capacity*4 byte
-// buffer plus its live count. A capacity of -1 measures the complete input
-// with the same flags and returns an empty ID buffer and the exact count.
-// The encoder drains IDs into fixed scratch in this mode. Other negative
-// capacities are invalid. Flags use iree_tokenizer_encode_flags_t:
+// encode retains at most capacity IDs and returns a zero-padded capacity*4
+// byte buffer plus its live count. ALLOW_SHORT_BUFFER (65536) permits any
+// length from count to capacity in whole ID slots, with unused slots still
+// zeroed. The ID sequence and count are independent of this storage option.
+// A capacity of -1 measures the complete input with the same flags, using
+// fixed scratch and returning an empty ID buffer and the exact count. Other
+// negative capacities are invalid.
+//
+// Tokenizer flags use iree_tokenizer_encode_flags_t.
 // ADD_SPECIAL_TOKENS (4) enables tokenizer-defined framing, and
 // NO_SPECIAL_TOKEN_MATCHING (8) encodes literal special-token spellings as
 // ordinary text. Zero selects raw encoding with special-token matching. Every
