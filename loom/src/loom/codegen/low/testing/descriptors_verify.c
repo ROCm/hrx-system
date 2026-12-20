@@ -3728,8 +3728,17 @@ static iree_status_t loom_low_verify_effect(uint32_t effect_index,
   IREE_RETURN_IF_ERROR(loom_low_verify_known_flags(
       effect->flags,
       LOOM_LOW_EFFECT_FLAG_ORDERED | LOOM_LOW_EFFECT_FLAG_DEPENDENCY |
-          LOOM_LOW_EFFECT_FLAG_SUPPORTS_NON_TEMPORAL,
+          LOOM_LOW_EFFECT_FLAG_SUPPORTS_NON_TEMPORAL |
+          LOOM_LOW_EFFECT_FLAG_PRESERVES_REGISTER_STATE,
       "effect", effect_index));
+  if (iree_any_bit_set(effect->flags,
+                       LOOM_LOW_EFFECT_FLAG_PRESERVES_REGISTER_STATE) &&
+      effect->kind != LOOM_LOW_EFFECT_KIND_BARRIER) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "low effect %" PRIu32
+                            " preserves register state without a barrier",
+                            effect_index);
+  }
   if (iree_any_bit_set(effect->flags,
                        LOOM_LOW_EFFECT_FLAG_SUPPORTS_NON_TEMPORAL) &&
       !loom_low_effect_is_memory_access(effect)) {

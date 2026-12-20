@@ -596,6 +596,24 @@ static void loom_low_cse_commit_packet(
   }
 }
 
+// An ordered transfer can advance a stream without changing its enable or
+// rounding mode. Only a packet whose entire effect has this guarantee can
+// retain assignments across the barrier. commit_packet still accounts for
+// each architectural register written by the packet.
+static bool loom_low_cse_is_register_barrier(
+    const loom_low_descriptor_set_t* descriptor_set,
+    const loom_low_descriptor_t* descriptor, loom_trait_flags_t traits) {
+  if (!descriptor ||
+      !iree_any_bit_set(descriptor->flags, LOOM_LOW_DESCRIPTOR_FLAG_BARRIER)) {
+    return iree_any_bit_set(traits, LOOM_TRAIT_MEMORY_FENCE);
+  }
+  const loom_low_descriptor_layout_t* layout =
+      loom_low_descriptor_layout(descriptor_set, descriptor);
+  return layout->effect_count != 1 ||
+         !iree_any_bit_set(descriptor_set->effects[layout->effect_start].flags,
+                           LOOM_LOW_EFFECT_FLAG_PRESERVES_REGISTER_STATE);
+}
+
 static iree_status_t loom_low_cse_region(
     loom_pass_t* pass, loom_module_t* module, loom_region_t* region,
     const loom_low_descriptor_set_t* descriptor_set,
@@ -645,15 +663,14 @@ static iree_status_t loom_low_cse_region(
     // operations and invalidates every class without clearing the class table.
     if (cursor.op->parent_block != assignment_block ||
         cursor.op->region_count != 0 ||
-        iree_any_bit_set(cursor.traits,
-                         LOOM_TRAIT_CALLABLE_BOUNDARY | LOOM_TRAIT_TERMINATOR |
-                             LOOM_TRAIT_CONVERGENT | LOOM_TRAIT_MEMORY_FENCE) ||
+        iree_any_bit_set(cursor.traits, LOOM_TRAIT_CALLABLE_BOUNDARY |
+                                            LOOM_TRAIT_TERMINATOR |
+                                            LOOM_TRAIT_CONVERGENT) ||
         (!is_assignment &&
          iree_any_bit_set(cursor.traits, LOOM_TRAIT_UNKNOWN_EFFECTS |
                                              LOOM_TRAIT_OBSERVABLE_EFFECT)) ||
-        (packet.descriptor &&
-         iree_any_bit_set(packet.descriptor->flags,
-                          LOOM_LOW_DESCRIPTOR_FLAG_BARRIER)) ||
+        loom_low_cse_is_register_barrier(descriptor_set, packet.descriptor,
+                                         cursor.traits) ||
         cursor.op->kind == LOOM_OP_LOW_SCHEDULE_FENCE) {
       assignment_boundary = cursor.op;
     }

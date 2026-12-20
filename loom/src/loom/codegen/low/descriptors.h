@@ -338,6 +338,9 @@ typedef uint16_t loom_low_effect_flags_t;
 #define LOOM_LOW_EFFECT_FLAG_DEPENDENCY ((uint16_t)1u << 1)
 // The packet accepts the non-temporal modifier on this memory access.
 #define LOOM_LOW_EFFECT_FLAG_SUPPORTS_NON_TEMPORAL ((uint16_t)1u << 2)
+// A barrier orders execution without clobbering architectural registers.
+// Register writes and clobbers declared by the packet still apply.
+#define LOOM_LOW_EFFECT_FLAG_PRESERVES_REGISTER_STATE ((uint16_t)1u << 3)
 
 typedef enum loom_low_storage_lease_kind_e {
   // Unknown or uninitialized lease kind.
