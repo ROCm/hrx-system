@@ -15,6 +15,14 @@
 extern "C" {
 #endif
 
+// Zero selects standard 24 kHz mono PCM16 over chunked HTTP.
+typedef struct loom_serve_speech_http_profile_t {
+  // Retain the source sample rate and channel count.
+  bool native_pcm;
+  // Frame PCM16 blocks as server-sent events.
+  bool event_stream;
+} loom_serve_speech_http_profile_t;
+
 // Owned synthesis input, independent of tokenization and voice conditioning.
 typedef struct loom_serve_speech_request_t {
   // Decoded UTF-8 text to synthesize; never borrowed from the connection.
@@ -27,6 +35,8 @@ typedef struct loom_serve_speech_request_t {
   uint64_t seed;
   // Requested speech speed in [0.25, 4], with one meaning the natural speed.
   float speed;
+  // HTTP waveform geometry and framing, independent of model controls.
+  loom_serve_speech_http_profile_t profile;
 } loom_serve_speech_request_t;
 
 // Copies a native request without JSON encoding. Text, voice, and instructions
@@ -40,8 +50,8 @@ iree_status_t loom_serve_speech_request_initialize_text(
 
 // Decodes one complete UTF-8 JSON/JSONC speech request. Model, nonempty input
 // and voice are required; voice accepts a string or an object containing id.
-// The binary PCM protocol requires explicit response_format="pcm" and accepts
-// omitted stream_format or "audio". Speed defaults to one. Seed is an optional
+// The response format is "pcm" or "pcm_native". The stream format defaults
+// to "audio" and can be "sse". Speed defaults to one. Seed is an optional
 // unsigned integer or decimal-string extension. Source preparation owns text
 // capacity, voice availability, instruction and speed support. Unknown,
 // duplicate, wrongly typed and trailing fields reject before model admission.

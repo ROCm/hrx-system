@@ -907,6 +907,16 @@ TEST_P(RegisteredSourceSpeechServiceTest,
       Read(Send("POST", "/v1/models/register", declaration));
   ASSERT_EQ(registered.find("HTTP/1.1 202"), 0u) << registered;
   CheckAudio(Read(Send("POST", "/v1/audio/speech", Request())), 17);
+  const auto events =
+      Read(Send("POST", "/v1/audio/speech",
+                R"({"model":"speech","input":"hi","voice":"positive","seed":3,)"
+                R"("response_format":"pcm_native","stream_format":"sse"})"));
+  ASSERT_EQ(events.find("HTTP/1.1 200"), 0u) << events;
+  EXPECT_NE(events.find("text/event-stream"), std::string::npos);
+  EXPECT_NE(events.find("event: speech.audio.delta\ndata: {\"position\":0,"),
+            std::string::npos);
+  EXPECT_NE(events.find("event: speech.audio.done\ndata: {\"frames\":17}\n\n"),
+            std::string::npos);
   if (GetParam()) {
     const auto tokens = Read(
         Send("POST", "/tokenize", R"({"model":"speech","content":"aba"})"));
@@ -937,12 +947,12 @@ TEST_P(RegisteredSourceSpeechServiceTest,
   }
   const auto retired = Read(Send("GET", "/metrics"));
   EXPECT_NE(retired.find("loom_serve_server_request_duration_seconds_count{"
-                         "outcome=\"completed\"} 2\n"),
+                         "outcome=\"completed\"} 3\n"),
             std::string::npos);
   EXPECT_NE(retired.find("loom_serve_server_request_duration_seconds_count{"
                          "outcome=\"rejected\"} 1\n"),
             std::string::npos);
-  EXPECT_NE(retired.find("loom_serve_server_first_output_seconds_count{} 2\n"),
+  EXPECT_NE(retired.find("loom_serve_server_first_output_seconds_count{} 3\n"),
             std::string::npos);
   const auto replacement =
       Read(Send("POST", "/v1/models/register", declaration));

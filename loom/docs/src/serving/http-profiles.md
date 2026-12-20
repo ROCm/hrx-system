@@ -822,7 +822,8 @@ HTTP encoding.
 
 ## Speech synthesis
 
-`POST /v1/audio/speech` accepts a speech deployment:
+The following request selects the standard audio profile on
+`POST /v1/audio/speech`.
 
 ```json
 {"model":"speaker","input":"Good day.","voice":"alba","response_format":"pcm"}
@@ -888,17 +889,38 @@ soon as service ownership ends, even while the caller still holds the final
 audio block. Future device-side measurements use additive fields with explicit
 `device_*` names and do not change these host semantics.
 
-`model`, nonempty UTF-8 `input`, `voice` and explicit `response_format: "pcm"`
+`model`, nonempty UTF-8 `input`, `voice`, and an explicit `response_format`
 are required. `voice` is a package-supported identifier or an object containing
 an `id` string. Optional `instructions`, `speed` and `seed` reach source request
 preparation, which rejects controls it cannot implement. Speed defaults to 1
 and accepts 0.25–4. The seed extension accepts an unsigned 64-bit integer or
 decimal string and defaults to zero.
 
-`stream_format` may be omitted or set to `"audio"`. Encoded formats, SSE and an
-omitted response format return an input error. Uploaded reference recordings
-use the separate voice-registration endpoint below. File-based players require
-an encoded-audio profile rather than raw PCM.
+Select the sample rate and channels with `response_format`. Both profiles
+deliver signed little-endian PCM16. `"pcm"` requires 24 kHz mono.
+`"pcm_native"` preserves the model’s rate and channel count. The server
+interleaves channels within each frame and declares the geometry in the
+`audio/pcm` media type. The server does no resampling or channel mixing.
+
+Omit `stream_format` or set it to `"audio"` for the binary response and
+metrics trailer described above. Set it to `"sse"` for `text/event-stream`.
+With either geometry, the first frame starts at position zero. Each
+`speech.audio.delta` event carries a block of base64 PCM16 and its frame
+position, count, sample rate, and channel count.
+
+```text
+event: speech.audio.delta
+data: {"position":0,"frames":1,"sample_rate":44100,"channels":2,"audio":"AEAAwA=="}
+
+event: speech.audio.done
+data: {"frames":1}
+```
+
+The server sends `speech.audio.done` with the total frame count after it
+successfully releases the request. Closing the connection without that
+event leaves the performance incomplete. The metrics trailer belongs to
+binary audio responses. Encoded file formats and an omitted response format
+return an input error.
 
 ## Voice registration
 
