@@ -147,9 +147,9 @@ typedef enum loom_target_vector_packet_policy_flag_bits_e {
   // Selects fact-bounded dynamic windows directly from retained SSA packet
   // snapshots instead of reifying those snapshots in private memory.
   LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_DYNAMIC_SNAPSHOT_SELECTION = 1u << 3,
-  // Keeps oversized elementwise graphs in native carriers even if individual
-  // operations need composition or scalar transfers. Pure memory graphs
-  // still require native transfer rules.
+  // Keeps elementwise graphs in native carriers even if individual operations
+  // need composition or narrower transfers. Shaped transfers preserve their
+  // graph until view linearization exposes the contiguous lane intervals.
   LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_RETAIN_COMPUTE_WIDTH = 1u << 4,
   // Keeps packet snapshots in SSA. Rewrites that require temporary private
   // storage remain with their target fallback instead.

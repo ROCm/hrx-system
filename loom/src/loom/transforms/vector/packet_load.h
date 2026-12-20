@@ -35,6 +35,8 @@ typedef struct loom_vector_packet_load_plan_t {
   uint32_t component_count;
   // Number of scalar loads in the terminal suffix, or zero.
   uint32_t scalar_lane_count;
+  // Prefix of regular snapshot packets issued in independent read groups.
+  uint32_t grouped_component_count;
   // Selected widths; a zero last entry denotes the scalar-built suffix.
   const uint32_t* lane_counts;
   // Placed scratch for emitted packet values, filled only during emission.
@@ -51,25 +53,28 @@ typedef struct loom_vector_packet_load_selection_t {
   loom_vector_packet_load_plan_t* plan;
 } loom_vector_packet_load_selection_t;
 
+typedef enum loom_vector_packet_load_partition_e {
+  // Keep the regular widths in the supplied shape.
+  LOOM_VECTOR_PACKET_LOAD_REGULAR,
+  // A regular snapshot feeding both packed and individually split transfers.
+  LOOM_VECTOR_PACKET_LOAD_GROUPED,
+  // Split the shape into preferred memory transfers and residual scalar reads.
+  LOOM_VECTOR_PACKET_LOAD_MEMORY,
+  // Require a target transfer for each full packet of the memory partition.
+  LOOM_VECTOR_PACKET_LOAD_NATIVE,
+  // Select transfers within each admitted arithmetic packet, including tails.
+  LOOM_VECTOR_PACKET_LOAD_COMPONENT,
+} loom_vector_packet_load_partition_t;
+
 // Selects a load expansion no wider than |maximum_lane_count|. Zero retains
-// the ordinary target-selected width. With |require_native_memory|, the load
-// must have a target transfer for its full packets. Otherwise the address
-// may be reserved for fixed windows observed at the original read.
+// the ordinary target-selected width. An ordinary memory partition can also
+// reserve the address for fixed windows observed at the original read.
 // All target and fact queries finish before this returns. No IR is changed.
 iree_status_t loom_vector_packet_load_plan_select(
     loom_target_legalization_context_t* context, loom_op_t* source_op,
     const loom_target_vector_packet_policy_t* policy,
-    uint32_t maximum_lane_count, bool require_native_memory,
+    uint32_t maximum_lane_count, loom_vector_packet_load_partition_t partition,
     loom_vector_packet_load_selection_t* out_selection);
-
-typedef enum loom_vector_packet_load_partition_e {
-  // Keep the regular widths in the supplied shape.
-  LOOM_VECTOR_PACKET_LOAD_REGULAR,
-  // Split the shape into preferred memory transfers and residual scalar reads.
-  LOOM_VECTOR_PACKET_LOAD_MEMORY,
-  // Select transfers within each admitted arithmetic packet, including tails.
-  LOOM_VECTOR_PACKET_LOAD_COMPONENT,
-} loom_vector_packet_load_partition_t;
 
 // Plans transfers within |shape| using the target's singleton representation.
 // Exact expansions beyond the static packet bound return a NULL plan.

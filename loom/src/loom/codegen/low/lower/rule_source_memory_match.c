@@ -308,6 +308,7 @@ static bool loom_low_lower_rule_source_memory_byte_offset_matches(
 
 static bool loom_low_lower_rule_source_memory_address_input_matches(
     const loom_low_lower_rule_match_context_t* match_context,
+    const loom_low_lower_rule_set_t* rule_set,
     const loom_low_lower_source_memory_address_materializer_t*
         address_materializer,
     loom_value_id_t source_value_id) {
@@ -316,7 +317,8 @@ static bool loom_low_lower_rule_source_memory_address_input_matches(
   const loom_scalar_type_t scalar_type = loom_type_element_type(source_type);
   if (loom_scalar_type_is_integer(scalar_type)) {
     return loom_low_lower_rule_address_accepts_integer(
-        address_materializer, scalar_type, match_context->feature_bits);
+        rule_set, address_materializer, scalar_type,
+        match_context->feature_bits);
   }
   if (scalar_type == LOOM_SCALAR_TYPE_INDEX) {
     // A single-carrier target realizes every index in its native carrier.
@@ -334,7 +336,7 @@ static bool loom_low_lower_rule_source_memory_address_input_matches(
     }
     return loom_target_snapshot_maximum_index_bitwidth(snapshot) == 64 &&
            loom_low_lower_rule_address_accepts_integer(
-               address_materializer, LOOM_SCALAR_TYPE_I64,
+               rule_set, address_materializer, LOOM_SCALAR_TYPE_I64,
                match_context->feature_bits);
   }
   if (address_materializer->coordinate_type ==
@@ -421,7 +423,7 @@ loom_low_lower_rule_source_memory_address_rejection(
       access->dynamic_view_base_term_count != 0 &&
       access->dynamic_view_base_value_id != LOOM_VALUE_ID_INVALID) {
     if (!loom_low_lower_rule_source_memory_address_input_matches(
-            match_context, address_materializer,
+            match_context, rule_set, address_materializer,
             access->dynamic_view_base_value_id)) {
       return LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_ADDRESS_MATERIALIZATION;
     }
@@ -435,13 +437,13 @@ loom_low_lower_rule_source_memory_address_rejection(
     // coordinate range constrains the complete address, not each summand.
     if (term->byte_stride % coordinate_unit_byte_count != 0 ||
         !loom_low_lower_rule_source_memory_address_input_matches(
-            match_context, address_materializer, term->index)) {
+            match_context, rule_set, address_materializer, term->index)) {
       return LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_ADDRESS_MATERIALIZATION;
     }
     for (uint8_t stride_ordinal = 0; stride_ordinal < term->stride_value_count;
          ++stride_ordinal) {
       if (!loom_low_lower_rule_source_memory_address_input_matches(
-              match_context, address_materializer,
+              match_context, rule_set, address_materializer,
               term->stride_values[stride_ordinal])) {
         return LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_ADDRESS_MATERIALIZATION;
       }
@@ -458,7 +460,7 @@ loom_low_lower_rule_source_memory_address_rejection(
         &access->axis_byte_strides[value_ref->index];
     for (uint8_t factor = 0; factor < stride->dynamic_factor_count; ++factor) {
       if (!loom_low_lower_rule_source_memory_address_input_matches(
-              match_context, address_materializer,
+              match_context, rule_set, address_materializer,
               stride->dynamic_factors[factor])) {
         return LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_ADDRESS_MATERIALIZATION;
       }

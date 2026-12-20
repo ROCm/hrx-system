@@ -1409,6 +1409,20 @@ def _storage_buffer_descriptors() -> tuple[Descriptor, ...]:
                 feature_bits=address_features,
             )
         )
+        key = f"spirv.op_bitcast.storage_buffer.{scalar.suffix}.address"
+        descriptors.append(
+            _unary_typed_descriptor(
+                key=key,
+                mnemonic=f"OpBitcast.storage_buffer.{scalar.suffix}.address",
+                semantic_tag=key,
+                operands=(
+                    _ptr_storage_buffer_result("dst"),
+                    _ptr_storage_buffer_operand("input"),
+                ),
+                result_value_type=None,
+                feature_bits=address_features,
+            )
+        )
         # An element_index advances an already typed pointer. An
         # address_index starts at the untyped address of a buffer root.
         for opcode, base in (

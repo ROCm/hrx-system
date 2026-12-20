@@ -32,10 +32,25 @@ extern "C" {
 // aggregate types from expanding without limit.
 #define LOOM_VECTOR_PACKET_DYNAMIC_WINDOW_OP_LIMIT 384u
 
+static inline bool loom_vector_packet_retains_compute_width(
+    const loom_target_vector_packet_policy_t* policy) {
+  return iree_any_bit_set(
+      policy->flags,
+      LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_RETAIN_COMPUTE_WIDTH);
+}
+
 static inline bool loom_vector_packet_private_staging_allowed(
     const loom_target_vector_packet_policy_t* policy) {
   return !iree_any_bit_set(
       policy->flags, LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_NO_PRIVATE_STAGING);
+}
+
+// Without indexed carriers or private storage, a full snapshot must stay
+// in SSA as individual register packets.
+static inline bool loom_vector_packet_requires_register_snapshot(
+    const loom_target_vector_packet_policy_t* policy) {
+  return !policy->maximum_indexed_bit_count &&
+         !loom_vector_packet_private_staging_allowed(policy);
 }
 
 // A single snapshot can feed every occurrence of a repeated operand.
@@ -126,8 +141,8 @@ typedef enum loom_vector_packet_selection_flag_bits_e {
   // remain whole while narrower packets consume its result. Subset windows
   // omit this flag so their producer graph can compute only observed lanes.
   LOOM_VECTOR_PACKET_SELECTION_FLAG_CONSUME_ALL_LANES = 1u << 2,
-  // The store can consume a reinterpreted register tuple as independent
-  // transfers. Keep that tuple intact through producer selection.
+  // Keep element-changing bitcasts for stores that can transfer reinterpreted
+  // registers directly. Shape-only aliases still forward the producer.
   LOOM_VECTOR_PACKET_SELECTION_FLAG_CAPTURE_BITCASTS = 1u << 3,
   // The whole expression exceeds the indexed register width. Projected
   // operations can use bounded lane loops when they have no native contract.
@@ -135,9 +150,10 @@ typedef enum loom_vector_packet_selection_flag_bits_e {
   // Keep a short native prefix together. Clear this when a full packet
   // needs further arithmetic legalization.
   LOOM_VECTOR_PACKET_SELECTION_FLAG_STATIC_PREFIX = 1u << 5,
-  // Overlap native transfers in spare snapshot slots. Clear when a full
-  // packet needs arithmetic expansion or a split memory transfer.
-  LOOM_VECTOR_PACKET_SELECTION_FLAG_NATIVE_READ_AHEAD = 1u << 6,
+  // The target groups independent reads and full packets compute natively.
+  LOOM_VECTOR_PACKET_SELECTION_FLAG_GROUP_READS = 1u << 6,
+  // All full-width loads and stores in the group are native transfers.
+  LOOM_VECTOR_PACKET_SELECTION_FLAG_NATIVE_TRANSFERS = 1u << 7,
 } loom_vector_packet_selection_flag_bits_t;
 typedef uint8_t loom_vector_packet_selection_flags_t;
 
@@ -208,6 +224,8 @@ typedef struct loom_vector_packetization_t {
   const loom_target_vector_packet_policy_t* policy;
   // Captured-value boundaries accepted while selecting the producer graph.
   loom_vector_packet_selection_flags_t selection_flags;
+  // Widest memory input lane in the graph, bounding the cost of read-ahead.
+  uint16_t maximum_load_element_bit_count;
   // Source location assigned to slices of captured graph leaves.
   loom_location_id_t captured_value_location;
   // One-based roots selected by the low source-ID bits; zero is an empty root.

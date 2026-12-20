@@ -36,6 +36,7 @@ from loom.target.contracts import (
     LowerEmitKind,
     SourceMemoryAddressMaterializer,
     SourceMemoryByteOffsetMaterializer,
+    SourceMemoryIntegerConversion,
     SourceMemoryRejectionReason,
     SourceNodeRelation,
     SourceValueKind,
@@ -408,6 +409,7 @@ def _generate_source(
         source_memory_address_materializers,
         address_materializer_ordinals,
     ) = _intern_optional_rows(tuple(row.address_materializer for row in table.source_memories))
+    address_conversions, address_conversion_indices = _intern_rows(tuple(row.integer_conversions for row in source_memory_address_materializers))
     source_memory_diagnostics, source_memory_diagnostic_indices = _intern_rows(tuple(lower_rule_rows.source_memory_diagnostic_indices(row) for row in table.source_memories))
     _validate_c_table_shape(table, source_contract, descriptor_ref_keys)
     (
@@ -434,6 +436,7 @@ def _generate_source(
         report_keys=report_keys,
         source_memory_byte_offset_materializers=source_memory_byte_offset_materializers,
         source_memory_address_materializers=source_memory_address_materializers,
+        address_conversions=address_conversions,
         c_enum_prefix=f"{_c_identifier(table.name).upper()}_LOWER",
     )
     string_data_name = f"k{c_table_prefix}StringData"
@@ -559,13 +562,31 @@ def _generate_source(
                     descriptor_refs,
                     row,
                     immediate_string_ref=string_pool.ref(_source_memory_address_string_label(index)),
-                    conversion_immediate_string_refs={
-                        conversion.source_type: string_pool.ref(_source_memory_address_string_label(index) + "_" + conversion.source_type)
-                        for conversion in row.integer_conversions
-                        if conversion.immediate is not None
-                    },
+                    conversion_index=address_conversion_indices[index],
                 )
                 for index, row in enumerate(source_memory_address_materializers)
+            ],
+        )
+    )
+
+    source_memory_address_conversions_name = f"k{c_table_prefix}SourceMemoryAddressConversions"
+    lines.extend(
+        lower_rule_rows.emit_optional_array(
+            source_memory_address_conversions_name,
+            "loom_low_lower_source_memory_address_conversions_t",
+            [
+                [
+                    lower_rule_rows.source_memory_integer_conversions(
+                        descriptor_refs,
+                        conversions,
+                        {
+                            conversion.source_type: string_pool.ref(_source_memory_address_string_label(index) + "_" + conversion.source_type)
+                            for conversion in conversions
+                            if conversion.immediate is not None
+                        },
+                    )
+                ]
+                for index, conversions in enumerate(address_conversions)
             ],
         )
     )
@@ -875,7 +896,8 @@ def _generate_source(
             source_memory_byte_offset_materializers=(source_memory_byte_offset_materializers),
             source_memory_byte_offset_materializers_name=(source_memory_byte_offset_materializers_name),
             source_memory_address_materializers=(source_memory_address_materializers),
-            source_memory_address_materializers_name=(source_memory_address_materializers_name),
+            source_memory_address_materializers_name=source_memory_address_materializers_name,
+            source_memory_address_conversions_name=source_memory_address_conversions_name,
             descriptor_ref_keys=descriptor_ref_keys,
             descriptor_refs_name=descriptor_refs_name,
             diagnostic_param_rows=unique_diagnostic_params,
@@ -937,6 +959,7 @@ def _build_string_pool(
     report_keys: tuple[str, ...],
     source_memory_byte_offset_materializers: tuple[SourceMemoryByteOffsetMaterializer, ...],
     source_memory_address_materializers: tuple[SourceMemoryAddressMaterializer, ...],
+    address_conversions: tuple[tuple[SourceMemoryIntegerConversion, ...], ...],
     c_enum_prefix: str,
 ) -> CStringPool:
     pool = CStringPool(c_enum_prefix)
@@ -956,7 +979,8 @@ def _build_string_pool(
             _source_memory_address_string_label(index),
             row.const_coordinate_immediate,
         )
-        for conversion in row.integer_conversions:
+    for index, conversions in enumerate(address_conversions):
+        for conversion in conversions:
             if conversion.immediate is not None:
                 pool.intern(
                     _source_memory_address_string_label(index) + "_" + conversion.source_type,

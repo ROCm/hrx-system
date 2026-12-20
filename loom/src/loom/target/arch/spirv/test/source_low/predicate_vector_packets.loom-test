@@ -1,7 +1,7 @@
 // RUN: emit source-low target=spirv:vulkan1.3+bda+extended-types output=low control-flow=structured-low
 
-// A multidimensional nine-lane graph selects three-lane packets without
-// rebuilding and immediately flattening aggregate vector shapes.
+// A dense nine-lane predicate crosses row boundaries in full packets
+// without widening its byte loads or stores.
 func.def @partial_predicate_packets(%input: buffer, %output: buffer) {
   %base = index.constant 0 : offset
   %mask_view = buffer.view %input[%base] : buffer -> view<3x3xi8>
@@ -17,73 +17,71 @@ func.def @partial_predicate_packets(%input: buffer, %output: buffer) {
 
 // ----
 low.func.def target<spirv.logical.core> abi(shader_entry_point) @partial_predicate_packets(%input: reg<spirv.ptr.storage_buffer>, %output: reg<spirv.ptr.storage_buffer>) asm {
-  %59 = OpConstant.i32 0 : reg<spirv.id : index>
-  %60 = OpPtrAccessChain.storage_buffer.i8.address_index %input, %59
-  %61 = OpLoad.storage_buffer.i8 %60
-  %62 = OpConstant.i32 1 : reg<spirv.id : index>
-  %63 = OpPtrAccessChain.storage_buffer.i8.address_index %input, %62
-  %64 = OpLoad.storage_buffer.i8 %63
-  %65 = OpConstant.i32 2 : reg<spirv.id : index>
+  %52 = OpConstant.i32 0 : reg<spirv.id : index>
+  %53 = OpPtrAccessChain.storage_buffer.i8.address_index %input, %52
+  %54 = OpLoad.storage_buffer.i8 %53
+  %55 = OpConstant.i32 1 : reg<spirv.id : index>
+  %56 = OpPtrAccessChain.storage_buffer.i8.address_index %input, %55
+  %57 = OpLoad.storage_buffer.i8 %56
+  %58 = OpConstant.i32 2 : reg<spirv.id : index>
+  %59 = OpPtrAccessChain.storage_buffer.i8.address_index %input, %58
+  %60 = OpLoad.storage_buffer.i8 %59
+  %61 = OpConstant.i32 3 : reg<spirv.id : index>
+  %62 = OpPtrAccessChain.storage_buffer.i8.address_index %input, %61
+  %63 = OpLoad.storage_buffer.i8 %62
+  %64 = OpCompositeConstruct.v4i8 %54, %57, %60, %63
+  %65 = OpConstant.i32 4 : reg<spirv.id : index>
   %66 = OpPtrAccessChain.storage_buffer.i8.address_index %input, %65
   %67 = OpLoad.storage_buffer.i8 %66
-  %68 = OpConstant.i32 3 : reg<spirv.id : index>
+  %68 = OpConstant.i32 5 : reg<spirv.id : index>
   %69 = OpPtrAccessChain.storage_buffer.i8.address_index %input, %68
   %70 = OpLoad.storage_buffer.i8 %69
-  %71 = OpConstant.i32 4 : reg<spirv.id : index>
+  %71 = OpConstant.i32 6 : reg<spirv.id : index>
   %72 = OpPtrAccessChain.storage_buffer.i8.address_index %input, %71
   %73 = OpLoad.storage_buffer.i8 %72
-  %74 = OpConstant.i32 5 : reg<spirv.id : index>
+  %74 = OpConstant.i32 7 : reg<spirv.id : index>
   %75 = OpPtrAccessChain.storage_buffer.i8.address_index %input, %74
   %76 = OpLoad.storage_buffer.i8 %75
-  %77 = OpConstant.i32 6 : reg<spirv.id : index>
-  %78 = OpPtrAccessChain.storage_buffer.i8.address_index %input, %77
-  %79 = OpLoad.storage_buffer.i8 %78
-  %80 = OpConstant.i32 7 : reg<spirv.id : index>
-  %81 = OpPtrAccessChain.storage_buffer.i8.address_index %input, %80
-  %82 = OpLoad.storage_buffer.i8 %81
-  %83 = OpConstant.i32 8 : reg<spirv.id : index>
-  %84 = OpPtrAccessChain.storage_buffer.i8.address_index %input, %83
-  %85 = OpLoad.storage_buffer.i8 %84
-  %86 = OpCompositeConstruct.v3i8 %61, %64, %67
-  %87 = OpConstant.i8 0
-  %88 = OpCompositeConstruct.v3i8 %87, %87, %87
-  %89 = OpINotEqual.v3i8 %86, %88
-  %90 = OpConstant.i8 1
-  %91 = OpCompositeConstruct.v3i8 %90, %90, %90
-  %92 = OpSelect.v3i8 %89, %91, %88
-  %93 = OpCompositeConstruct.v3i8 %70, %73, %76
-  %94 = OpINotEqual.v3i8 %93, %88
-  %95 = OpSelect.v3i8 %94, %91, %88
-  %96 = OpCompositeConstruct.v3i8 %79, %82, %85
-  %97 = OpINotEqual.v3i8 %96, %88
-  %98 = OpSelect.v3i8 %97, %91, %88
-  %99 = OpCompositeExtract.v3i8.i8 %92, 0
-  %100 = OpCompositeExtract.v3i8.i8 %92, 1
-  %101 = OpCompositeExtract.v3i8.i8 %92, 2
-  %103 = OpPtrAccessChain.storage_buffer.i8.address_index %output, %59
-  OpStore.storage_buffer.i8 %103, %99
-  %105 = OpPtrAccessChain.storage_buffer.i8.address_index %output, %62
-  OpStore.storage_buffer.i8 %105, %100
-  %107 = OpPtrAccessChain.storage_buffer.i8.address_index %output, %65
-  OpStore.storage_buffer.i8 %107, %101
-  %108 = OpCompositeExtract.v3i8.i8 %95, 0
-  %109 = OpCompositeExtract.v3i8.i8 %95, 1
-  %110 = OpCompositeExtract.v3i8.i8 %95, 2
+  %77 = OpCompositeConstruct.v4i8 %67, %70, %73, %76
+  %78 = OpConstant.i32 8 : reg<spirv.id : index>
+  %79 = OpPtrAccessChain.storage_buffer.i8.address_index %input, %78
+  %80 = OpLoad.storage_buffer.i8 %79
+  %81 = OpConstant.i8 0
+  %82 = OpCompositeConstruct.v4i8 %81, %81, %81, %81
+  %84 = OpINotEqual.v4i8 %64, %82
+  %85 = OpINotEqual.v4i8 %77, %82
+  %86 = OpINotEqual.i8 %80, %81
+  %87 = OpConstant.i8 1
+  %88 = OpCompositeConstruct.v4i8 %87, %87, %87, %87
+  %90 = OpSelect.v4i8 %84, %88, %82
+  %91 = OpSelect.v4i8 %85, %88, %82
+  %92 = OpSelect.i8 %86, %87, %81
+  %93 = OpCompositeExtract.v4i8.i8 %90, 0
+  %94 = OpCompositeExtract.v4i8.i8 %90, 1
+  %95 = OpCompositeExtract.v4i8.i8 %90, 2
+  %96 = OpCompositeExtract.v4i8.i8 %90, 3
+  %98 = OpPtrAccessChain.storage_buffer.i8.address_index %output, %52
+  OpStore.storage_buffer.i8 %98, %93
+  %100 = OpPtrAccessChain.storage_buffer.i8.address_index %output, %55
+  OpStore.storage_buffer.i8 %100, %94
+  %102 = OpPtrAccessChain.storage_buffer.i8.address_index %output, %58
+  OpStore.storage_buffer.i8 %102, %95
+  %104 = OpPtrAccessChain.storage_buffer.i8.address_index %output, %61
+  OpStore.storage_buffer.i8 %104, %96
+  %105 = OpCompositeExtract.v4i8.i8 %91, 0
+  %106 = OpCompositeExtract.v4i8.i8 %91, 1
+  %107 = OpCompositeExtract.v4i8.i8 %91, 2
+  %108 = OpCompositeExtract.v4i8.i8 %91, 3
+  %110 = OpPtrAccessChain.storage_buffer.i8.address_index %output, %65
+  OpStore.storage_buffer.i8 %110, %105
   %112 = OpPtrAccessChain.storage_buffer.i8.address_index %output, %68
-  OpStore.storage_buffer.i8 %112, %108
+  OpStore.storage_buffer.i8 %112, %106
   %114 = OpPtrAccessChain.storage_buffer.i8.address_index %output, %71
-  OpStore.storage_buffer.i8 %114, %109
+  OpStore.storage_buffer.i8 %114, %107
   %116 = OpPtrAccessChain.storage_buffer.i8.address_index %output, %74
-  OpStore.storage_buffer.i8 %116, %110
-  %117 = OpCompositeExtract.v3i8.i8 %98, 0
-  %118 = OpCompositeExtract.v3i8.i8 %98, 1
-  %119 = OpCompositeExtract.v3i8.i8 %98, 2
-  %121 = OpPtrAccessChain.storage_buffer.i8.address_index %output, %77
-  OpStore.storage_buffer.i8 %121, %117
-  %123 = OpPtrAccessChain.storage_buffer.i8.address_index %output, %80
-  OpStore.storage_buffer.i8 %123, %118
-  %125 = OpPtrAccessChain.storage_buffer.i8.address_index %output, %83
-  OpStore.storage_buffer.i8 %125, %119
+  OpStore.storage_buffer.i8 %116, %108
+  %118 = OpPtrAccessChain.storage_buffer.i8.address_index %output, %78
+  OpStore.storage_buffer.i8 %118, %92
   return
 }
 

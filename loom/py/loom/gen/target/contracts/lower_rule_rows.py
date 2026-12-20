@@ -491,7 +491,7 @@ def source_memory_diagnostics_row(
     ]
 
 
-def _source_memory_integer_conversion_rows(
+def source_memory_integer_conversions(
     descriptor_refs: Mapping[str, int],
     conversions: tuple[SourceMemoryIntegerConversion, ...],
     conversion_immediate_string_refs: Mapping[str, str],
@@ -524,7 +524,7 @@ def source_memory_byte_offset_materializer_row(
     if row.increment is not None and row.increment_immediate is not None:
         increment_immediate_ordinal = str(next(index for index, immediate in enumerate(row.increment.immediates) if immediate.field_name == row.increment_immediate))
     return [
-        _source_memory_integer_conversion_rows(descriptor_refs, row.integer_conversions, conversion_immediate_string_refs),
+        source_memory_integer_conversions(descriptor_refs, row.integer_conversions, conversion_immediate_string_refs),
         f".constant_immediate_string_ref = {immediate_string_ref}",
         f".increment_immediate_ordinal = {increment_immediate_ordinal}",
         f".constant_descriptor_ref = {_descriptor_ref_index(descriptor_refs, row.constant)}",
@@ -542,10 +542,10 @@ def source_memory_address_materializer_row(
     row: SourceMemoryAddressMaterializer,
     *,
     immediate_string_ref: str,
-    conversion_immediate_string_refs: Mapping[str, str],
+    conversion_index: int,
 ) -> list[str]:
     return [
-        _source_memory_integer_conversion_rows(descriptor_refs, row.integer_conversions, conversion_immediate_string_refs),
+        f".conversion_index = {conversion_index}",
         f".minimum_byte_offset = {_c_i64_literal(row.minimum_byte_offset)}",
         f".maximum_byte_offset = {_c_i64_literal(row.maximum_byte_offset)}",
         f".coordinate_unit_byte_count = {row.coordinate_unit_byte_count}",
@@ -558,6 +558,7 @@ def source_memory_address_materializer_row(
         f".index_to_coordinate_descriptor_ref = {_descriptor_ref_index(descriptor_refs, row.index_to_coordinate)}",
         f".address_descriptor_ref = {_descriptor_ref_index(descriptor_refs, row.address)}",
         f".advance_address_descriptor_ref = {_descriptor_ref_index(descriptor_refs, row.advance_address)}",
+        f".address_to_base_descriptor_ref = {_descriptor_ref_index(descriptor_refs, row.address_to_base)}",
         f".base_kind = {lower_rule_spelling.SOURCE_MEMORY_ADDRESS_BASE_C_NAMES[row.base]}",
         f".coordinate_type = {lower_rule_spelling.SOURCE_MEMORY_ADDRESS_COORDINATE_TYPE_C_NAMES[row.coordinate_type]}",
     ]
@@ -596,6 +597,7 @@ def descriptor_ref_keys(table: CompiledLowerRuleSet, source_contract: ContractFr
                     materializer.index_to_coordinate,
                     materializer.address,
                     materializer.advance_address,
+                    materializer.address_to_base,
                     *(conversion.descriptor for conversion in materializer.integer_conversions),
                 )
                 if descriptor is not None
@@ -1259,6 +1261,7 @@ def rule_set_row(
     source_memory_byte_offset_materializers_name: str,
     source_memory_address_materializers: tuple[object, ...],
     source_memory_address_materializers_name: str,
+    source_memory_address_conversions_name: str,
     descriptor_ref_keys: tuple[str, ...],
     descriptor_refs_name: str,
     diagnostic_param_rows: tuple[tuple[LowerDiagnosticParam, int], ...],
@@ -1381,6 +1384,8 @@ def rule_set_row(
         source_memory_address_materializers,
         source_memory_address_materializers_name,
     )
+    if source_memory_address_materializers:
+        _append_field(fields, "source_memory_address_conversions", source_memory_address_conversions_name)
     _append_table_fields(
         fields,
         "descriptor_refs",

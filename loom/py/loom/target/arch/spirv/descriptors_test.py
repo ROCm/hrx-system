@@ -453,6 +453,7 @@ def _storage_payload_result_keys() -> set[str]:
         for packet in STORAGE_BUFFER_TRANSFERS
         for key in (
             f"spirv.op_bitcast.v2i32.storage_buffer.{packet.suffix}",
+            f"spirv.op_bitcast.storage_buffer.{packet.suffix}.address",
             f"spirv.op_ptr_access_chain.storage_buffer.{packet.suffix}.byte_offset",
             f"spirv.op_ptr_access_chain.storage_buffer.{packet.suffix}.element_index",
             f"spirv.op_ptr_access_chain.storage_buffer.{packet.suffix}.address_index",

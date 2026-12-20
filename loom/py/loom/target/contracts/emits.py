@@ -781,6 +781,7 @@ class EmitDescriptorOp:
                 materializer.index_to_coordinate,
                 materializer.address,
                 materializer.advance_address,
+                materializer.address_to_base,
                 *(
                     conversion.descriptor
                     for conversion in materializer.integer_conversions
@@ -1440,5 +1441,14 @@ def _validate_address_materializer(
             subject="source-memory address advance",
             op_kind=DescriptorOpKind.OP,
             input_carriers=(address, carrier),
+            result_carrier=address,
+        )
+    if materializer.address_to_base is not None:
+        _validate_materializer_descriptor(
+            source_op,
+            materializer.address_to_base,
+            subject="source-memory address to base",
+            op_kind=DescriptorOpKind.OP,
+            input_carriers=(address,),
             result_carrier=address,
         )

@@ -50,8 +50,13 @@ def test_every_native_transfer_has_bounded_and_wide_addressing() -> None:
             assert address.advance_address.key == (
                 f"spirv.op_ptr_access_chain.storage_buffer.{packet}.element_index"
             )
+            assert (
+                address.address_to_base.key
+                == f"spirv.op_bitcast.storage_buffer.{packet}.address"
+            )
         else:
             assert address.advance_address is None
+            assert address.address_to_base is None
         assert (address.add_coordinate_nuw is not None) == (
             address.base is SourceMemoryAddressBase.BUFFER
         )

@@ -823,6 +823,30 @@ check.scenario @f16_to_integer_4_fractional {
   check.return
 }
 
+// The shifted destination overwrites the next input. Preserve the complete
+// read even when a packet of converted values needs separate halfword stores.
+func.def @shifted_truncations(%data: buffer) {
+  %base = index.constant 0 : offset
+  %source = buffer.view %data[%base] : buffer -> view<126xbf16>
+  %target = buffer.view %data[%base] : buffer -> view<126xi16>
+  %values = vector.load %source[0] : view<126xbf16> -> vector<125xbf16>
+  %integers = vector.fptosi %values : vector<125xbf16> to vector<125xi16>
+  vector.store %integers, %target[1] : vector<125xi16>, view<126xi16>
+  func.return
+}
+
+check.scenario @shifted_truncation_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %data = check.generate.iota offset(-125.5) step(1.0) : tensor<126xbf16>
+    %result = check.tensor.view %data offset(2) : tensor<126xbf16> -> tensor<125xi16>
+    %expected = check.generate.iota offset(-125) step(1) : tensor<125xi16>
+    check.compare<@shifted_truncations>(%data) : (tensor<126xbf16>) -> () {
+      check.expect.bitwise actual(%result) expected(%expected) : tensor<125xi16>
+    }
+  }
+  check.return
+}
+
 func.def @bf16_to_integer_1(%input: buffer, %output: buffer) {
   %input_bytes, %output_bytes = buffer.assume.noalias %input, %output : buffer, buffer
   %base = index.constant 0 : offset

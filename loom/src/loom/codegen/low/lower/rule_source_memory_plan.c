@@ -65,7 +65,7 @@ struct loom_low_lower_rule_offset_entry_t {
   loom_type_id_t coordinate_type;
   // Row ordinal within the defining selected rule.
   uint16_t emit_ordinal;
-  // Exact byte-offset or address recipe ordinal within the rule set.
+  // Exact recipe, or zero for the first shareable pointer of a buffer.
   uint8_t materializer_ordinal;
   // Retained hash used when growing the construction table.
   uint32_t hash;
@@ -1279,8 +1279,20 @@ iree_status_t loom_low_lower_rule_source_memory_plan_offset(
             ? loom_low_lower_rule_source_memory_address_base(materializer,
                                                              access)
             : LOOM_VALUE_ID_INVALID;
+    // The first recipe occupies the root slot. A second pointee needs its
+    // own typed pointer and coordinate, but both can use the same origin.
+    const uint8_t key = materializer->address_to_base_descriptor_ref !=
+                                LOOM_LOW_LOWER_DESCRIPTOR_REF_NONE
+                            ? 0
+                            : ordinal;
     IREE_RETURN_IF_ERROR(loom_low_lower_rule_intern_offset(
-        builder, rule_set, emission_op, identity, ordinal, type, base, &entry));
+        builder, rule_set, emission_op, identity, key, type, base, &entry));
+    loom_low_lower_rule_address_binding_t* first = entry->address;
+    if (first && first->materializer_ordinal != ordinal) {
+      IREE_RETURN_IF_ERROR(loom_low_lower_rule_intern_offset(
+          builder, rule_set, emission_op, identity, ordinal, type, base,
+          &entry));
+    }
     if (entry->address == NULL) {
       // The first use of each root links to the same dynamic sum. Recipes
       // sharing only integer arithmetic need just the root-independent key.
@@ -1304,12 +1316,23 @@ iree_status_t loom_low_lower_rule_source_memory_plan_offset(
             .dynamic_value = LOOM_VALUE_ID_INVALID,
         };
       }
+      if (first &&
+          first->advance_descriptor_ref != LOOM_LOW_LOWER_DESCRIPTOR_REF_NONE &&
+          !first->origin) {
+        IREE_RETURN_IF_ERROR(loom_low_lower_allocate_plan_data(
+            context, sizeof(*first->origin), (void**)&first->origin));
+        *first->origin = (loom_low_lower_rule_address_origin_t){
+            .address = LOOM_VALUE_ID_INVALID,
+        };
+      }
       IREE_RETURN_IF_ERROR(loom_low_lower_allocate_plan_data(
           context, sizeof(*entry->address), (void**)&entry->address));
       *entry->address = (loom_low_lower_rule_address_binding_t){
           .coordinate = shared->coordinate,
+          .origin = first ? first->origin : NULL,
           .address = LOOM_VALUE_ID_INVALID,
           .advance_descriptor_ref = advance,
+          .materializer_ordinal = ordinal,
       };
     }
     loom_low_lower_rule_coordinate_binding_t* coordinate =

@@ -576,23 +576,20 @@ bool loom_vector_packet_dynamic_materialization_operation_count(
 }
 
 static iree_status_t loom_vector_packet_extract_single_lane(
-    loom_vector_packetization_t* packetization,
-    loom_vector_packet_value_t packet, loom_location_id_t location,
-    loom_value_id_t* out_scalar) {
+    loom_builder_t* builder, loom_vector_packet_value_t packet,
+    loom_location_id_t location, loom_value_id_t* out_scalar) {
   if (packet.scalar != LOOM_VALUE_ID_INVALID) {
     *out_scalar = packet.scalar;
     return iree_ok_status();
   }
-  const loom_value_t* packet_value =
-      loom_module_value(packetization->context->module, packet.vector);
-
   const int64_t static_index = 0;
-  const loom_type_t packet_type = packet_value->type;
+  const loom_type_t packet_type =
+      loom_module_value_type(builder->module, packet.vector);
   const loom_type_t scalar_type =
       loom_type_scalar(loom_type_element_type(packet_type));
   loom_op_t* extract_op = NULL;
   IREE_RETURN_IF_ERROR(loom_vector_extract_build(
-      &packetization->context->rewriter->builder, packet.vector,
+      builder, packet.vector,
       /*indices=*/NULL,
       /*indices_count=*/0, &static_index, /*static_indices_count=*/1,
       scalar_type, location, &extract_op));
@@ -623,7 +620,7 @@ static iree_status_t loom_vector_packet_materialize_captured(
   if (loom_vector_packet_is_scalar_lane(packetization->policy, packet_type,
                                         slice->lane_count)) {
     IREE_RETURN_IF_ERROR(loom_vector_packet_extract_single_lane(
-        packetization, packetized_value->packet,
+        &packetization->context->rewriter->builder, packetized_value->packet,
         packetization->captured_value_location,
         &packetized_value->packet.scalar));
   }
@@ -732,11 +729,9 @@ iree_status_t loom_vector_packet_write(
 }
 
 static iree_status_t loom_vector_packet_write_slice(
-    loom_vector_packetization_t* packetization,
-    const loom_vector_packet_memory_t* memory, loom_memory_access_flags_t flags,
-    loom_vector_packet_value_t packet, bool scalar_lane,
-    loom_location_id_t location) {
-  loom_builder_t* builder = &packetization->context->rewriter->builder;
+    loom_builder_t* builder, const loom_vector_packet_memory_t* memory,
+    loom_memory_access_flags_t flags, loom_vector_packet_value_t packet,
+    bool scalar_lane, loom_location_id_t location) {
   if (!scalar_lane && packet.vector != LOOM_VALUE_ID_INVALID) {
     return loom_vector_packet_write(builder, memory, flags, packet.vector,
                                     location);
@@ -745,12 +740,38 @@ static iree_status_t loom_vector_packet_write_slice(
   const loom_vector_memory_cache_policy_t cache = memory->cache_policy;
   loom_value_id_t scalar = LOOM_VALUE_ID_INVALID;
   IREE_RETURN_IF_ERROR(loom_vector_packet_extract_single_lane(
-      packetization, packet, location, &scalar));
+      builder, packet, location, &scalar));
   loom_op_t* op = NULL;
   return loom_view_store_build(
       builder, cache.build_flags, flags, scalar, address.view,
       address.dynamic_indices, address.dynamic_count, address.static_indices,
       address.rank, cache.cache_scope, cache.cache_temporal, location, &op);
+}
+
+iree_status_t loom_vector_packet_write_group(
+    loom_target_legalization_context_t* context, const loom_op_t* store_op,
+    const loom_vector_packet_memory_t* memory, uint32_t first_lane,
+    const loom_value_id_t* packets, uint32_t packet_count) {
+  loom_builder_t* builder = &context->rewriter->builder;
+  uint32_t lane_offset = first_lane;
+  for (uint32_t i = 0; i < packet_count; ++i) {
+    const loom_vector_packet_value_t packet = {.vector = packets[i],
+                                               .scalar = LOOM_VALUE_ID_INVALID};
+    const loom_type_t type =
+        loom_module_value_type(context->module, packet.vector);
+    const uint32_t width = (uint32_t)loom_type_dim_static_size_at(type, 0);
+    loom_vector_packet_memory_t window = *memory;
+    IREE_RETURN_IF_ERROR(loom_vector_packet_advance_address(
+        builder, store_op->location, lane_offset, LOOM_VALUE_ID_INVALID,
+        &window.address));
+    IREE_RETURN_IF_ERROR(loom_vector_packet_write_slice(
+        builder, &window, loom_vector_store_memory_flags(store_op), packet,
+        loom_vector_packet_is_scalar_lane(context->vector_packet_policy, type,
+                                          width),
+        store_op->location));
+    lane_offset += width;
+  }
+  return iree_ok_status();
 }
 
 IREE_ATTRIBUTE_NOINLINE iree_status_t loom_vector_packet_store(
@@ -766,7 +787,8 @@ IREE_ATTRIBUTE_NOINLINE iree_status_t loom_vector_packet_store(
       &packetization->context->rewriter->builder, store_op->location,
       slice->static_lane_offset, slice->dynamic_lane_offset, &memory.address));
   return loom_vector_packet_write_slice(
-      packetization, &memory, loom_vector_store_memory_flags(store_op), packet,
+      &packetization->context->rewriter->builder, &memory,
+      loom_vector_store_memory_flags(store_op), packet,
       loom_vector_packet_is_scalar_lane(packetization->policy,
                                         store_footprint->vector_type,
                                         slice->lane_count),
@@ -1012,7 +1034,7 @@ IREE_ATTRIBUTE_NOINLINE iree_status_t loom_vector_packet_staging_store(
   const loom_vector_packet_memory_t memory =
       loom_vector_packet_staging_memory(staging_view, slice, &static_index);
   return loom_vector_packet_write_slice(
-      packetization, &memory, 0, packet,
+      &packetization->context->rewriter->builder, &memory, 0, packet,
       slice->lane_count == 1u &&
           !loom_vector_packet_keeps_singleton(
               packetization->policy,
@@ -1673,8 +1695,8 @@ iree_status_t loom_vector_packet_static_reduce(
         // its native producer instead of consuming that observation.
         loom_value_id_t scalar = LOOM_VALUE_ID_INVALID;
         IREE_RETURN_IF_ERROR(loom_vector_packet_extract_single_lane(
-            packetization, packetized_input->packet, reduce_op->location,
-            &scalar));
+            &packetization->context->rewriter->builder,
+            packetized_input->packet, reduce_op->location, &scalar));
         IREE_RETURN_IF_ERROR(loom_vector_packet_reduce_scalar_component(
             packetization->context, reduce_op, scalar, &accumulator));
       } else {

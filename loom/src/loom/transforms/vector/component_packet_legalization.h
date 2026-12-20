@@ -16,6 +16,16 @@
 extern "C" {
 #endif
 
+// Eager decisions indexed by SSA value across successive rewrite worklists.
+typedef struct loom_vector_component_deferrals_t {
+  // Function storage that outlives the planner's worklist scratch arena.
+  iree_arena_allocator_t* arena;
+  // Preserve each producer. Its sole store can still stream the computation.
+  loom_target_deferred_values_t* producers;
+  // Preserve each producer and its stores until the physical rows are known.
+  loom_target_deferred_values_t* transfers;
+} loom_vector_component_deferrals_t;
+
 typedef struct loom_vector_component_packet_callbacks_t {
   // Callback state borrowed for each planner observation.
   void* user_data;
@@ -26,9 +36,8 @@ typedef struct loom_vector_component_packet_callbacks_t {
       void* user_data, const loom_op_t* source_op,
       const loom_target_contract_query_result_t* authored_query_result,
       uint64_t created_op_count, uint64_t erased_op_count);
-  // Optional handoff for single-result operations that must survive eager
-  // legalization until their loads or composed inputs can be partitioned.
-  iree_status_t (*deferred_fn)(void* user_data, const loom_op_t* source_op);
+  // Borrowed function-local decisions, or NULL during final legalization.
+  loom_vector_component_deferrals_t* deferrals;
 } loom_vector_component_packet_callbacks_t;
 
 typedef struct loom_vector_component_plan_t loom_vector_component_plan_t;
@@ -77,10 +86,9 @@ loom_vector_component_packet_query_cache_lookup(
 // operations and fanout.
 //
 // |callbacks| observes completed packet rewrites and hands eager deferrals to
-// the enclosing legalization pipeline. A shaped load and its selected
-// component wait for view access linearization to expose row packets. An
-// over-budget consumer of a composed producer waits for that producer to be
-// legalized if the store cannot stream it.
+// the enclosing legalization pipeline. A component awaiting view
+// linearization can preserve its stores along with its arithmetic. A large
+// expression may instead leave its sole store free to stream the packets.
 //
 // |out_query_cache| retains every authored target contract result established
 // by the plan so later legalization consumes the same classification. The

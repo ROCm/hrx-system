@@ -102,7 +102,9 @@ iree_status_t loom_vector_packet_load_plan_allocate(
   uint32_t component_count = shape->chunk_count;
   uint32_t scalar_lane_count = 0;
   uint32_t split_tail_start = 0;
-  if (partition != LOOM_VECTOR_PACKET_LOAD_REGULAR) {
+  const bool regular = partition == LOOM_VECTOR_PACKET_LOAD_REGULAR ||
+                       partition == LOOM_VECTOR_PACKET_LOAD_GROUPED;
+  if (!regular) {
     IREE_RETURN_IF_ERROR(loom_vector_packet_exact_memory_load_plan(
         context, source_op, policy, vector_type, shape, partition, lane_counts,
         &component_count, &scalar_lane_count, &split_tail_start));
@@ -141,12 +143,17 @@ iree_status_t loom_vector_packet_load_plan_allocate(
       .memory = *memory,
       .component_count = component_count,
       .scalar_lane_count = scalar_lane_count,
+      .grouped_component_count =
+          partition == LOOM_VECTOR_PACKET_LOAD_GROUPED
+              ? component_count -
+                    component_count % LOOM_VECTOR_PACKET_TRANSFER_GROUP_LIMIT
+              : 0,
       .lane_counts = retained_lane_counts,
       .components = (loom_value_id_t*)((uint8_t*)plan + components_offset),
       .scalar_values =
           (loom_value_id_t*)((uint8_t*)plan + scalar_values_offset),
   };
-  if (partition != LOOM_VECTOR_PACKET_LOAD_REGULAR) {
+  if (!regular) {
     memcpy(retained_lane_counts, lane_counts,
            component_count * sizeof(*lane_counts));
   } else {
@@ -179,7 +186,7 @@ static uint32_t loom_vector_packet_load_window_minimum_width(
 iree_status_t loom_vector_packet_load_plan_select(
     loom_target_legalization_context_t* context, loom_op_t* op,
     const loom_target_vector_packet_policy_t* policy,
-    uint32_t maximum_lane_count, bool require_native_memory,
+    uint32_t maximum_lane_count, loom_vector_packet_load_partition_t partition,
     loom_vector_packet_load_selection_t* out_selection) {
   out_selection->memory.address.view = LOOM_VALUE_ID_INVALID;
   out_selection->plan = NULL;
@@ -216,7 +223,8 @@ iree_status_t loom_vector_packet_load_plan_select(
   IREE_RETURN_IF_ERROR(loom_vector_packet_memory_shape_constrain(
       context, op, policy, footprint.vector_type, &shape, &support));
   if (support == LOOM_VECTOR_PACKET_MEMORY_UNSUPPORTED ||
-      (require_native_memory && support != LOOM_VECTOR_PACKET_MEMORY_NATIVE) ||
+      (partition == LOOM_VECTOR_PACKET_LOAD_NATIVE &&
+       support != LOOM_VECTOR_PACKET_MEMORY_NATIVE) ||
       !loom_vector_packet_memory_select(context->module, op, &footprint,
                                         shape.lane_count,
                                         &out_selection->memory)) {
@@ -226,19 +234,22 @@ iree_status_t loom_vector_packet_load_plan_select(
   // A producer can fit while rebuilding one of its consumers cannot.
   // Keep a register-only snapshot intact whenever an exact plan exists.
   const uint32_t minimum_width =
-      require_native_memory || maximum_lane_count
-          ? 0
-          : loom_vector_packet_load_window_minimum_width(context->module, op);
+      partition == LOOM_VECTOR_PACKET_LOAD_MEMORY
+          ? loom_vector_packet_load_window_minimum_width(context->module, op)
+          : 0;
   if (minimum_width > preferred_width &&
       loom_vector_packet_private_staging_allowed(policy)) {
     return iree_ok_status();
   }
+  if (partition == LOOM_VECTOR_PACKET_LOAD_GROUPED &&
+      (support != LOOM_VECTOR_PACKET_MEMORY_NATIVE ||
+       iree_any_bit_set(loom_vector_load_memory_flags(op),
+                        LOOM_MEMORY_ACCESS_FLAG_VOLATILE))) {
+    partition = LOOM_VECTOR_PACKET_LOAD_REGULAR;
+  }
   IREE_RETURN_IF_ERROR(loom_vector_packet_load_plan_allocate(
       context, op, policy, footprint.vector_type, &out_selection->memory,
-      &shape,
-      maximum_lane_count ? LOOM_VECTOR_PACKET_LOAD_COMPONENT
-                         : LOOM_VECTOR_PACKET_LOAD_MEMORY,
-      &out_selection->plan));
+      &shape, partition, &out_selection->plan));
   if (!minimum_width) {
     out_selection->memory.address.view = LOOM_VALUE_ID_INVALID;
   }
@@ -268,17 +279,27 @@ iree_status_t loom_vector_packet_load_plan_emit(
   loom_builder_set_before(builder, load_op);
   loom_value_id_t* components = plan->components;
   loom_value_id_t* scalar_tail = plan->scalar_values;
-  uint32_t component_count = 0;
+  uint32_t component_count = plan->component_count;
   uint32_t lane_offset = 0;
-  while (component_count < plan->component_count) {
-    const uint32_t packet_lane_count = plan->lane_counts[component_count];
+  for (uint32_t i = 0; i < component_count; ++i) {
+    // Issue the first consumed packet last in each group. On an ordered
+    // load queue its wait also retires the other reads in the group. Keep
+    // the logical tuple in lane order for both packed and split consumers.
+    uint32_t index = i;
+    uint32_t offset = lane_offset;
+    if (index < plan->grouped_component_count) {
+      const uint32_t group = LOOM_VECTOR_PACKET_TRANSFER_GROUP_LIMIT;
+      index = (i / group) * group + (group - 1u - i % group);
+      offset = index * plan->lane_counts[0];
+    }
+    const uint32_t packet_lane_count = plan->lane_counts[index];
     if (packet_lane_count == 0) {
       const loom_type_t scalar_type =
           loom_type_scalar(loom_type_element_type(plan->vector_type));
-      for (uint32_t i = 0; i < plan->scalar_lane_count; ++i) {
+      for (uint32_t lane = 0; lane < plan->scalar_lane_count; ++lane) {
         IREE_RETURN_IF_ERROR(loom_vector_packet_read_window(
-            builder, load_op, &plan->memory, lane_offset + i, scalar_type,
-            &scalar_tail[i]));
+            builder, load_op, &plan->memory, offset + lane, scalar_type,
+            &scalar_tail[lane]));
       }
       const loom_type_t tail_type =
           loom_vector_packet_type(plan->vector_type, plan->scalar_lane_count);
@@ -286,15 +307,15 @@ iree_status_t loom_vector_packet_load_plan_emit(
       IREE_RETURN_IF_ERROR(loom_vector_from_elements_build(
           builder, scalar_tail, plan->scalar_lane_count, tail_type,
           load_op->location, &tail_op));
-      components[component_count++] = loom_vector_from_elements_result(tail_op);
-      break;
+      components[index] = loom_vector_from_elements_result(tail_op);
+      lane_offset += plan->scalar_lane_count;
+      continue;
     }
 
     IREE_RETURN_IF_ERROR(loom_vector_packet_read_window(
-        builder, load_op, &plan->memory, lane_offset,
+        builder, load_op, &plan->memory, offset,
         loom_vector_packet_type(plan->vector_type, packet_lane_count),
-        &components[component_count]));
-    ++component_count;
+        &components[index]));
     lane_offset += packet_lane_count;
   }
 
@@ -431,7 +452,9 @@ iree_status_t loom_vector_packet_legalize_load(
   *out_rewritten = false;
   loom_vector_packet_load_selection_t selection;
   IREE_RETURN_IF_ERROR(loom_vector_packet_load_plan_select(
-      context, op, policy, /*maximum_lane_count=*/0, require_native_memory,
+      context, op, policy, /*maximum_lane_count=*/0,
+      require_native_memory ? LOOM_VECTOR_PACKET_LOAD_NATIVE
+                            : LOOM_VECTOR_PACKET_LOAD_MEMORY,
       &selection));
   loom_vector_packet_load_plan_t* plan = selection.plan;
   loom_op_t* slice = loom_vector_packet_load_window(context, op);

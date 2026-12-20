@@ -655,6 +655,14 @@ typedef struct loom_low_lower_source_memory_integer_conversion_t {
 static_assert(sizeof(loom_low_lower_source_memory_integer_conversion_t) == 24,
               "source-memory integer conversion must be 24 bytes");
 
+// Complete-address recipes share conversions into the coordinate carrier.
+typedef struct loom_low_lower_source_memory_address_conversions_t {
+  // Conversions indexed by source scalar kind minus I1. An absent
+  // conversion rejects that integer domain.
+  loom_low_lower_source_memory_integer_conversion_t
+      integer_conversions[LOOM_SCALAR_TYPE_I64 - LOOM_SCALAR_TYPE_I1 + 1];
+} loom_low_lower_source_memory_address_conversions_t;
+
 // Defines canonical byte-offset arithmetic in the constant descriptor's
 // integer carrier. Source terms use the same conversions whether consumed
 // directly by a target descriptor or composed with the arithmetic descriptors.
@@ -717,18 +725,17 @@ typedef struct loom_low_lower_source_memory_address_materializer_t {
   loom_low_lower_descriptor_ref_t address_descriptor_ref;
   // Optional advance of a materialized address in the same coordinate units.
   loom_low_lower_descriptor_ref_t advance_address_descriptor_ref;
+  // Optional conversion of the typed address to the buffer base carrier.
+  loom_low_lower_descriptor_ref_t address_to_base_descriptor_ref;
   // Source-memory value used as the complete-address base.
   uint8_t base_kind;
   // Semantic source type carried by materialized address coordinates.
   uint8_t coordinate_type;
-  // Required fixed-integer conversions, indexed by kind minus I1. Unlike byte
-  // offsets, complete addresses reject domains without a declared conversion.
-  loom_low_lower_source_memory_integer_conversion_t
-      integer_conversions[LOOM_SCALAR_TYPE_I64 - LOOM_SCALAR_TYPE_I1 + 1];
+  // Rule-set index of the fixed-integer conversions into this coordinate.
+  uint8_t conversion_index;
 } loom_low_lower_source_memory_address_materializer_t;
-static_assert(sizeof(loom_low_lower_source_memory_address_materializer_t) ==
-                  160,
-              "source-memory address materializer must be 160 bytes");
+static_assert(sizeof(loom_low_lower_source_memory_address_materializer_t) == 48,
+              "source-memory address materializer must be 48 bytes");
 
 #define LOOM_LOW_LOWER_SOURCE_MEMORY_MATERIALIZER_NONE ((uint8_t)0)
 
@@ -1489,11 +1496,14 @@ typedef struct loom_low_lower_rule_set_t {
   uint8_t source_memory_byte_offset_materializer_count;
   // A memory recipe can fold displacements from neighboring affine accesses.
   bool uses_shared_displacements;
+  // Number of rows in source_memory_address_materializers.
+  uint8_t source_memory_address_materializer_count;
   // Interned complete-address materializers referenced by source memories.
   const loom_low_lower_source_memory_address_materializer_t*
       source_memory_address_materializers;
-  // Number of rows in source_memory_address_materializers.
-  uint8_t source_memory_address_materializer_count;
+  // Fixed-integer conversions shared by complete-address materializers.
+  const loom_low_lower_source_memory_address_conversions_t*
+      source_memory_address_conversions;
   // Descriptor refs referenced by guards and emits.
   const loom_low_lower_rule_descriptor_ref_t* descriptor_refs;
   // Number of rows in descriptor_refs.

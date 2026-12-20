@@ -781,7 +781,8 @@ loom_low_lower_rule_materialize_source_memory_address_coordinate_value(
   if (loom_scalar_type_is_integer(scalar_type)) {
     return loom_low_lower_rule_source_memory_convert_integer(
         context, rule_set,
-        &materializer->integer_conversions[scalar_type - LOOM_SCALAR_TYPE_I1],
+        loom_low_lower_rule_address_conversion(rule_set, materializer,
+                                               scalar_type),
         materializer->const_coordinate_descriptor_ref,
         materializer->const_coordinate_immediate_string_ref, low_value_id,
         source_op->location, out_value_id);
@@ -910,6 +911,7 @@ iree_status_t loom_low_lower_rule_materialize_source_memory_element_stride(
 // unused source position or change the range proof at the access.
 static loom_value_id_t loom_low_lower_rule_source_memory_byte_prefix(
     const loom_low_lower_context_t* context,
+    const loom_low_lower_rule_set_t* rule_set,
     const loom_low_lower_source_memory_address_materializer_t* materializer,
     const loom_low_source_memory_access_plan_t* access,
     loom_type_t coordinate_type) {
@@ -938,7 +940,7 @@ static loom_value_id_t loom_low_lower_rule_source_memory_byte_prefix(
   // Its features need not have been required by the individual terms.
   if (loom_scalar_type_is_integer(scalar) &&
       loom_low_lower_rule_address_accepts_integer(
-          materializer, scalar,
+          rule_set, materializer, scalar,
           loom_low_lower_context_bundle(context)
               ->config->contract_feature_bits)) {
     return value;
@@ -1060,7 +1062,7 @@ static iree_status_t loom_low_lower_rule_materialize_source_memory_coordinate(
     loom_low_lower_rule_coordinate_binding_t* binding,
     int64_t static_byte_offset, loom_value_id_t* out_value_id) {
   const loom_value_id_t prefix = loom_low_lower_rule_source_memory_byte_prefix(
-      context, materializer, source_memory_access, coordinate_type);
+      context, rule_set, materializer, source_memory_access, coordinate_type);
   const int64_t prefix_bias =
       prefix != LOOM_VALUE_ID_INVALID
           ? source_memory_access->dynamic_view_base_value_static_byte_offset
@@ -1119,6 +1121,23 @@ static iree_status_t loom_low_lower_rule_materialize_source_memory_coordinate(
       static_coordinate, add, accumulator, out_value_id);
 }
 
+// Convert the first typed pointer to the buffer base carrier exactly once,
+// when a different pointee actually uses it.
+static iree_status_t loom_low_lower_rule_materialize_address_base(
+    loom_low_lower_context_t* context,
+    const loom_low_lower_rule_set_t* rule_set, loom_location_id_t location,
+    loom_low_lower_rule_address_origin_t* origin) {
+  if (origin->to_base_descriptor_ref != LOOM_LOW_LOWER_DESCRIPTOR_REF_NONE) {
+    loom_value_id_t pointer = origin->address;
+    IREE_RETURN_IF_ERROR(loom_low_lower_rule_source_memory_emit_op(
+        context, rule_set, origin->to_base_descriptor_ref, &pointer, 1,
+        /*consumable_operand_mask=*/0, loom_type_none(),
+        loom_named_attr_slice_empty(), location, &origin->address));
+    origin->to_base_descriptor_ref = LOOM_LOW_LOWER_DESCRIPTOR_REF_NONE;
+  }
+  return iree_ok_status();
+}
+
 iree_status_t loom_low_lower_rule_materialize_source_memory_address(
     loom_low_lower_context_t* context,
     const loom_low_lower_rule_set_t* rule_set, const loom_op_t* source_op,
@@ -1146,27 +1165,53 @@ iree_status_t loom_low_lower_rule_materialize_source_memory_address(
   loom_value_id_t address =
       share_address ? binding->address : LOOM_VALUE_ID_INVALID;
   if (address == LOOM_VALUE_ID_INVALID) {
-    loom_value_id_t coordinate =
-        share_address ? shared->minimum_coordinate : LOOM_VALUE_ID_INVALID;
-    if (coordinate == LOOM_VALUE_ID_INVALID) {
-      IREE_RETURN_IF_ERROR(
-          loom_low_lower_rule_materialize_source_memory_coordinate(
-              context, rule_set, source_op, materializer, coordinate_type,
-              source_memory_access, shared, byte_offset, &coordinate));
+    loom_low_lower_rule_address_origin_t* origin =
+        share_address ? binding->origin : NULL;
+    const int64_t unit = materializer->coordinate_unit_byte_count;
+    loom_value_id_t operands[2];
+    // An earlier pointee's bias B gives 0 <= D+B <= D+A if B <= A.
+    // The step A-B then fits this recipe and is exact when B is also
+    // a multiple of this pointee's stride.
+    if (origin && origin->address != LOOM_VALUE_ID_INVALID &&
+        origin->bias <= byte_offset && origin->bias % unit == 0) {
+      IREE_RETURN_IF_ERROR(loom_low_lower_rule_materialize_address_base(
+          context, rule_set, source_op->location, origin));
+      operands[0] = origin->address;
+      IREE_RETURN_IF_ERROR(loom_low_lower_rule_source_memory_displace(
+          context, rule_set, source_op, materializer, coordinate_type, shared,
+          (byte_offset - origin->bias) / unit,
+          LOOM_LOW_LOWER_DESCRIPTOR_REF_NONE, LOOM_VALUE_ID_INVALID,
+          &operands[1]));
+    } else {
+      const loom_value_id_t base =
+          loom_low_lower_rule_source_memory_address_base(materializer,
+                                                         source_memory_access);
+      operands[0] = loom_low_lower_lookup_value(context, base);
+      operands[1] =
+          share_address ? shared->minimum_coordinate : LOOM_VALUE_ID_INVALID;
+      if (operands[1] == LOOM_VALUE_ID_INVALID) {
+        IREE_RETURN_IF_ERROR(
+            loom_low_lower_rule_materialize_source_memory_coordinate(
+                context, rule_set, source_op, materializer, coordinate_type,
+                source_memory_access, shared, byte_offset, &operands[1]));
+        if (share_address) {
+          shared->minimum_coordinate = operands[1];
+        }
+      }
     }
-    const loom_value_id_t source_base =
-        loom_low_lower_rule_source_memory_address_base(materializer,
-                                                       source_memory_access);
-    loom_value_id_t operands[2] = {
-        loom_low_lower_lookup_value(context, source_base), coordinate};
     IREE_RETURN_IF_ERROR(loom_low_lower_rule_source_memory_emit_op(
         context, rule_set, materializer->address_descriptor_ref, operands,
         IREE_ARRAYSIZE(operands), /*consumable_operand_mask=*/0,
         loom_type_none(), loom_named_attr_slice_empty(), source_op->location,
         &address));
     if (share_address) {
-      shared->minimum_coordinate = coordinate;
       binding->address = address;
+      if (origin && origin->address == LOOM_VALUE_ID_INVALID) {
+        origin->address = address;
+        origin->bias = byte_offset;
+        origin->to_base_descriptor_ref =
+            materializer->address_to_base_descriptor_ref;
+      }
     }
   }
   if (byte_offset == source_memory_access->static_byte_offset) {

@@ -31,9 +31,34 @@ enum loom_vector_component_partition_e {
   LOOM_VECTOR_COMPONENT_PREFER_PACKETS,
   // Additional static subdivisions would replicate costly target operations.
   LOOM_VECTOR_COMPONENT_PREFER_AGGREGATE,
-  // Consumer contracts require packet-local producer provenance.
+  // Deferral would lose packet-local provenance or widen a shared conversion.
   LOOM_VECTOR_COMPONENT_REQUIRE_PACKETS,
 };
+
+// Register-only targets must keep the same packets for all consumers of a
+// computed result or an input load. A single terminal can stream instead.
+typedef uint8_t loom_vector_component_snapshot_flags_t;
+enum loom_vector_component_snapshot_flag_bits_e {
+  LOOM_VECTOR_COMPONENT_SNAPSHOT_STORED = 1u << 0,
+  LOOM_VECTOR_COMPONENT_SNAPSHOT_MULTIPLE_TERMINALS = 1u << 1,
+  LOOM_VECTOR_COMPONENT_SNAPSHOT_CONVERSION = 1u << 2,
+  LOOM_VECTOR_COMPONENT_SNAPSHOT_SHARED =
+      LOOM_VECTOR_COMPONENT_SNAPSHOT_STORED |
+      LOOM_VECTOR_COMPONENT_SNAPSHOT_MULTIPLE_TERMINALS,
+};
+
+typedef struct loom_vector_component_store_t {
+  // Earliest store that can retire groups of computed packets.
+  loom_op_t* op;
+  // Escaping component member consumed by this store.
+  uint32_t member_index;
+  // Number of results to collect before each set of writes.
+  uint32_t group_size;
+  // Borrowed coordinates and cache hints for the selected native packets.
+  loom_vector_packet_memory_t memory;
+  // Optional authored contract retained for rewrite reporting.
+  const loom_target_contract_query_result_t* authored_query_result;
+} loom_vector_component_store_t;
 
 typedef struct loom_vector_component_record_t {
   // Authored decomposable operation.
@@ -43,11 +68,17 @@ typedef struct loom_vector_component_record_t {
   // Next member in the union-find root's circular member list.
   uint32_t union_next_member_index;
   // Number of members owned by this union-find root.
-  uint32_t union_member_count;
+  uint16_t union_member_count;
+  // Members emitting an operation per packet. Shape aliases only forward SSA.
+  uint16_t union_op_count;
   // Sole stored value reached through zero or more shape-only casts.
   loom_value_id_t store_value;
-  // Latest block ordinal owned by this union-find root.
-  uint64_t union_last_block_ordinal;
+  union {
+    // Latest block ordinal of this root while forming components.
+    uint64_t union_last_block_ordinal;
+    // After memory selection, optional store owned by the final member.
+    loom_vector_component_store_t* grouped_store;
+  };
   // Compact component ordinal, remapped to the emission owner after selection.
   uint32_t component_index;
   // Next member of the early store batch, then of the compact component.
@@ -95,7 +126,9 @@ typedef struct loom_vector_component_record_t {
   // downstream projection can split a single arithmetic consumer.
   uint8_t shared_conversion : 1;
   // Strongest partition requirement in the union.
-  loom_vector_component_partition_t union_partition;
+  loom_vector_component_partition_t union_partition : 5;
+  // Register requirements of the terminal paths and their retained closure.
+  loom_vector_component_snapshot_flags_t snapshot_flags : 3;
 } loom_vector_component_record_t;
 
 typedef struct loom_vector_component_producer_closure_t {
@@ -113,6 +146,12 @@ typedef struct loom_vector_component_producer_closure_t {
   uint8_t demanded : 1;
   // True when whole-vector provenance requires the complete producer chain.
   uint8_t provenance_demanded : 1;
+  // A member of this closure already uses the widest of two tied partitions.
+  uint8_t preserve_widest : 1;
+  // An owned transfer has not yet exposed its physical row boundaries.
+  uint8_t linearize_memory : 1;
+  // A shared result can issue stores at its first use.
+  uint8_t group_stores : 1;
   // True when any component cannot materialize the shared partition.
   uint8_t selection_rejected : 1;
 } loom_vector_component_producer_closure_t;
@@ -131,18 +170,18 @@ typedef struct loom_vector_component_t {
   uint32_t first_member_index;
   // Final member and insertion point for the component's arithmetic.
   uint32_t last_member_index;
-  // Number of arithmetic members, zero after moving them to their consumer.
-  uint32_t member_count;
   // Logical lane count shared by all members.
   uint32_t lane_count;
-  // Selected packet lane count, or zero when the component remains authored.
-  uint32_t packet_lane_count;
-  // Number of packets required by |packet_lane_count|.
+  // Number of packets in either minimum-cost partition.
   uint32_t packet_count;
-  // Target-native packet candidates shared by every member.
-  uint64_t candidate_bits;
-  // True when a member violates source IR rather than target capability.
-  bool blocked;
+  // Widest admitted partition, or zero when the component must stay authored.
+  uint16_t widest_lanes;
+  // Narrower uniform split with the same packet count, or zero.
+  uint16_t uniform_lanes;
+  // Selected packet lane count, or zero when the component remains authored.
+  uint16_t packet_lane_count;
+  // Members up to the join limit, or zero after joining a consumer.
+  uint8_t member_count;
   // Disposition after native width, static budget, and memory root selection.
   loom_vector_component_action_t action;
 } loom_vector_component_t;
@@ -177,10 +216,8 @@ struct loom_vector_component_plan_t {
   uint32_t record_capacity;
   // Compact components in reverse insertion-anchor order.
   loom_vector_component_t* components;
-  // Number of initialized components.
+  // One root per demanded record, decremented by each successful union.
   uint32_t component_count;
-  // Number of authored operations requiring packet legalization.
-  uint32_t demanded_record_count;
   // First terminal in the batch of stores with a selected computation width.
   uint32_t first_computation_store_index;
 };
@@ -247,11 +284,19 @@ void loom_vector_component_classify_window_widths(
 void loom_vector_component_record_window(loom_vector_component_plan_t* plan,
                                          const loom_op_t* slice);
 
-// Plans fixed windows in reverse definition order. Sparse uses can compute
-// their own lanes. A compact result can instead be packed once upstream.
-iree_status_t loom_vector_component_plan_windows(
-    loom_vector_component_plan_t* plan, uint32_t record_index,
-    uint32_t* out_rewritten_op_count);
+// Projects fixed windows and propagates their remaining terminal demands to
+// producers in reverse definition order. A projection invalidates the plan.
+iree_status_t loom_vector_component_prepare_terminals(
+    loom_vector_component_plan_t* plan, uint32_t* out_rewritten_op_count);
+
+// Queues a single store for a producer whose recipe determines packet width.
+void loom_vector_component_select_computation_store(
+    loom_vector_component_plan_t* plan,
+    const loom_vector_component_record_t* record);
+
+// Applies the queued partitions before the consumer claims a native width.
+iree_status_t loom_vector_component_partition_stores(
+    loom_vector_component_plan_t* plan, uint32_t* out_rewritten_op_count);
 
 // Places closed partial expressions at their first consumers and uses
 // overlapping windows when doing so eliminates more than |expansion_limit|
