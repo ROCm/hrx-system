@@ -17,6 +17,11 @@ extern "C" {
 // Both instruction images and their installation chunks span whole fetches.
 enum { LOOM_AIE4_FETCH_BYTES = 32 };
 
+enum {
+  LOOM_AIE4_CASCADE_RECEIVE = 1,
+  LOOM_AIE4_CASCADE_SEND = 2,
+};
+
 typedef struct loom_aie4_worker_data_t {
   // Definition bytes borrowed from the immutable module.
   iree_const_byte_span_t contents;
@@ -32,7 +37,9 @@ typedef struct loom_aie4_worker_image_t {
   // Number of data regions to install on each placement.
   uint32_t data_count;
   // Bytes available for pipeline data below the worker's local reservations.
-  uint32_t resident_capacity;
+  uint32_t resident_capacity : 30;
+  // Physical cascade ports used anywhere in this linked program.
+  uint32_t cascade : 2;
 } loom_aie4_worker_image_t;
 
 typedef struct loom_aie4_workers_t {

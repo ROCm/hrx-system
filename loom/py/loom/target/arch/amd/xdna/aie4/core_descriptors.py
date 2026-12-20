@@ -1409,6 +1409,8 @@ class Field:
 @dataclass(frozen=True)
 class Instruction:
     form: str
+    # Physical stream port consumed by the encoded instruction, if any.
+    stream: str
     # First native register and ordinal shift for each Low operand.
     registers: tuple[tuple[str, int], ...]
     fields: tuple[Field, ...]
@@ -1722,6 +1724,7 @@ def _descriptors():
         instructions.append(
             Instruction(
                 op.form,
+                op.stream,
                 tuple(
                     (r.candidates[r.part or 0], int(r.bank in _PAIRS))
                     for r in registers

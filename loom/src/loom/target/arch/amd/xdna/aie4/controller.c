@@ -18,6 +18,9 @@
 #include "loom/target/arch/amd/xdna/error_catalog.h"
 
 enum {
+  AIE4_ACCUMULATOR_CONTROL = 0xa1060,
+  AIE4_CASCADE_FROM_WEST = 1u,
+  AIE4_CASCADE_TO_EAST = 2u,
   AIE4_CORE_CONTROL = 0xa3000,
   AIE4_CORE_STATUS = 0xa3004,
   AIE4_CORE_ENABLE = 1u,
@@ -936,11 +939,42 @@ static iree_status_t loom_aie4_install_workers(
   return iree_ok_status();
 }
 
+typedef struct loom_aie4_group_tiles_t {
+  // Occupied physical tiles in column-major order.
+  uint64_t occupied;
+  // Tiles that read the cascade port during this launch.
+  uint64_t receivers;
+  // Tiles that write the cascade port during this launch.
+  uint64_t senders;
+} loom_aie4_group_tiles_t;
+
+// In the first column every receive must come from the north. This leaves
+// exactly the sends to the east, fixing the west inputs of the next column.
+// Repeating the rule gives the only possible pairing, including turns.
+static bool loom_aie4_pair_cascades(const loom_xdna_array_family_t* family,
+                                    const loom_aie4_group_tiles_t* tiles,
+                                    uint64_t* out_east) {
+  const uint32_t rows = family->row_count;
+  const uint64_t slice = (UINT64_C(1) << rows) - 1;
+  uint64_t west = 0;
+  for (uint32_t c = 0; c < family->column_count; ++c) {
+    const uint64_t receivers = (tiles->receivers >> (c * rows)) & slice;
+    const uint64_t senders = (tiles->senders >> (c * rows)) & slice;
+    const uint64_t south = (receivers & ~west) << 1;
+    if ((west & ~receivers) || (south & ~senders)) {
+      return false;
+    }
+    west = senders & ~south;
+    *out_east |= west << (c * rows);
+  }
+  return !west;
+}
+
 static iree_status_t loom_aie4_prepare_worker(
     const loom_target_emit_request_t* request, loom_aie4_array_builder_t* job,
-    loom_aie4_workers_t* workers, const loom_op_t** command, uint64_t* occupied,
-    loom_aie4_fifos_t* fifos, loom_aie4_placement_t* placement,
-    bool* out_prepared) {
+    loom_aie4_workers_t* workers, const loom_op_t** command,
+    loom_aie4_group_tiles_t* tiles, loom_aie4_fifos_t* fifos,
+    loom_aie4_placement_t* placement, bool* out_prepared) {
   const loom_op_t* op = *command;
   const loom_xdna_array_family_t* family = job->routes.family;
   const loom_named_attr_slice_t attributes = loom_low_op_attrs(op);
@@ -958,7 +992,7 @@ static iree_status_t loom_aie4_prepare_worker(
         request, op, IREE_SV("a compute tile in the selected partition"));
   }
   const uint64_t bit = loom_aie4_tile_bit(family, coord);
-  if (*occupied & bit) {
+  if (tiles->occupied & bit) {
     return loom_aie4_reject(
         request, op, IREE_SV("distinct compute tiles in a program group"));
   }
@@ -1019,7 +1053,13 @@ static iree_status_t loom_aie4_prepare_worker(
       return iree_ok_status();
     }
   }
-  *occupied |= bit;
+  tiles->occupied |= bit;
+  if (image->cascade & LOOM_AIE4_CASCADE_RECEIVE) {
+    tiles->receivers |= bit;
+  }
+  if (image->cascade & LOOM_AIE4_CASCADE_SEND) {
+    tiles->senders |= bit;
+  }
   *out_prepared = true;
   return iree_ok_status();
 }
@@ -1081,7 +1121,7 @@ static iree_status_t loom_aie4_run_workers(
   const uint32_t controllers = job->program->controller_count;
   uint32_t core_bytes[LOOM_AIE4_COLUMN_LIMIT] = {0};
   uint32_t count = 1;
-  uint64_t occupied = 0;
+  loom_aie4_group_tiles_t tiles = {0};
   loom_aie4_placement_t placements[LOOM_AIE4_CORE_LIMIT];
   loom_aie4_fifos_t fifos;
   fifos.count = 0;
@@ -1110,9 +1150,8 @@ static iree_status_t loom_aie4_run_workers(
                               IREE_SV("one program.run per group member"));
     }
     bool prepared = false;
-    IREE_RETURN_IF_ERROR(loom_aie4_prepare_worker(request, job, workers, &op,
-                                                  &occupied, &fifos,
-                                                  &placements[i], &prepared));
+    IREE_RETURN_IF_ERROR(loom_aie4_prepare_worker(
+        request, job, workers, &op, &tiles, &fifos, &placements[i], &prepared));
     if (!prepared) {
       return iree_ok_status();
     }
@@ -1124,6 +1163,31 @@ static iree_status_t loom_aie4_run_workers(
   if (fifos.unpaired) {
     return loom_aie4_reject(request, first,
                             IREE_SV("one fifo.send per fifo.interleave"));
+  }
+  uint64_t east = 0;
+  const uint64_t cascade = tiles.receivers | tiles.senders;
+  if (cascade) {
+    const loom_xdna_array_family_t* family = job->routes.family;
+    if (!loom_aie4_pair_cascades(family, &tiles, &east)) {
+      return loom_aie4_reject(
+          request, first,
+          IREE_SV("paired cascade ports in one program group, with each "
+                  "receiver immediately south or east of its sender"));
+    }
+    const uint64_t west = east << family->row_count;
+    for (uint32_t i = 0; i < count; ++i) {
+      const loom_aie4_placement_t* placement = &placements[i];
+      const uint64_t bit = loom_aie4_tile_bit(family, placement->usage.tile);
+      if (!(cascade & bit)) {
+        continue;
+      }
+      loom_aie4_page_builder_t* page =
+          &job->controllers[placement->controller].page;
+      IREE_RETURN_IF_ERROR(loom_aie4_reserve(page, 12, 0));
+      loom_aie4_write(page, placement->base + AIE4_ACCUMULATOR_CONTROL,
+                      ((bit & west) ? AIE4_CASCADE_FROM_WEST : 0) |
+                          ((bit & east) ? AIE4_CASCADE_TO_EAST : 0));
+    }
   }
   while (op && loom_low_op_isa(op) &&
          loom_low_op_descriptor(op) ==
@@ -1209,6 +1273,7 @@ static iree_status_t loom_aie4_run_workers(
   // Keep launch, DONE and teardown together. A group starts only after
   // installation and joins before any resources can be reused. On local
   // circuits every consumer is already DONE when its sender is reset.
+  crosses_columns |= east != 0;
   const uint32_t barriers =
       job->participants ? 1 + (count > 1) + crosses_columns : 0;
   for (uint32_t c = 0; c < controllers; ++c) {

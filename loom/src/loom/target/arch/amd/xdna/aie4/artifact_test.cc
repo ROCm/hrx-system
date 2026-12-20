@@ -1659,6 +1659,47 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @tile() asm 
   }
 }
 
+// A later launch cannot supply a blocked core, even on the correct tile.
+// Vertically adjacent tiles can only exchange records towards row zero.
+TEST_F(ControllerTest, RejectsDisconnectedCascadePorts) {
+  for (const char* placements : {
+           "program.run @send, 0, 3\nprogram.run @receive, 0, 2",
+           "program.group 2\nprogram.run @send, 0, 2\n"
+           "program.run @receive, 0, 3",
+           "program.run @receive, 0, 5",
+       }) {
+    SCOPED_TRACE(placements);
+    const std::string source =
+        std::string(kTarget) + "@invalid() asm {\n" + placements + R"(
+  return
+}
+aie4.target<core> @core
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @send() asm {
+  %base = mov.p 917504
+  %value = load.x %base, 0
+  %port = mov.mcden 1
+  vmov.mcd %value, %port
+  return
+}
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @receive() asm {
+  %port = mov.scden 1
+  %value = vmov.scd %port
+  return
+}
+)";
+    ModulePtr module;
+    IREE_ASSERT_OK(
+        ParseModule(iree_make_cstring_view(source.c_str()), &module));
+    DiagnosticEmissionCapture capture;
+    bool emitted = false;
+    IREE_ASSERT_OK(Compile(module.get(), capture.emitter(), nullptr,
+                           iree_allocator_system(), &emitted));
+    EXPECT_FALSE(emitted);
+    ASSERT_EQ(capture.emissions.size(), 1u);
+    EXPECT_EQ(capture.emissions[0].error, LOOM_ERR_XDNA_051);
+  }
+}
+
 TEST_F(ControllerTest, RejectsInvalidTransfersAndCoreReferences) {
   for (const char* instruction : {
            "dma.load 0, 0, 3, 2, 0, 4",
