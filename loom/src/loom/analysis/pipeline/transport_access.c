@@ -554,15 +554,46 @@ static bool loom_pipeline_record_band(
   return out_band->width <= out_band->period;
 }
 
+// Track the extent of one visit while collecting concurrent claims. If
+// every record advances by the same stride and their first visits fit in
+// that stride, no two distinct visits can intersect. Inside a visit the
+// records may still have several independently interleaved groups of rows.
+typedef struct loom_pipeline_record_step_t {
+  // Shared positive stride, or zero for unrelated progressions.
+  int64_t stride;
+  // Greatest exclusive end among the first records, in root-relative bytes.
+  uint64_t end;
+} loom_pipeline_record_step_t;
+
+static void loom_pipeline_extend_record_step(
+    loom_pipeline_record_step_t* step,
+    const loom_pipeline_output_identity_t* row) {
+  if (step->stride <= 0) {
+    return;
+  }
+  const loom_pipeline_transport_phase_t* phase = row->phase;
+  if (phase->byte_stride != step->stride || phase->window ||
+      row->worker->transport.indexed) {
+    step->stride = 0;
+    return;
+  }
+  const uint64_t end = (uint64_t)phase->base_byte_offset +
+                       loom_pipeline_record_endpoint(row)->static_byte_length;
+  step->end = iree_max(step->end, end);
+}
+
 // Origins are sorted. Nonintersecting envelopes start independent groups.
 // Within an overlapping group, track the ends of all accesses and just the
 // writes in one common period. Readers may share a strip. Every later row
 // repeats the same separation, independent of when each worker visits it.
 static bool loom_pipeline_output_records_disjoint(
     const loom_module_t* module, const loom_pipeline_output_identity_t* rows,
-    iree_host_size_t count) {
+    iree_host_size_t count, loom_pipeline_record_step_t step) {
   const loom_value_id_t root =
       loom_pipeline_record_endpoint(rows)->root_value_id;
+  const uint64_t first = (uint64_t)rows->phase->base_byte_offset;
+  const bool separate_visits =
+      step.stride > 0 && step.end - first <= (uint64_t)step.stride;
   uint64_t end = 0, origin = 0;
   uint64_t written = 0;
   uint64_t outer_stride = 0;
@@ -636,12 +667,16 @@ static bool loom_pipeline_output_records_disjoint(
       const loom_pipeline_transport_phase_t* next = rows[i + 1].phase;
       strip_limit = (uint64_t)next->base_byte_offset - begin;
     }
+    const uint64_t record_end = begin + endpoint->static_byte_length;
     uint64_t limit = 0;
     loom_storage_geometry_band_t band;
     if (!iree_checked_mul_u64(period - 1, stride, &limit) ||
-        !iree_checked_add_u64(limit, begin + endpoint->static_byte_length,
-                              &limit)) {
+        !iree_checked_add_u64(limit, record_end, &limit)) {
       return false;
+    }
+    if (separate_visits) {
+      period = 1;
+      limit = record_end;
     }
     if (indexed) {
       // Reserve every possible device-selected displacement.
@@ -684,8 +719,7 @@ static bool loom_pipeline_output_records_disjoint(
     }
     end = iree_max(end, limit);
   }
-  return !outer_stride ||
-         end - (uint64_t)rows[0].phase->base_byte_offset <= outer_stride;
+  return !outer_stride || end - first <= outer_stride;
 }
 
 // Split at exactly the boundaries where all earlier claims precede all
@@ -694,7 +728,8 @@ static bool loom_pipeline_output_records_disjoint(
 // group the spatial proof conservatively treats every pair as concurrent.
 static void loom_pipeline_prove_output_identity(
     const loom_module_t* module, loom_pipeline_output_identity_t* rows,
-    loom_pipeline_observations_t* bounds, iree_host_size_t count) {
+    loom_pipeline_observations_t* bounds, iree_host_size_t count,
+    loom_pipeline_record_step_t step) {
   iree_host_size_t least_observer = IREE_HOST_SIZE_MAX;
   iree_host_size_t least_claim = IREE_HOST_SIZE_MAX;
   if (bounds) {
@@ -716,8 +751,11 @@ static void loom_pipeline_prove_output_identity(
   for (iree_host_size_t first = 0; first < count;) {
     iree_host_size_t end = count;
     if (bounds) {
+      step = (loom_pipeline_record_step_t){
+          .stride = rows[first].space ? 0 : rows[first].phase->byte_stride};
       end = first;
       do {
+        loom_pipeline_extend_record_step(&step, &rows[end]);
         const iree_host_size_t order = bounds[end].order->concurrent_preorder;
         greatest_observer = iree_max(greatest_observer, bounds[end].maximum);
         if (greatest_observer >= order) {
@@ -732,7 +770,7 @@ static void loom_pipeline_prove_output_identity(
     }
     if (rows[first].contested ||
         (!rows[first].space && !loom_pipeline_output_records_disjoint(
-                                   module, rows + first, end - first))) {
+                                   module, rows + first, end - first, step))) {
       for (iree_host_size_t i = first; i < end; ++i) {
         rows[i].worker->transport.destination_exclusive = false;
       }
@@ -896,7 +934,10 @@ iree_status_t loom_pipeline_prove_transport_access(
     const uint64_t key = loom_pipeline_output_key(row);
     iree_host_size_t end = first;
     bool has_output = false;
+    loom_pipeline_record_step_t step = {
+        .stride = ordered || row->space ? 0 : row->phase->byte_stride};
     do {
+      loom_pipeline_extend_record_step(&step, &outputs.identities[end]);
       has_output |= outputs.identities[end].worker->transport.output != NULL;
       ++end;
     } while (end < outputs.count &&
@@ -905,7 +946,7 @@ iree_status_t loom_pipeline_prove_transport_access(
         !(row->space && (outputs.single_root_spaces & (1u << row->id)))) {
       loom_pipeline_prove_output_identity(
           storage_access->module, row,
-          ordered ? &outputs.observations[first] : NULL, end - first);
+          ordered ? &outputs.observations[first] : NULL, end - first, step);
     }
     first = end;
   }

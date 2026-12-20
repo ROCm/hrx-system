@@ -146,8 +146,10 @@ pipeline.def<kernel> public retain @scale() run(%source: buffer, %destination: b
   %full = index.constant 51 : index
   %short = index.constant 17 : index
   %inner = config.get @inner_column : index
-  pipeline.compose @distribute[%c0, %inner, %c0, %full](%input, %output) : [index, index, index, index](buffer, buffer)
+  // Issue the higher strips first. A combined output walk must still
+  // place each producer in its own slice of every destination row.
   pipeline.compose @distribute[%inner, %c0, %c1, %short](%input, %output) : [index, index, index, index](buffer, buffer)
+  pipeline.compose @distribute[%c0, %inner, %c0, %full](%input, %output) : [index, index, index, index](buffer, buffer)
 }
 
 func.def @scale_reference(%source: buffer, %destination: buffer) {

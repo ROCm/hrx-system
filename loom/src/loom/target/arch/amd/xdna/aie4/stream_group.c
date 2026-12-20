@@ -295,12 +295,13 @@ static void loom_aie4_share_input(const loom_xdna_array_family_t* family,
   }
 }
 
-// Two independent writers can extend the same word walk, in either order,
-// without adding a dimension for the producer. The next record still has
-// to fit the shim after doubling the outer extent.
-static bool loom_aie4_adjacent_outputs(const loom_xdna_dma_facts_t* shim,
-                                       const loom_aie4_stream_t* a,
-                                       const loom_aie4_stream_t* b) {
+// Emit two full records in ascending origin order. Adjacent writers
+// extend the outer axis. Other pairs need a wrap at the end of one
+// writer's record and an axis stepping to the second writer's origin.
+static bool loom_aie4_interleaved_outputs(const loom_xdna_dma_facts_t* shim,
+                                          const loom_aie4_stream_t* a,
+                                          const loom_aie4_stream_t* b,
+                                          uint32_t* out_step) {
   if (a->index || b->index || a->pieces || b->pieces ||
       a->transfer.ordinal != b->transfer.ordinal ||
       a->transfer.length != b->transfer.length ||
@@ -320,7 +321,11 @@ static bool loom_aie4_adjacent_outputs(const loom_xdna_dma_facts_t* shim,
   const uint32_t step = fields ? p->fields[fields - 1] : 1;
   const uint64_t x = a->transfer.binding_offset;
   const uint64_t y = b->transfer.binding_offset;
-  if ((x < y ? y - x : x - y) != (uint64_t)extent * step * 4) {
+  const uint64_t distance = (x < y ? y - x : x - y) / 4;
+  const bool separate = distance != (uint64_t)extent * step;
+  if (separate && (fields / 2 == LOOM_AIE4_SHIM_OUTER_AXES ||
+                   extent >= (1u << shim->wrap_bits) ||
+                   distance >= (UINT64_C(1) << shim->step_size_bits))) {
     return false;
   }
   const loom_pipeline_transport_window_t* w = a->phase->window;
@@ -332,8 +337,10 @@ static bool loom_aie4_adjacent_outputs(const loom_xdna_dma_facts_t* shim,
   const uint32_t stride = (uint32_t)a->phase->byte_stride;
   const uint32_t period = stride ? (uint32_t)a->phase->period : 1;
   loom_aie4_shim_task_t task;
+  *out_step = separate ? (uint32_t)distance : 0;
   return loom_aie4_shim_traversal(
-             shim, a->transfer.length / 2, fields / 2, 2 * extent, step, period,
+             shim, a->transfer.length / 2, fields / 2 + separate,
+             separate ? 2 : 2 * extent, separate ? *out_step : step, period,
              stride / 4, w ? w->periods : 1, w ? w->count : 1,
              w ? (uint64_t)w->byte_stride / 4 : 0, true, &task) &&
          a->phase->transfers / task.records_per_issue <=
@@ -355,18 +362,21 @@ typedef struct loom_aie4_output_t {
 static bool loom_aie4_pair_outputs(const loom_xdna_dma_facts_t* shim,
                                    const loom_aie4_output_t* outputs,
                                    uint32_t count, uint32_t capacity,
+                                   uint64_t drain_bytes,
                                    loom_aie4_column_scratch_t* scratch) {
   for (uint32_t i = 0; i < count; ++i) {
     loom_aie4_stream_t* first = outputs[i].stream;
     const uint32_t bytes = 4u * first->transfer.length;
-    if (bytes > capacity - scratch->used) {
+    if (bytes >= drain_bytes || bytes > capacity - scratch->used) {
       continue;
     }
     for (uint32_t j = i + 1; j < count; ++j) {
       loom_aie4_stream_t* second = outputs[j].stream;
+      uint32_t producer_step;
       if (outputs[i].program == outputs[j].program &&
-          loom_aie4_adjacent_outputs(shim, first, second)) {
+          loom_aie4_interleaved_outputs(shim, first, second, &producer_step)) {
         loom_aie4_reserve_scratch(scratch, first, bytes);
+        first->producer_step = producer_step;
         first->partner = second;
         second->peer = outputs[i].ordinal;
         return true;
@@ -586,13 +596,15 @@ static bool loom_aie4_join_stream_group(
       return false;
     }
   }
-  if (outputs > shim->channel_counts[1]) {
-    if (drain && drain_bytes <= capacity - scratch->used) {
-      loom_aie4_reserve_scratch(scratch, drain, (uint32_t)drain_bytes);
-    } else if (!loom_aie4_pair_outputs(shim, candidates, candidate_count,
-                                       capacity, scratch)) {
+  // A live relay occupies two pairs of records, independent of trip
+  // count. Retain a deferred drain when it needs no more SRAM.
+  if (outputs > shim->channel_counts[1] &&
+      !loom_aie4_pair_outputs(shim, candidates, candidate_count, capacity,
+                              drain_bytes, scratch)) {
+    if (!drain || drain_bytes > capacity - scratch->used) {
       return false;
     }
+    loom_aie4_reserve_scratch(scratch, drain, (uint32_t)drain_bytes);
   }
   // All placements fit. Walk backwards so a direct input starts at the
   // original end of the preceding allocation. The shift at each origin

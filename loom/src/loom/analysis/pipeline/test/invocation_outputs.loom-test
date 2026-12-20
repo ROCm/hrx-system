@@ -170,6 +170,98 @@ CHECK: *destination_offset=80 * exclusive=no
 CHECK: *destination_offset=96 * exclusive=yes
 
 // ====
+// RUN: with-checks emit pipeline-invocations @panels phases
+
+// In each 80-byte step, two writers interleave strips in the first two
+// rows. The third occupies the same strips in the next two rows. Moving it
+// by one row in either direction overlaps this visit or the following one.
+func.def @send_panel(%panels: channel<tile<2x2xi32>>) {
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %end = index.constant 5 : index
+  %value = scalar.constant 7 : i32
+  %words = vector.splat %value : vector<4xi32>
+  cfg.br ^header(%begin: index)
+^header(%i: index):
+  %more = index.cmp ult, %i, %end : index
+  cfg.cond_br %more, ^copy, ^done
+^copy:
+  %write, %panel = channel.reserve %panels : channel<tile<2x2xi32>> -> (write<tile<2x2xi32>>, view<2x2xi32>)
+  %flat = view.bitcast %panel : view<2x2xi32> -> view<4xi32>
+  vector.store %words, %flat[0] : vector<4xi32>, view<4xi32>
+  channel.publish %write : write<tile<2x2xi32>>
+  %next = index.add %i, %step : index
+  cfg.br ^header(%next: index)
+^done:
+  func.return
+}
+
+func.def @write_panel(%panels: channel<tile<2x2xi32>>, %output: buffer, %origin: offset) {
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %end = index.constant 5 : index
+  %stride = index.constant 80 : offset
+  cfg.br ^header(%begin: index)
+^header(%i: index):
+  %more = index.cmp ult, %i, %end : index
+  cfg.cond_br %more, ^copy, ^done
+^copy:
+  %offset = index.scale %i, %stride : index, offset -> offset
+  %address = index.add %origin, %offset : offset
+  %destination = buffer.view %output[%address] : buffer -> view<2x2xi32, #encoding.layout.strided<strides=[5, 1]>>
+  %read, %panel = channel.acquire %panels : channel<tile<2x2xi32>> -> (read<tile<2x2xi32>>, view<2x2xi32>)
+  %copy = kernel.async.copy %panel to %destination {cache_scope = workgroup, cache_temporal = regular, direction = workgroup_to_global} : view<2x2xi32> to view<2x2xi32, #encoding.layout.strided<strides=[5, 1]>> -> kernel.async.token
+  %group = kernel.async.group %copy : kernel.async.token -> kernel.async.group
+  kernel.async.wait %group {newer_groups = 0} : kernel.async.group
+  channel.release %read : read<tile<2x2xi32>>
+  %next = index.add %i, %step : index
+  cfg.br ^header(%next: index)
+^done:
+  func.return
+}
+
+pipeline.def @panel() run(%pool: pool, %output: buffer, %origin: offset) {
+  %base = index.constant 0 : offset
+  %bytes = index.constant 16 : offset
+  %capacity = index.constant 1 : index
+  %storage = buffer.alloca<workgroup> pool(%pool) align(16) %bytes : buffer
+  %slot = buffer.view %storage[%base] : buffer -> view<1x2x2xi32>
+  %records = channel.bind<fifo> %slot, %capacity : view<1x2x2xi32>, index -> channel<tile<2x2xi32>>
+  pipeline.strand workers([0], [1], [1]) {
+    func.call @send_panel(%records) : (channel<tile<2x2xi32>>)
+  }
+  pipeline.strand workers([1], [1], [1]) {
+    func.call @write_panel(%records, %output, %origin) : (channel<tile<2x2xi32>>, buffer, offset)
+  }
+}
+
+pipeline.def @slices() run(%pool: pool, %output: buffer, %origin: offset) {
+  %first = index.constant 0 : offset
+  %second = index.constant 8 : offset
+  pipeline.compose @panel(%pool, %output, %origin) : (pool, buffer, offset)
+  pipeline.compose @panel(%pool, %output, %second) : (pool, buffer, offset)
+  pipeline.compose @panel(%pool, %output, %first) : (pool, buffer, offset)
+}
+
+pipeline.def public @panels() run(%pool: pool, %binding: buffer) {
+  %scope = buffer.assume.noalias %binding : buffer
+  %output = buffer.assume.memory_space<global> %scope : buffer
+  %before = index.constant 20 : offset
+  %after = index.constant 60 : offset
+  %middle = index.constant 40 : offset
+  pipeline.serial {
+    pipeline.compose @slices(%pool, %output, %before) : (pool, buffer, offset)
+    pipeline.compose @slices(%pool, %output, %middle) : (pool, buffer, offset)
+    pipeline.compose @slices(%pool, %output, %after) : (pool, buffer, offset)
+  }
+}
+
+// ----
+CHECK: *destination_offset=20 * exclusive=no
+CHECK: *destination_offset=40 * exclusive=yes
+CHECK: *destination_offset=60 * exclusive=no
+
+// ====
 // RUN: with-checks emit pipeline-invocations @columns phases
 
 // Two independent readers share column 0 and forward to columns 1 and 2.

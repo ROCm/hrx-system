@@ -208,9 +208,21 @@ static iree_status_t loom_aie4_emit_stream(loom_builder_t* builder,
     }
     values[count++] = (uint64_t)phase->window->byte_stride;
   }
+  const loom_aie4_binding_pattern_t* pattern = transfer->pattern;
+  loom_aie4_binding_pattern_t interleaved;
+  if (stream->partner && stream->producer_step) {
+    interleaved.field_count = pattern ? pattern->field_count : 0;
+    if (interleaved.field_count) {
+      memcpy(interleaved.fields, pattern->fields,
+             interleaved.field_count * sizeof(*pattern->fields));
+    }
+    interleaved.fields[interleaved.field_count++] =
+        pattern ? pattern->outer_extent : transfer->length / 4;
+    interleaved.fields[interleaved.field_count++] = stream->producer_step;
+    pattern = &interleaved;
+  }
   return loom_aie4_emit_instruction(builder, set, descriptor, program, count,
-                                    values, transfer->pattern,
-                                    transfer->location);
+                                    values, pattern, transfer->location);
 }
 
 iree_status_t loom_aie4_emit_array_body(

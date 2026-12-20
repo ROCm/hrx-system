@@ -120,8 +120,12 @@ typedef struct loom_aie4_stream_t {
   const struct loom_aie4_stream_t* partner;
   // Packed records in column SRAM, or UINT32_MAX for a direct stream.
   uint32_t via_offset;
-  // Start of the private column region for a task list.
-  uint32_t task_offset;
+  union {
+    // Start of the private column region for a task list.
+    uint32_t task_offset;
+    // Step in words for an additional axis in an interleaved output.
+    uint32_t producer_step;
+  };
   // Number of local records.
   uint8_t capacity;
   // Local free-slot semaphore. The next selector counts ready records.
