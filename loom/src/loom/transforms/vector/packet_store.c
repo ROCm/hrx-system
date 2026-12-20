@@ -538,6 +538,8 @@ typedef struct loom_vector_packet_stream_group_t {
   uint8_t count;
   // Initial packets completing a partially occupied aligned group.
   uint8_t prefix_count;
+  // Issue the short final group before the loop to retire its addresses.
+  bool peel_suffix;
   // Workgroup coordinate shifting the full groups, or INVALID for linear order.
   loom_value_id_t phase;
 } loom_vector_packet_stream_group_t;
@@ -572,24 +574,32 @@ static loom_vector_packet_stream_group_t loom_vector_packet_plan_stream_group(
   const loom_target_legalization_context_t* context = packetization->context;
   const loom_view_region_t* region = NULL;
   uint64_t stride_bits = 0;
-  uint64_t chunk_bytes = 0;
-  uint64_t window_bytes = 0;
-  loom_value_id_t phase = LOOM_VALUE_ID_INVALID;
-  if (read_ahead && policy->row_store_bytes && full_chunks >= 4 &&
-      input_bits <= extra_bits && !store->dynamic_indices.count &&
+  const uint64_t chunk_bytes =
+      (uint64_t)store->vector_access.static_element_byte_count *
+      shape->chunk_lane_count;
+  const bool can_reorder =
+      read_ahead && policy->row_store_bytes && chunk_bytes &&
       store->vector_access.layout_kind == LOOM_VECTOR_MEMORY_LAYOUT_DENSE &&
-      store->vector_access.static_element_byte_count > 0 &&
-      context->view_regions &&
+      !iree_any_bit_set(loom_memory_access_flags(store->access),
+                        LOOM_MEMORY_ACCESS_FLAG_VOLATILE);
+  // Interleaving a read of a different width requires disjoint regions.
+  // Issue the static suffix first so its address computations do not
+  // extend live ranges across the full groups.
+  plan.peel_suffix = can_reorder && native &&
+                     packetization->streamed_load_count == 1 &&
+                     packetization->maximum_load_element_bit_count >
+                         store->vector_access.element_bit_count;
+  uint64_t window_bytes = plan.peel_suffix ? policy->row_store_bytes : 0;
+  loom_value_id_t workgroup = LOOM_VALUE_ID_INVALID;
+  loom_value_id_t phase = LOOM_VALUE_ID_INVALID;
+  if (can_reorder && full_chunks >= 4 && input_bits <= extra_bits &&
+      !store->dynamic_indices.count && context->view_regions &&
       loom_view_region_table_try_lookup(context->view_regions, store->view,
                                         &region) &&
-      loom_symbolic_expr_is_linear(&region->begin_byte_offset) &&
-      !iree_any_bit_set(loom_memory_access_flags(store->access),
-                        LOOM_MEMORY_ACCESS_FLAG_VOLATILE)) {
-    const loom_value_id_t workgroup = loom_vector_packet_row_workgroup(
+      loom_symbolic_expr_is_linear(&region->begin_byte_offset)) {
+    workgroup = loom_vector_packet_row_workgroup(
         context, region, full_chunks / 2u, &stride_bits);
     if (workgroup != LOOM_VALUE_ID_INVALID) {
-      chunk_bytes = (uint64_t)store->vector_access.static_element_byte_count *
-                    shape->chunk_lane_count;
       window_bytes = policy->row_store_bytes;
       if (iree_math_count_trailing_zeros_u64(stride_bits) >=
           policy->row_stagger_bits) {
@@ -610,7 +620,8 @@ static loom_vector_packet_stream_group_t loom_vector_packet_plan_stream_group(
     // Hold one window of results and at most two windows of input bytes.
     if (window_bytes) {
       if (group * chunk_bytes > window_bytes ||
-          group * input_bits > 2u * 8u * window_bytes) {
+          group * input_bits >
+              LOOM_VECTOR_PACKET_INPUT_WINDOWS * 8u * window_bytes) {
         continue;
       }
     } else if (read_ahead && (group - 1u) * input_bits > extra_bits) {
@@ -625,7 +636,7 @@ static loom_vector_packet_stream_group_t loom_vector_packet_plan_stream_group(
       continue;
     }
     plan.count = (uint8_t)group;
-    if (window_bytes && full_chunks >= 2u * group) {
+    if (workgroup != LOOM_VALUE_ID_INVALID && full_chunks >= 2u * group) {
       plan.phase = phase;
       const uint32_t prefix = loom_vector_packet_group_prefix(
           region, stride_bits, store, chunk_bytes,
@@ -798,9 +809,13 @@ static iree_status_t loom_vector_packet_stream_stores(
     loom_builder_restore(builder, saved_ip);
 
     if (read_ahead && loop_end < shape->chunk_count) {
+      if (group.peel_suffix) {
+        loom_builder_set_before(builder, loop_op);
+      }
       IREE_RETURN_IF_ERROR(loom_vector_packet_store_read_group(
           packetization, shape, first, LOOM_VALUE_ID_INVALID, loop_end,
           shape->chunk_count - loop_end));
+      loom_builder_restore(builder, saved_ip);
       continue;
     }
     for (uint32_t i = loop_end; i < shape->chunk_count; ++i) {

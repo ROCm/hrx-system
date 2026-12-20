@@ -12,6 +12,7 @@ from dataclasses import dataclass
 
 from loom.target.arch.spirv.features import feature_bits_value
 from loom.target.arch.spirv.ordinary_vector import NATIVE_ORDINARY_VECTOR_LANE_COUNTS
+from loom.target.arch.spirv.scalar_alu import BYTE_FLOAT_TYPES, HALF_FLOAT_TYPES
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,7 +38,9 @@ class StorageBufferScalar:
     def source_types(self) -> tuple[str, ...]:
         # Both FP8 formats use the signed-byte carrier for registers and memory.
         if self.source_type == "i8":
-            return ("i8", "f8E4M3", "f8E5M2")
+            return ("i8", *BYTE_FLOAT_TYPES)
+        if self is STORAGE_BUFFER_HALFWORD:
+            return ("i16", *HALF_FLOAT_TYPES)
         return (self.source_type,)
 
     @property
@@ -46,7 +49,7 @@ class StorageBufferScalar:
 
     @property
     def storage_feature_bits(self) -> int:
-        if self in (STORAGE_BUFFER_BYTE, STORAGE_BUFFER_HALFWORD):
+        if self in STORAGE_PAYLOAD_SCALARS:
             return self.feature_bits & ~self.register_feature_bits
         return self.feature_bits
 
@@ -97,6 +100,8 @@ STORAGE_BUFFER_HALFWORD = StorageBufferScalar(
     feature_atoms=("int16", "storage_buffer_16bit_access"),
     source_rule_enabled=False,
 )
+
+STORAGE_PAYLOAD_SCALARS = (STORAGE_BUFFER_BYTE, STORAGE_BUFFER_HALFWORD)
 
 STORAGE_BUFFER_SCALARS = (
     StorageBufferScalar(
@@ -198,8 +203,8 @@ class StorageBufferVector:
     @property
     def register_component(self) -> StorageBufferScalar:
         # Storage-only integers must widen before composite construction.
-        if self.component in (STORAGE_BUFFER_BYTE, STORAGE_BUFFER_HALFWORD):
-            return _SCALARS_BY_SUFFIX["u32"]
+        if self.component in STORAGE_PAYLOAD_SCALARS:
+            return _SCALARS_BY_SUFFIX["i32"]
         return self.component
 
     @property
@@ -240,7 +245,12 @@ def storage_buffer_scalar_by_suffix(suffix: str) -> StorageBufferScalar | None:
     return _SCALARS_BY_SUFFIX.get(suffix)
 
 
-# A storage-only byte pair has two unsigned word register lanes.
+# Storage-only vectors convert to one word per component.
+STORAGE_PAYLOAD_VECTORS = tuple(
+    StorageBufferVector(scalar, lanes)
+    for scalar in STORAGE_PAYLOAD_SCALARS
+    for lanes in NATIVE_ORDINARY_VECTOR_LANE_COUNTS
+)
 STORAGE_BUFFER_BYTE_PAIR = StorageBufferVector(STORAGE_BUFFER_BYTE, 2)
 # PhysicalStorageBuffer64 permits bitcasting a two-word vector to a pointer.
 STORAGE_BUFFER_ADDRESS_WORDS = StorageBufferVector(_SCALARS_BY_SUFFIX["i32"], 2)
@@ -260,7 +270,7 @@ NATIVE_STORAGE_BUFFER_VECTORS = tuple(
 STORAGE_BUFFER_TRANSFERS = (
     *STORAGE_BUFFER_SCALARS,
     *NATIVE_STORAGE_BUFFER_VECTORS,
-    STORAGE_BUFFER_BYTE_PAIR,
+    *STORAGE_PAYLOAD_VECTORS,
 )
 
 StorageBufferType = StorageBufferScalar | StorageBufferVector
@@ -281,6 +291,6 @@ def storage_payload_conversions() -> tuple[
     unsigned_word = _SCALARS_BY_SUFFIX["u32"]
     return tuple(
         pair
-        for narrow in (STORAGE_BUFFER_BYTE, STORAGE_BUFFER_HALFWORD)
+        for narrow in STORAGE_PAYLOAD_SCALARS
         for pair in ((narrow, unsigned_word), (signed_word, narrow))
     )

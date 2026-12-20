@@ -99,3 +99,69 @@ low.func.def target<spirv.logical.core>(@target) abi(shader_entry_point) @halfwo
   %result = OpBitwiseAnd %12, %14
   return %result
 }
+
+// ====
+
+// Byte storage does not imply Int8. Both observers must ignore bits above
+// the byte, and only the signed one replicates its sign.
+spirv.target<vulkan1_3> @target {contract_feature_bits = 134}
+
+func.def target(@target) @extend_bytes(%input: buffer) -> (i16, i32) {
+  %base = index.constant 0 : offset
+  %view = buffer.view %input[%base] : buffer -> view<3xi8>
+  %aligned = view.assume.alignment %view {minimum_alignment = 4} : view<3xi8>
+  %bytes = vector.load %aligned[0] : view<3xi8> -> vector<3xi8>
+  %signed = vector.extsi %bytes : vector<3xi8> to vector<3xi16>
+  %unsigned = vector.extui %bytes : vector<3xi8> to vector<3xi32>
+  %first = vector.extract %signed[0] : vector<3xi16> -> i16
+  %last = vector.extract %unsigned[2] : vector<3xi32> -> i32
+  func.return %first, %last : i16, i32
+}
+
+// ----
+low.func.def target<spirv.logical.core>(@target) abi(shader_entry_point) @extend_bytes(%input: reg<spirv.ptr.storage_buffer>) -> (reg<spirv.id : i32>, reg<spirv.id : i32>) asm {
+  %14 = OpConstant.i32 0 : reg<spirv.id : index>
+  %15 = OpPtrAccessChain.storage_buffer.v3u8.address_index %input, %14
+  %bytes = OpLoad.storage_buffer.v3u8 %15 {alignment_log2 = 2} : reg<spirv.id : vector<3xi32>>
+  %17 = OpConstant.i32 0
+  %18 = OpConstant.i32 8
+  %signed = OpBitFieldSExtract.v3i32 %bytes, %17, %18
+  %20 = OpConstant.i32 255
+  %21 = OpCompositeConstruct.v3i32 %20, %20, %20
+  %unsigned = OpBitwiseAnd.v3i32 %bytes, %21
+  %first = OpCompositeExtract.v3i32.i32 %signed, 0
+  %last = OpCompositeExtract.v3i32.i32 %unsigned, 2
+  return %first, %last
+}
+
+// ====
+
+// Byte and halfword stores do not require subword shader registers.
+spirv.target<vulkan1_3> @target {contract_feature_bits = 390}
+
+func.def target(@target) @splat_narrow_words(%output: buffer) {
+  %aligned = buffer.assume.alignment %output {minimum_alignment = 4} : buffer
+  %base = index.constant 0 : offset
+  %byte_view = buffer.view %aligned[%base] : buffer -> view<8xi8>
+  %half_view = buffer.view %aligned[%base] : buffer -> view<4xi16>
+  %bytes = vector.splati -91 : vector<4xi8>
+  %halves = vector.splati 32767 : vector<2xi16>
+  vector.store %bytes, %byte_view[0] : vector<4xi8>, view<8xi8>
+  vector.store %halves, %half_view[2] : vector<2xi16>, view<4xi16>
+  func.return
+}
+
+// ----
+low.func.def target<spirv.logical.core>(@target) abi(shader_entry_point) @splat_narrow_words(%aligned: reg<spirv.ptr.storage_buffer>) asm {
+  %8 = OpConstant.i32 -91
+  %bytes = OpCompositeConstruct.v4i32 %8, %8, %8, %8
+  %10 = OpConstant.i32 32767
+  %halves = OpCompositeConstruct.v2i32 %10, %10
+  %12 = OpConstant.i32 0 : reg<spirv.id : index>
+  %13 = OpPtrAccessChain.storage_buffer.v4u8.address_index %aligned, %12
+  OpStore.storage_buffer.v4u8 %13, %bytes {alignment_log2 = 2}
+  %14 = OpConstant.i32 1 : reg<spirv.id : index>
+  %15 = OpPtrAccessChain.storage_buffer.v2u16.address_index %aligned, %14
+  OpStore.storage_buffer.v2u16 %15, %halves {alignment_log2 = 2}
+  return
+}

@@ -119,3 +119,27 @@ check.scenario @shared_low_bits_values {
   }
   check.return
 }
+
+// The first writes overwrite the last group of reads, including lane 80.
+func.def @overlapping_bytes(%data: buffer) {
+  %base = index.constant 0 : offset
+  %shift = index.constant 135 : offset
+  %input = buffer.view %data[%base] : buffer -> view<81xi16>
+  %output = buffer.view %data[%shift] : buffer -> view<81xi8>
+  %words = vector.load %input[0] : view<81xi16> -> vector<81xi16>
+  %bytes = vector.trunci %words : vector<81xi16> to vector<81xi8>
+  vector.store %bytes, %output[0] : vector<81xi8>, view<81xi8>
+  func.return
+}
+
+check.scenario @overlapping_bytes_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %data = check.generate.iota offset(257) step(1) : tensor<108xi16>
+    %output = check.tensor.view %data offset(135) : tensor<108xi16> -> tensor<81xi8>
+    %expected = check.generate.iota offset(1) step(1) : tensor<81xi8>
+    check.compare<@overlapping_bytes>(%data) : (tensor<108xi16>) -> () {
+      check.expect.bitwise actual(%output) expected(%expected) : tensor<81xi8>
+    }
+  }
+  check.return
+}

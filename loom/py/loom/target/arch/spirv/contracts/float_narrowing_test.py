@@ -5,9 +5,9 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 from loom.dialect.scalar import conversion
+from loom.dialect.vector import defs as vector
 from loom.ir import ScalarType
 from loom.scalar_type import ScalarTypeKind, scalar_type_name
-from loom.target.arch.spirv.contracts.bfloat import bfloat_narrow_rules
 from loom.target.arch.spirv.contracts.descriptor_rule import (
     descriptor_feature_guards,
     logical_core_descriptor,
@@ -42,7 +42,7 @@ _NON_FLOAT_KINDS = frozenset(
 )
 
 
-def _narrowing_pair(rule: DescriptorRule, lanes: int = 0) -> tuple[str, str]:
+def _narrowing_shape(rule: DescriptorRule) -> tuple[int, str, str]:
     type_guards = {
         guard.field: guard.type_pattern
         for guard in rule.guards
@@ -51,11 +51,12 @@ def _narrowing_pair(rule: DescriptorRule, lanes: int = 0) -> tuple[str, str]:
     input_type = type_guards["input"]
     result_type = type_guards["result"]
     assert input_type is not None and result_type is not None
+    lanes = input_type.lanes or 0
     assert input_type.kind == result_type.kind == ("vector" if lanes else "scalar")
     assert input_type.lanes == result_type.lanes == (lanes or None)
     assert len(input_type.elements) == 1
     assert len(result_type.elements) == 1
-    return input_type.elements[0], result_type.elements[0]
+    return lanes, input_type.elements[0], result_type.elements[0]
 
 
 def _expected_narrowing_pairs() -> frozenset[tuple[str, str]]:
@@ -67,165 +68,88 @@ def _expected_narrowing_pairs() -> frozenset[tuple[str, str]]:
     )
 
 
-def test_scalar_float_narrowing_rules_cover_the_complete_type_matrix() -> None:
+def _requirements(rule: DescriptorRule) -> tuple[int, frozenset[GuardKind]]:
+    features = 0
+    facts = set()
+    for guard in rule.guards:
+        if guard.kind is GuardKind.DESCRIPTOR_AVAILABLE:
+            for word in guard.descriptor.feature_mask_words:
+                features |= word
+        elif guard.kind is not GuardKind.VALUE_TYPE:
+            facts.add(guard.kind)
+    return features, frozenset(facts)
+
+
+def test_narrowing_preserves_packet_width_and_independent_register_types() -> None:
     assert _FLOAT_KINDS | _NON_FLOAT_KINDS == frozenset(ScalarTypeKind)
     assert _FLOAT_KINDS.isdisjoint(_NON_FLOAT_KINDS)
-
-    expected_pairs = _expected_narrowing_pairs()
-    actual_pairs = {
-        _narrowing_pair(rule)
-        for rule in SPIRV_LOGICAL_CORE_CONTRACT_FRAGMENT.cases
-        if isinstance(rule, DescriptorRule)
-        and rule.source_op is conversion.scalar_fptrunc
-    }
-
-    assert len(expected_pairs) == 13
-    assert actual_pairs == expected_pairs
-
-
-def test_generic_narrowing_recipes_cover_every_pair() -> None:
-    exact_recipe_pairs = {
-        _narrowing_pair(rule)
-        for rule in SPIRV_LOGICAL_CORE_CONTRACT_FRAGMENT.cases
-        if isinstance(rule, DescriptorRule)
-        and rule.source_op is conversion.scalar_fptrunc
-        and rule.report_key.startswith("exact_")
-    }
-
-    assert exact_recipe_pairs == _expected_narrowing_pairs()
-
-
-def test_float_width_fallbacks_recover_native_results_from_low_payloads() -> None:
-    rules = {
-        _narrowing_pair(rule): rule
-        for rule in float_width_narrow_rules()
-        if "composite_extract" in rule.descriptor.key
-    }
-    expected_tails = {
-        ("f64", "f32"): ("i64", "v2f32", "f32"),
-        ("f64", "f16"): ("i64", "v4f16", "f16"),
-        ("f32", "f16"): ("i32", "v2f16", "f16"),
-    }
-
-    assert rules.keys() == expected_tails.keys()
-    for pair, (carrier, packed, result) in expected_tails.items():
-        bitcast, extract = rules[pair].emit[-2:]
-        assert bitcast.descriptor.key == f"spirv.op_bitcast.{carrier}.{packed}"
-        assert extract.descriptor.key == (
-            f"spirv.op_composite_extract.{packed}.{result}"
+    expected = _expected_narrowing_pairs()
+    assert len(expected) == 13
+    rules = {}
+    for rule in SPIRV_LOGICAL_CORE_CONTRACT_FRAGMENT.cases:
+        if not isinstance(rule, DescriptorRule) or rule.source_op not in (
+            conversion.scalar_fptrunc,
+            vector.vector_fptrunc,
+        ):
+            continue
+        rules.setdefault(_narrowing_shape(rule), []).append(
+            (rule, *_requirements(rule))
         )
-        assert extract.immediates == {"component_index": 0}
+    assert rules.keys() == {(n, *pair) for pair in expected for n in range(5)}
+    # A device with the required controls still selects one native conversion.
+    for (_, _, result), rows in rules.items():
+        if result in ("f16", "f32"):
+            direct = rows[0][0]
+            assert direct.descriptor.key.startswith("spirv.op_f_convert.")
+            assert len(direct.emit) == 1
 
-
-def test_bfloat_narrowing_preserves_the_profile_result_representation() -> None:
-    # Native BF16 and Int16 are independent capabilities. Every narrowing row
-    # must produce the representation selected by the profile's BF16 support,
-    # including when the input is known not to be NaN.
-    for source_kind, lanes in (
-        (ScalarTypeKind.F64, 0),
-        *((ScalarTypeKind.F32, lanes) for lanes in (0, 1, 2, 3, 4)),
-    ):
-        source_type = scalar_type_name(source_kind)
-        rules = tuple(
-            rule
-            for rule in bfloat_narrow_rules(lanes)
-            if _narrowing_pair(rule, lanes) == (source_type, "bf16")
-        )
-        assert len(rules) == (8 if source_kind is ScalarTypeKind.F32 else 4)
-        bit_width = ScalarType(source_kind).bitwidth
-        vector_suffix = f"v{bit_width // 16}bf16"
-        native_suffix = ".bf16" if lanes <= 1 else f".v{lanes}bf16"
-        native_rules = tuple(
-            rule for rule in rules if rule.descriptor.key.endswith(native_suffix)
-        )
-        assert len(native_rules) == (4 if source_kind is ScalarTypeKind.F32 else 2)
-        for rule in native_rules:
-            bitcast, extract = rule.emit[-2:]
+    # No float controls and no Int64. Type support is independent of the
+    # storage width and of other narrow register types.
+    exact = GuardKind.VALUE_FLOAT_EXACTLY_REPRESENTABLE_AS
+    not_nan = GuardKind.VALUE_NOT_NAN
+    optional = ("float16", "bfloat16_type_khr", "int16", "int8")
+    for mask in range(1 << len(optional)):
+        present = tuple(name for i, name in enumerate(optional) if mask & (1 << i))
+        available = feature_bits_value(("vulkan_shader", "float64", *present))
+        byte = "i8" if "int8" in present else "i32"
+        carriers = {
+            "f8E4M3": byte,
+            "f8E5M2": byte,
+            "f16": "f16" if "float16" in present else "i32",
+            "bf16": "bf16" if "bfloat16_type_khr" in present else "i32",
+            "f32": "f32",
+        }
+        for (lanes, source, result), rows in rules.items():
+            suffix = carriers[result]
             if lanes > 1:
-                assert bitcast.descriptor.key == "spirv.op_bitcast.v2i32.v4bf16"
-                assert (
-                    extract.descriptor.key
-                    == f"spirv.op_vector_shuffle.v4bf16.v{lanes}bf16"
+                suffix = f"v{lanes}{suffix}"
+            for facts in (set(), {exact}, {not_nan}, {exact, not_nan}):
+                first, selected_facts = next(
+                    (rule, guards)
+                    for rule, required, guards in rows
+                    if not required & ~available and guards <= facts
                 )
-                assert extract.immediates == {
-                    f"selector{i}": 2 * i for i in range(lanes)
-                }
-                continue
-            assert bitcast.descriptor.key == (
-                f"spirv.op_bitcast.i{bit_width}.{vector_suffix}"
-            )
-            assert extract.descriptor.key == (
-                f"spirv.op_composite_extract.{vector_suffix}.bf16"
-            )
-            assert extract.immediates == {"component_index": 0}
-        for native_bfloat in (False, True):
-            for int16 in (False, True):
-                features = feature_bits_value(
-                    ("vulkan_shader", "float64", "int64")
-                    + (("bfloat16_type_khr",) if native_bfloat else ())
-                    + (("int16",) if int16 else ())
-                )
-                for satisfied_fact_guards in (
-                    frozenset(),
-                    frozenset({GuardKind.VALUE_NOT_NAN}),
-                    frozenset({GuardKind.VALUE_FLOAT_EXACTLY_REPRESENTABLE_AS}),
-                    frozenset(
-                        {
-                            GuardKind.VALUE_NOT_NAN,
-                            GuardKind.VALUE_FLOAT_EXACTLY_REPRESENTABLE_AS,
-                        }
-                    ),
-                ):
-                    applicable = []
-                    for rule in rules:
-                        feature_masks = (
-                            word
-                            for guard in rule.guards
-                            if guard.kind is GuardKind.DESCRIPTOR_AVAILABLE
-                            for word in guard.descriptor.feature_mask_words
-                        )
-                        if any(mask & ~features for mask in feature_masks):
-                            continue
-                        if any(
-                            guard.kind
-                            in (
-                                GuardKind.VALUE_NOT_NAN,
-                                GuardKind.VALUE_FLOAT_EXACTLY_REPRESENTABLE_AS,
-                            )
-                            and guard.kind not in satisfied_fact_guards
-                            for guard in rule.guards
-                        ):
-                            continue
-                        applicable.append(rule)
-                    assert applicable
-                    first = applicable[0]
-                    exact_finite_values = (
-                        source_kind is ScalarTypeKind.F32
-                        and GuardKind.VALUE_FLOAT_EXACTLY_REPRESENTABLE_AS
-                        in satisfied_fact_guards
-                    )
+                assert first.descriptor.key.endswith(f".{suffix}")
+                if source in ("bf16", "f16"):
+                    # Import a native half or use the existing integer lanes.
+                    assert first.emit[0].descriptor.key.startswith(
+                        "spirv.op_constant."
+                    ) == (carriers[source] == "i32")
+                if result == "bf16":
+                    uses_exact = source == "f32" and exact in facts
                     assert (
                         first.report_key.startswith("exactly_representable_")
-                        == exact_finite_values
+                        == uses_exact
                     )
-                    if exact_finite_values:
-                        assert first.report_key.endswith("_preserve_nan") == (
-                            GuardKind.VALUE_NOT_NAN not in satisfied_fact_guards
-                        )
-                    assert first.descriptor.key.endswith(native_suffix) == (
-                        native_bfloat
-                    ), (
-                        source_type,
-                        native_bfloat,
-                        int16,
-                        satisfied_fact_guards,
-                    )
+                    assert (not_nan in selected_facts) == (not_nan in facts)
+                else:
+                    assert first.report_key.startswith("exact_")
 
 
 def test_bfloat_narrowing_exact_value_rules_use_the_short_recipe() -> None:
     rules = tuple(
         rule
-        for rule in bfloat_narrow_rules()
+        for rule in float_width_narrow_rules(0)
         if rule.report_key == "exactly_representable_binary32_to_bfloat16"
     )
 

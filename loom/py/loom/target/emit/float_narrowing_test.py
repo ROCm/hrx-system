@@ -12,6 +12,7 @@ from loom.target.contracts import (
     ValueRef,
 )
 from loom.target.emit.float_narrowing import (
+    F8E4M3_FORMAT,
     F8E5M2_FORMAT,
     F16_FORMAT,
     F16_SOURCE_FORMAT,
@@ -227,19 +228,34 @@ def test_representable_f32_to_bf16_keeps_nan_handling_without_rounding() -> None
 
 
 def test_immediate_forms_fold_literals_and_preserve_live_constants() -> None:
-    baseline = _f16_to_f8e5m2_emits(_integer_descriptors())
-    folded = _f16_to_f8e5m2_emits(
-        _integer_descriptors(immediate_forms=_immediate_forms())
+    baseline, folded = (
+        build_integer_bits_to_narrow_float_emits(
+            _integer_descriptors(immediate_forms=forms),
+            F16_SOURCE_FORMAT,
+            F8E4M3_FORMAT,
+            ValueRef.operand("input"),
+            ValueRef.result("result"),
+        )
+        for forms in (None, _immediate_forms())
     )
 
     baseline_constants = _constant_names(baseline)
     folded_constants = _constant_names(folded)
     assert "sign_shift" in baseline_constants
     assert "sign_shift" not in folded_constants
-    # This literal feeds both an immediate comparison and two select values.
-    assert "source_exponent_one" in folded_constants
+    # The ceiling feeds an immediate comparison and remains a select value.
+    assert "ceiling" in folded_constants
     assert len(folded) < len(baseline)
     assert any(emit.descriptor.key.endswith(".immediate") for emit in folded)
+
+
+def test_equal_exponent_layouts_round_with_only_constant_shifts() -> None:
+    emits = _f16_to_f8e5m2_emits(
+        _integer_descriptors(immediate_forms=_immediate_forms())
+    )
+    shifts = [emit for emit in emits if emit.descriptor.key.startswith("test.shift_")]
+    assert shifts
+    assert all(emit.immediates == {"shift": 8} for emit in shifts)
 
 
 def test_out_of_range_literals_keep_the_register_form() -> None:

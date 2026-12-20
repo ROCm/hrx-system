@@ -6,6 +6,7 @@
 
 """Exact physical-buffer transfers through naturally aligned integer packets."""
 
+from collections.abc import Iterator
 from dataclasses import replace
 
 from loom.dialect.vector import defs as vector
@@ -25,14 +26,12 @@ from loom.target.arch.spirv.contracts.memory import (
     storage_buffer_alignment_diagnostic,
     storage_buffer_source_memory,
 )
-from loom.target.arch.spirv.contracts.narrow_payload import (
-    i16_to_word_emits,
-    word_to_i16_emits,
-)
+from loom.target.arch.spirv.contracts.narrow_payload import halfword_transfer
 from loom.target.arch.spirv.scalar_memory import (
     PACKED_STORAGE_BUFFER_VECTORS,
     SOURCE_STORAGE_BUFFER_SCALARS,
     STORAGE_BUFFER_BYTE_PAIR,
+    STORAGE_PAYLOAD_SCALARS,
     StorageBufferScalar,
     StorageBufferVector,
     storage_buffer_scalar_by_suffix,
@@ -74,17 +73,17 @@ def _bitcast(
 def _byte_pair_load(
     scalar: StorageBufferScalar, packed: ValueRef, *, bfloat_carrier: bool
 ) -> tuple[EmitDescriptorOp, ...]:
-    # The storage-only packet widens each byte into an unsigned word lane.
+    # Observe only the low byte of either promoted word lane.
     recipe = IntegerRecipe(32, 1)
-    pair = recipe.emit("bitcast.v2u32.v2i32", {"input": packed})
     low, high = (
         recipe.emit(
             "composite_extract.v2i32.i32",
-            {"composite": pair},
+            {"composite": packed},
             immediates={"component_index": lane},
         )
         for lane in (0, 1)
     )
+    low = recipe.binary("bitwise_and", low, recipe.constant(0xFF))
     shifted = recipe.binary("shift_left_logical", high, recipe.constant(8))
     result = ValueRef.result("result")
     bits = recipe.emit(
@@ -111,10 +110,11 @@ def _byte_pair_store(
         else:
             bits = recipe.import_float_bits(bits, scalar.suffix, 16)
     upper = recipe.binary("shift_right_logical", bits, recipe.constant(8))
-    pair = recipe.emit(
-        "composite_construct.v2i32", {"component0": bits, "component1": upper}
+    recipe.emit(
+        "composite_construct.v2i32",
+        {"component0": bits, "component1": upper},
+        result=packed,
     )
-    recipe.emit("bitcast.v2i32.v2u32", {"input": pair}, result=packed)
     return tuple(recipe.emits)
 
 
@@ -146,10 +146,10 @@ def _single_packet_emits(
             return (
                 memory,
                 _bitcast(packet.suffix, "i16", packed, bits),
-                *i16_to_word_emits(bits, result),
+                halfword_transfer(operation, bits, result),
             )
         return (
-            *word_to_i16_emits(value, bits),
+            halfword_transfer(operation, value, bits),
             _bitcast("i16", packet.suffix, bits, packed),
             memory,
         )
@@ -349,14 +349,14 @@ def packed_storage_buffer_rules() -> tuple[DescriptorRule, ...]:
     return tuple(rules)
 
 
-def _bfloat_word_lanes(
-    lane_count: int, operation: SourceMemoryOperation, words: ValueRef
+def _word_payloads(
+    lane_count: int, lane_bits: int, operation: SourceMemoryOperation, words: ValueRef
 ) -> tuple[EmitDescriptorOp, ...]:
-    # Software BF16 scalar operations carry the unmodified payload in bits 0:15
-    # of an i32. Moving it between lanes and words must also preserve NaN bits.
+    # With neither narrow storage nor native registers, move complete aligned
+    # words. Each holds four bytes or two halfwords, low lane first.
     recipe = IntegerRecipe(32, 1)
-    result = ValueRef.result("result")
-    value = ValueRef.operand("value")
+    fields = 32 // lane_bits
+    count = lane_count // fields
 
     def component(vector_value: ValueRef, count: int, lane: int) -> ValueRef:
         return recipe.emit(
@@ -372,34 +372,35 @@ def _bfloat_word_lanes(
             result=dst,
         )
 
-    shift = recipe.constant(16)
+    shift = recipe.constant(lane_bits)
+    mask = recipe.constant((1 << lane_bits) - 1)
     if operation is SourceMemoryOperation.LOAD:
         lanes = []
-        mask = recipe.constant(0xFFFF)
-        for pair_index in range(lane_count // 2):
-            word = (
-                words
-                if lane_count == 2
-                else component(words, lane_count // 2, pair_index)
-            )
-            lanes.append(recipe.binary("bitwise_and", word, mask))
-            lanes.append(recipe.binary("shift_right_logical", word, shift))
-        construct(lanes, result)
+        for i in range(count):
+            word = words if count == 1 else component(words, count, i)
+            for _ in range(fields - 1):
+                lanes.append(recipe.binary("bitwise_and", word, mask))
+                word = recipe.binary("shift_right_logical", word, shift)
+            lanes.append(word)
+        construct(lanes, ValueRef.result("result"))
     else:
-        pairs = []
-        for lane in range(0, lane_count, 2):
-            low = component(value, lane_count, lane)
-            high = component(value, lane_count, lane + 1)
-            upper = recipe.binary("shift_left_logical", high, shift)
-            pairs.append(
-                recipe.emit(
-                    "bitwise_or.i32",
-                    {"lhs": low, "rhs": upper},
-                    result=words if lane_count == 2 else None,
+        packed = []
+        value = ValueRef.operand("value")
+        for first in range(0, lane_count, fields):
+            # Shifts discard the upper bits of the last lane. Mask each
+            # other lane so its unspecified bits cannot corrupt a neighbor.
+            word = component(value, lane_count, first + fields - 1)
+            for lane in reversed(range(first, first + fields - 1)):
+                field = component(value, lane_count, lane)
+                word = recipe.binary(
+                    "bitwise_or",
+                    recipe.binary("bitwise_and", field, mask),
+                    recipe.binary("shift_left_logical", word, shift),
+                    result=words if count == 1 and lane == first else None,
                 )
-            )
-        if len(pairs) > 1:
-            construct(pairs, words)
+            packed.append(word)
+        if count > 1:
+            construct(packed, words)
     return tuple(recipe.emits)
 
 
@@ -409,8 +410,6 @@ def _vector_storage_rule(
     packet: StorageBufferScalar | StorageBufferVector,
     operation: SourceMemoryOperation,
     coordinate: SourceMemoryAddressCoordinateType,
-    *,
-    bfloat_carrier: bool = False,
 ) -> DescriptorRule:
     is_load = operation is SourceMemoryOperation.LOAD
     descriptor = logical_core_descriptor(
@@ -437,8 +436,8 @@ def _vector_storage_rule(
         source_memory=footprint,
         source_memory_address_materializer=address,
     )
-    if bfloat_carrier:
-        convert = _bfloat_word_lanes(lane_count, operation, packed)
+    if scalar in STORAGE_PAYLOAD_SCALARS:
+        convert = _word_payloads(lane_count, 8 * scalar.byte_width, operation, packed)
     else:
         suffix = f"v{lane_count}{scalar.suffix}"
         convert = (
@@ -468,14 +467,19 @@ def _vector_storage_rule(
     )
 
 
-def packed_vector_storage_rules() -> tuple[DescriptorRule, ...]:
-    rules = []
+def packed_vector_storage_rules(
+    *,
+    word_payloads: bool = False,
+) -> Iterator[DescriptorRule]:
     # Offer the widest proven component first. Grouping lanes without
     # widening the component can extend live ranges without saving loads.
-    for suffix in ("i32", "i16"):
+    scalars = (
+        STORAGE_PAYLOAD_SCALARS if word_payloads else SOURCE_STORAGE_BUFFER_SCALARS
+    )
+    for suffix in ("i32",) if word_payloads else ("i32", "i16"):
         component = storage_buffer_scalar_by_suffix(suffix)
         assert component is not None
-        for scalar in SOURCE_STORAGE_BUFFER_SCALARS:
+        for scalar in scalars:
             if scalar.byte_width >= component.byte_width:
                 continue
             for lane_count in (2, 4):
@@ -490,20 +494,6 @@ def packed_vector_storage_rules() -> tuple[DescriptorRule, ...]:
                     SourceMemoryOperation.STORE,
                 ):
                     for coordinate in TRANSFER_COORDINATES:
-                        rules.append(
-                            _vector_storage_rule(
-                                scalar, lane_count, packet, operation, coordinate
-                            )
+                        yield _vector_storage_rule(
+                            scalar, lane_count, packet, operation, coordinate
                         )
-                        if scalar.source_type == "bf16":
-                            rules.append(
-                                _vector_storage_rule(
-                                    scalar,
-                                    lane_count,
-                                    packet,
-                                    operation,
-                                    coordinate,
-                                    bfloat_carrier=True,
-                                )
-                            )
-    return tuple(rules)

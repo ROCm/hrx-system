@@ -33,6 +33,7 @@ from loom.target.arch.spirv.ordinary_vector_bit_layout import (
     OrdinaryVectorBitLayoutCase,
     OrdinaryVectorBitLayoutType,
 )
+from loom.target.arch.spirv.scalar_alu import WORD_INTEGER_TYPES
 from loom.target.contracts import (
     AttrProject,
     ContractCase,
@@ -800,11 +801,14 @@ def _constant_rule(
     scalar_descriptor = _constant_descriptor(
         component_type, boolean_value=boolean_value
     )
+    source_types = component_type.source_types
+    if component_type.suffix == "i32":
+        source_types = (*WORD_INTEGER_TYPES, *source_types)
     result_pattern = (
-        Vector(component_type.source_types, lanes=lane_count)
+        Vector(source_types, lanes=lane_count)
         if lane_count is not None
         else Vector(
-            component_type.source_types,
+            source_types,
             minimum_lanes=5,
             maximum_lanes="LOOM_DIM_MAX_STATIC_SIZE",
         )

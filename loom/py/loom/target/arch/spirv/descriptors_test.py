@@ -91,9 +91,9 @@ from loom.target.arch.spirv.scalar_conversion import (
 )
 from loom.target.arch.spirv.scalar_memory import (
     NATIVE_STORAGE_BUFFER_VECTORS,
-    STORAGE_BUFFER_BYTE_PAIR,
     STORAGE_BUFFER_SCALARS,
     STORAGE_BUFFER_TRANSFERS,
+    STORAGE_PAYLOAD_VECTORS,
     storage_payload_conversions,
 )
 from loom.target.arch.spirv.subgroup import (
@@ -465,7 +465,7 @@ def _storage_payload_result_keys() -> set[str]:
     )
     keys.update(
         f"spirv.op_load.storage_buffer.{packet.suffix}"
-        for packet in (*NATIVE_STORAGE_BUFFER_VECTORS, STORAGE_BUFFER_BYTE_PAIR)
+        for packet in (*NATIVE_STORAGE_BUFFER_VECTORS, *STORAGE_PAYLOAD_VECTORS)
     )
     keys.update(
         f"spirv.op_u_convert.storage_buffer.{source.suffix}.{target.suffix}"

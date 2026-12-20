@@ -4,21 +4,16 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-"""Exact ordinary floating-width conversions through SPIR-V integer carriers."""
-
-from dataclasses import dataclass
+"""Exact floating-point conversions through scalar and native-vector words."""
 
 from loom.dialect.scalar import conversion
 from loom.dialect.vector import defs as vector
 from loom.target.arch.spirv.contracts.descriptor_rule import (
     IntegerRecipe,
-    descriptor_feature_guards,
-    emit_descriptor_op,
-    float_narrowing_descriptors,
     logical_core_descriptor,
 )
 from loom.target.contracts import (
-    DescriptorResultType,
+    DescriptorEmitForm,
     DescriptorRule,
     Guard,
     Scalar,
@@ -26,151 +21,278 @@ from loom.target.contracts import (
     Vector,
 )
 from loom.target.emit.float_narrowing import (
+    BF16_FORMAT,
+    BF16_SOURCE_FORMAT,
+    F8E4M3_FORMAT,
+    F8E5M2_FORMAT,
     F16_FORMAT,
+    F16_SOURCE_FORMAT,
     F32_FORMAT,
     F32_NARROW_FORMAT,
     F64_FORMAT,
+    BfloatNarrowing,
     BinaryFloatFormat,
-    NarrowFloatFormat,
-    NarrowFloatSubnormalRounding,
-    build_float_to_narrow_float_emits,
+    IntegerNarrowingDescriptors,
+    build_f32_bits_to_bf16_emits,
+    build_integer_bits_to_narrow_float_emits,
+)
+
+_SOURCES = {
+    "f64": F64_FORMAT,
+    "f32": F32_FORMAT,
+    "f16": F16_SOURCE_FORMAT,
+    "bf16": BF16_SOURCE_FORMAT,
+}
+_DESTINATIONS = {
+    "f32": F32_NARROW_FORMAT,
+    "f16": F16_FORMAT,
+    "bf16": BF16_FORMAT,
+    "f8E4M3": F8E4M3_FORMAT,
+    "f8E5M2": F8E5M2_FORMAT,
+}
+_NAMES = {
+    "f64": "binary64",
+    "f32": "binary32",
+    "f16": "binary16",
+    "bf16": "bfloat16",
+    "f8E4M3": "f8e4m3",
+    "f8E5M2": "f8e5m2",
+}
+
+# Discarding the low word keeps the F64 sign, exponent and 20 fraction bits.
+_F64_HIGH = BinaryFloatFormat(
+    bit_width=32,
+    exponent_bits=F64_FORMAT.exponent_bits,
+    mantissa_bits=F64_FORMAT.mantissa_bits - 32,
+    exponent_bias=F64_FORMAT.exponent_bias,
 )
 
 
-@dataclass(frozen=True, slots=True)
-class _FloatWidthNarrowing:
-    source_type: str
-    source_name: str
-    source_format: BinaryFloatFormat
-    integer_suffix: str
-    result_type: str
-    result_name: str
-    result_format: NarrowFloatFormat
-    packed_result_suffix: str
-
-
-_FLOAT_WIDTH_NARROWINGS = (
-    _FloatWidthNarrowing(
-        source_type="f64",
-        source_name="binary64",
-        source_format=F64_FORMAT,
-        integer_suffix="i64",
-        result_type="f32",
-        result_name="binary32",
-        result_format=F32_NARROW_FORMAT,
-        packed_result_suffix="v2f32",
-    ),
-    _FloatWidthNarrowing(
-        source_type="f64",
-        source_name="binary64",
-        source_format=F64_FORMAT,
-        integer_suffix="i64",
-        result_type="f16",
-        result_name="binary16",
-        result_format=F16_FORMAT,
-        packed_result_suffix="v4f16",
-    ),
-    _FloatWidthNarrowing(
-        source_type="f32",
-        source_name="binary32",
-        source_format=F32_FORMAT,
-        integer_suffix="i32",
-        result_type="f16",
-        result_name="binary16",
-        result_format=F16_FORMAT,
-        packed_result_suffix="v2f16",
-    ),
-)
-
-
-def _float_width_narrow_rule(
-    row: _FloatWidthNarrowing, *, word_result: bool
-) -> DescriptorRule:
-    descriptors = float_narrowing_descriptors(row.integer_suffix, row.source_type)
-    result = ValueRef.result("result")
-    carrier = (
-        result
-        if word_result and row.integer_suffix == "i32"
-        else ValueRef.temporary("carrier")
-    )
-    emits = list(
-        build_float_to_narrow_float_emits(
-            descriptors,
-            row.source_format,
-            row.result_format,
-            ValueRef.operand("input"),
-            carrier,
-            subnormal_rounding=NarrowFloatSubnormalRounding.INTEGER,
+def _guards(source: str, result: str, lanes: int) -> tuple[Guard, ...]:
+    return tuple(
+        Guard.value_type(
+            field, Vector(element, lanes=lanes) if lanes else Scalar(element)
         )
+        for field, element in (("input", source), ("result", result))
     )
-    if word_result:
-        if carrier != result:
-            emits.append(
-                emit_descriptor_op(
-                    descriptor=logical_core_descriptor("spirv.op_s_convert.i64.i32"),
-                    operands={"input": carrier},
-                    results={"dst": result},
+
+
+def _narrowing_descriptors(lanes: int) -> IntegerNarrowingDescriptors:
+    suffix = "i32" if lanes <= 1 else f"v{lanes}i32"
+
+    def op(name: str):
+        return logical_core_descriptor(f"spirv.op_{name}.{suffix}")
+
+    # All comparison operands are nonnegative. Signed comparisons avoid
+    # introducing unsigned views of the register payloads.
+    return IntegerNarrowingDescriptors(
+        integer_bit_width=32,
+        integer_constant=logical_core_descriptor("spirv.op_constant.i32"),
+        integer_splat=op("composite_construct") if lanes > 1 else None,
+        integer_add=op("iadd"),
+        integer_subtract=op("isub"),
+        integer_shift_left=op("shift_left_logical"),
+        integer_shift_right_logical=op("shift_right_logical"),
+        integer_bitwise_and=op("bitwise_and"),
+        integer_bitwise_or=op("bitwise_or"),
+        integer_less_than_nonnegative=op("s_less_than"),
+        integer_greater_than_equal_nonnegative=op("s_greater_than_equal"),
+        integer_greater_than_nonnegative=op("s_greater_than"),
+        integer_select=op("select"),
+    )
+
+
+def _binary64_to_binary32(
+    recipe: IntegerRecipe, high: ValueRef, low: ValueRef
+) -> ValueRef:
+    """Rounds the significand separately from whole F32 exponent increments."""
+    constant, binary, select = recipe.constant, recipe.binary, recipe.select
+    zero, one = constant(0), constant(1)
+    # F32 needs 23 fraction bits, a guard bit and a sticky bit. The
+    # high word supplies 20. Jam the last 27 bits into the fifth extra bit.
+    fraction = binary("bitwise_and", high, constant(0xFFFFF))
+    head = binary("shift_left_logical", fraction, constant(5))
+    tail = binary("shift_right_logical", low, constant(27))
+    discarded = binary("bitwise_and", low, constant((1 << 27) - 1))
+    sticky = select(binary("i_not_equal", discarded, zero), one, zero)
+    fraction = binary("bitwise_or", head, binary("bitwise_or", tail, sticky))
+    significand = binary("bitwise_or", fraction, constant(1 << 25))
+
+    magnitude = binary("bitwise_and", high, constant(0x7FFFFFFF))
+    exponent = binary("shift_right_logical", magnitude, constant(20))
+    first_normal = constant(1023 - 127 + 1)
+    normal = binary("s_greater_than", exponent, first_normal)
+    base = select(normal, first_normal, exponent)
+    whole = binary("isub", exponent, base)
+    # A normal input drops two bits. Each lower exponent drops one more.
+    # Dropping 27 bits rounds every 26-bit significand to zero, including
+    # all source subnormals, without ever shifting a word by its full width.
+    distance = binary("isub", constant(1023 - 127 + 3), base)
+    limit = constant(27)
+    distance = select(binary("s_greater_than", distance, limit), limit, distance)
+    half = binary("shift_left_logical", one, binary("isub", distance, one))
+    upper = binary("shift_right_logical", significand, distance)
+    odd = binary("bitwise_and", upper, one)
+    biased = binary("iadd", significand, binary("isub", half, one))
+    rounded = binary("shift_right_logical", binary("iadd", biased, odd), distance)
+    finite = binary("iadd", binary("shift_left_logical", whole, constant(23)), rounded)
+
+    # A carry out of the last finite binade already encodes infinity.
+    # Only larger exponents and NaNs need an explicit replacement.
+    infinity = constant(0x7F800000)
+    nan = binary(
+        "bitwise_or",
+        binary("shift_right_logical", fraction, constant(2)),
+        constant(0x7FC00000),
+    )
+    special = select(binary("i_not_equal", fraction, zero), nan, infinity)
+    overflow = select(binary("i_equal", exponent, constant(2047)), special, infinity)
+    payload = select(
+        binary("s_greater_than_equal", exponent, constant(1023 + 128)), overflow, finite
+    )
+    sign = binary("bitwise_and", high, constant(0x80000000))
+    return binary("bitwise_or", payload, sign)
+
+
+def _narrow_rule(
+    descriptors: IntegerNarrowingDescriptors,
+    source: str,
+    destination: str,
+    lanes: int,
+    *,
+    word_input: bool,
+    word_result: bool,
+    narrowing: BfloatNarrowing | None,
+) -> DescriptorRule:
+    recipe = IntegerRecipe(32, max(1, lanes))
+    source_format = _SOURCES[source]
+    result_format = _DESTINATIONS[destination]
+    bits = ValueRef.operand("input")
+    result = ValueRef.result("result")
+    carrier = result if word_result else ValueRef.temporary("carrier")
+    if source == "f64":
+        low, high = ValueRef.temporary("low"), ValueRef.temporary("high")
+        recipe.split_lane_bits("f64", bits, "i32", (low, high))
+        if destination == "f32":
+            carrier = _binary64_to_binary32(recipe, high, low)
+        else:
+            # Every narrower format fits its fraction, guard and sticky in
+            # the high word. Set the last bit on loss to retain which side
+            # of each destination midpoint the input lies on, including NaN
+            # payloads whose only nonzero bit is in the low word.
+            zero = recipe.constant(0)
+            sticky = recipe.select(
+                recipe.binary("i_not_equal", low, zero), recipe.constant(1), zero
+            )
+            bits = recipe.binary("bitwise_or", high, sticky)
+            source_format = _F64_HIGH
+    elif not word_input:
+        bits = recipe.import_float_bits(bits, source, source_format.bit_width)
+
+    if source == "f32" and narrowing is not None:
+        recipe.emits.extend(
+            build_f32_bits_to_bf16_emits(
+                descriptors, bits, carrier, narrowing=narrowing
+            )
+        )
+    elif destination != "f32":
+        recipe.emits.extend(
+            build_integer_bits_to_narrow_float_emits(
+                descriptors,
+                source_format,
+                result_format,
+                bits,
+                carrier,
+                preserve_nan=narrowing is None or narrowing.preserve_nan,
+            )
+        )
+
+    if not word_result:
+        if result_format.bit_width == 8:
+            # Both FP8 encodings occupy integer bytes on an Int8 shader.
+            recipe.signed_convert(carrier, 32, 8, result=result)
+        else:
+            recipe.export_float_bits(carrier, destination, result_format.bit_width)
+
+    return recipe.rule(
+        vector.vector_fptrunc if lanes else conversion.scalar_fptrunc,
+        *_guards(source, destination, lanes),
+        *(narrowing.fact_guards() if narrowing else ()),
+        report_key=narrowing.report_key(_NAMES[source])
+        if narrowing
+        else f"exact_{_NAMES[source]}_to_{_NAMES[destination]}",
+    )
+
+
+def float_width_narrow_rules(lanes: int) -> tuple[DescriptorRule, ...]:
+    """Exact fallbacks after direct FConvert, native registers before words."""
+    descriptors = _narrowing_descriptors(lanes)
+    rules = []
+    for source, wide in _SOURCES.items():
+        for destination, narrow in _DESTINATIONS.items():
+            if wide.bit_width <= narrow.bit_width:
+                continue
+            modes = (None,)
+            if destination == "bf16":
+                modes = tuple(
+                    mode
+                    for mode in BfloatNarrowing
+                    if source == "f32" or not mode.exact_finite_values
+                )
+            rules.extend(
+                _narrow_rule(
+                    descriptors,
+                    source,
+                    destination,
+                    lanes,
+                    word_input=word_input,
+                    word_result=word_result,
+                    narrowing=mode,
+                )
+                for mode in modes
+                for word_input in ((False, True) if wide.bit_width < 32 else (False,))
+                for word_result in (
+                    (False, True) if narrow.bit_width < 32 else (False,)
                 )
             )
+    return tuple(rules)
+
+
+def _widen_bfloat(
+    recipe: IntegerRecipe, input_ref: ValueRef, *, word_input: bool
+) -> None:
+    result = ValueRef.result("result")
+    if word_input:
+        bits = recipe.binary("shift_left_logical", input_ref, recipe.constant(16))
+        recipe.export_float_bits(bits, "f32", 32)
     else:
-        bitcast_descriptor = logical_core_descriptor(
-            f"spirv.op_bitcast.{row.integer_suffix}.{row.packed_result_suffix}"
+        # DenormPreserve does not cover BF16. Its encoding already supplies
+        # the high half of F32, including every NaN bit.
+        zero = recipe.emit(
+            "constant.bf16",
+            {},
+            immediates={"bf16_bits": 0},
+            form=DescriptorEmitForm.CONST,
         )
-        emits.append(
-            emit_descriptor_op(
-                descriptor=bitcast_descriptor,
-                operands={"input": carrier},
-                results={"dst": ValueRef.temporary("packed_result")},
-                result_types={"dst": DescriptorResultType()},
-            )
+        recipe.join_lane_bits(
+            "bf16", recipe.splat("bf16", zero), input_ref, "f32", result=result
         )
-        extract_descriptor = logical_core_descriptor(
-            f"spirv.op_composite_extract.{row.packed_result_suffix}.{row.result_type}"
-        )
-        emits.append(
-            emit_descriptor_op(
-                descriptor=extract_descriptor,
-                operands={"composite": ValueRef.temporary("packed_result")},
-                results={"dst": result},
-                immediates={"component_index": 0},
-            )
-        )
-    return DescriptorRule(
-        source_op=conversion.scalar_fptrunc,
-        descriptor=emits[-1].descriptor,
-        guards=(
-            Guard.value_type("input", Scalar(row.source_type)),
-            Guard.value_type("result", Scalar(row.result_type)),
-            *descriptor_feature_guards(*(step.descriptor for step in emits)),
-        ),
-        emit=tuple(emits),
-        report_key=f"exact_{row.source_name}_to_{row.result_name}",
-    )
 
 
-def float_width_narrow_rules() -> tuple[DescriptorRule, ...]:
-    """Returns exact fallback rules for the native floating-width matrix."""
-    return tuple(
-        _float_width_narrow_rule(row, word_result=word)
-        for row in _FLOAT_WIDTH_NARROWINGS
-        for word in ((False, True) if row.result_type == "f16" else (False,))
-    )
-
-
-def _float_width_widen_rule(
-    row: _FloatWidthNarrowing, source_lanes: int, *, word_input: bool
-) -> DescriptorRule:
-    # Reversing the narrowing matrix enumerates all native IEEE widening
-    # pairs. Arithmetic stays in 32-bit scalar or ordinary-vector carriers.
-    source = row.result_format
-    destination = row.source_format
-    recipe = IntegerRecipe(32, max(source_lanes, 1))
+def _widen_ieee(
+    recipe: IntegerRecipe,
+    input_ref: ValueRef,
+    element: str,
+    destination: BinaryFloatFormat,
+    *,
+    word_input: bool,
+) -> None:
+    source = _SOURCES[element]
     single_word = destination.bit_width == recipe.integer_width
-    input_ref = ValueRef.operand("input")
     bits = (
         input_ref
         if word_input
-        else recipe.import_float_bits(input_ref, row.result_type, source.bit_width)
+        else recipe.import_float_bits(input_ref, element, source.bit_width)
     )
     constant, binary = recipe.constant, recipe.binary
     magnitude = binary("bitwise_and", bits, constant((1 << (source.bit_width - 1)) - 1))
@@ -254,29 +376,31 @@ def _float_width_widen_rule(
             )
         # Pair words directly so the IEEE expansion needs no Int64.
         recipe.join_lane_bits("i32", low, high, "f64", result=ValueRef.result("result"))
-    input_pattern = (
-        Scalar(row.result_type)
-        if source_lanes == 0
-        else Vector(row.result_type, lanes=source_lanes)
-    )
-    result_pattern = (
-        Scalar(row.source_type)
-        if source_lanes == 0
-        else Vector(row.source_type, lanes=source_lanes)
-    )
-    return recipe.rule(
-        conversion.scalar_extf if source_lanes == 0 else vector.vector_extf,
-        Guard.value_type("input", input_pattern),
-        Guard.value_type("result", result_pattern),
-        report_key=f"exact_{row.result_name}_to_{row.source_name}",
-    )
 
 
-def float_width_widen_rules() -> tuple[DescriptorRule, ...]:
-    """Returns portable widening for scalar and native ordinary-vector shapes."""
-    return tuple(
-        _float_width_widen_rule(row, source_lanes, word_input=word)
-        for row in _FLOAT_WIDTH_NARROWINGS
-        for word in ((False, True) if row.result_type == "f16" else (False,))
-        for source_lanes in (0, 1, 2, 3, 4)
-    )
+def float_width_widen_rules(lanes: int) -> tuple[DescriptorRule, ...]:
+    """Bit-preserving alternatives when the device lacks float controls."""
+    rules = []
+    for source, destination in (
+        ("bf16", "f32"),
+        ("f16", "f32"),
+        ("f16", "f64"),
+        ("f32", "f64"),
+    ):
+        for word in (False, True) if _SOURCES[source].bit_width < 32 else (False,):
+            recipe = IntegerRecipe(32, max(1, lanes))
+            operand = ValueRef.operand("input")
+            if source == "bf16":
+                _widen_bfloat(recipe, operand, word_input=word)
+            else:
+                _widen_ieee(
+                    recipe, operand, source, _SOURCES[destination], word_input=word
+                )
+            rules.append(
+                recipe.rule(
+                    vector.vector_extf if lanes else conversion.scalar_extf,
+                    *_guards(source, destination, lanes),
+                    report_key=f"exact_{_NAMES[source]}_to_{_NAMES[destination]}",
+                )
+            )
+    return tuple(rules)

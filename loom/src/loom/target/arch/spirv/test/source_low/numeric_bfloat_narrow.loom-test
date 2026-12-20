@@ -7,7 +7,7 @@ func.def @narrow_bfloat(%input: f32) -> (bf16) {
 
 // ----
 low.func.def target<spirv.logical.core> abi(shader_entry_point) @narrow_bfloat(%input: reg<spirv.id : f32>) -> (reg<spirv.id : bf16>) asm {
-  %5 = OpBitcast.f32.i32 %input : reg<spirv.id>
+  %5 = OpBitcast.f32.i32 %input
   %6 = OpConstant.i32 16 : reg<spirv.id>
   %7 = OpShiftRightLogical %5, %6 : reg<spirv.id>
   %8 = OpConstant.i32 1 : reg<spirv.id>
@@ -39,7 +39,7 @@ func.def @narrow_exact_i8_to_bfloat(%input: i8) -> (bf16) {
 // ----
 low.func.def target<spirv.logical.core> abi(shader_entry_point) @narrow_exact_i8_to_bfloat(%input: reg<spirv.id : i8>) -> (reg<spirv.id : bf16>) asm {
   %wide = OpConvertSToF.i8.f32 %input
-  %7 = OpBitcast.f32.i32 %wide : reg<spirv.id>
+  %7 = OpBitcast.f32.i32 %wide
   %8 = OpConstant.i32 16 : reg<spirv.id>
   %9 = OpShiftRightLogical %7, %8 : reg<spirv.id>
   %10 = OpBitcast.i32.v2bf16 %9
@@ -59,7 +59,7 @@ func.def @store_narrow_bfloat(%input: f32, %output: buffer) {
 
 // ----
 low.func.def target<spirv.logical.core> abi(shader_entry_point) @store_narrow_bfloat(%input: reg<spirv.id : f32>, %output: reg<spirv.ptr.storage_buffer>) asm {
-  %7 = OpBitcast.f32.i32 %input : reg<spirv.id>
+  %7 = OpBitcast.f32.i32 %input
   %8 = OpConstant.i32 16 : reg<spirv.id>
   %9 = OpShiftRightLogical %7, %8 : reg<spirv.id>
   %10 = OpConstant.i32 1 : reg<spirv.id>
@@ -120,12 +120,10 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @narrow_selected
   %31 = OpSelect %29, %30, %17
   %32 = OpSelect %29, %16, %23
   %33 = OpSelect %28, %31, %32
-  %minimum = OpBitcast.i32.f32 %33
-  %35 = OpBitcast.f32.i32 %minimum : reg<spirv.id>
   %36 = OpConstant.i32 16 : reg<spirv.id>
-  %37 = OpShiftRightLogical %35, %36 : reg<spirv.id>
+  %37 = OpShiftRightLogical %33, %36 : reg<spirv.id>
   %38 = OpConstant.i32 2147483647 : reg<spirv.id>
-  %39 = OpBitwiseAnd %35, %38 : reg<spirv.id>
+  %39 = OpBitwiseAnd %33, %38 : reg<spirv.id>
   %40 = OpConstant.i32 2139095040 : reg<spirv.id>
   %41 = OpSGreaterThan %39, %40 : reg<spirv.id>
   %42 = OpConstant.i32 64 : reg<spirv.id>
@@ -152,7 +150,7 @@ func.def @narrow_exact_byte_packet(%a: i8, %b: i8, %c: i8) -> (bf16) {
 low.func.def target<spirv.logical.core> abi(shader_entry_point) @narrow_exact_byte_packet(%a: reg<spirv.id : i8>, %b: reg<spirv.id : i8>, %c: reg<spirv.id : i8>) -> (reg<spirv.id : bf16>) asm {
   %input = OpCompositeConstruct.v3i8 %a, %b, %c
   %16 = OpConvertSToF.v3i8.v3f32 %input
-  %17 = OpBitcast.v3f32.v3i32 %16 : reg<spirv.id>
+  %17 = OpBitcast.v3f32.v3i32 %16
   %18 = OpConstant.i32 16 : reg<spirv.id>
   %19 = OpCompositeConstruct.v3i32 %18, %18, %18 : reg<spirv.id>
   %20 = OpShiftRightLogical.v3i32 %17, %19 : reg<spirv.id>

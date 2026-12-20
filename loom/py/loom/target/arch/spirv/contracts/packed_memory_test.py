@@ -134,7 +134,10 @@ def test_byte_pair_register_conversion_requires_only_the_source_format() -> None
 
 def test_vector_packets_cover_only_complete_contiguous_payloads() -> None:
     signatures = set()
-    for rule in packed_vector_storage_rules():
+    for rule in (
+        *packed_vector_storage_rules(),
+        *packed_vector_storage_rules(word_payloads=True),
+    ):
         (transfer,) = [step for step in rule.emit if step.descriptor.effects]
         footprint = transfer.source_memory
         assert footprint is not None
@@ -184,10 +187,15 @@ def test_vector_packets_cover_only_complete_contiguous_payloads() -> None:
             ("i16", 2, ("int16",)),
             ("f16", 2, ("float16",)),
             ("bf16", 2, ("bfloat16_type_khr",)),
+            ("i8", 1, ()),
+            ("f8E4M3", 1, ()),
+            ("f8E5M2", 1, ()),
+            ("i16", 2, ()),
+            ("f16", 2, ()),
             ("bf16", 2, ()),
         )
         for lanes in (2, 4)
         for alignment, memory in ((2, halfwords), (4, 0))
-        if size < alignment <= lanes * size
+        if size < alignment <= lanes * size and (atoms or alignment == 4)
         for op in (SourceMemoryOperation.LOAD, SourceMemoryOperation.STORE)
     }

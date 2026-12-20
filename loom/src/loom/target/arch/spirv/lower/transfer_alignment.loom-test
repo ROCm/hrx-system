@@ -77,12 +77,28 @@ CHECK-NOT: *alignment_limited=*
 // ====
 // RUN: with-checks compile-report target=spirv:vulkan1.3+bda target-legalize
 
-// The baseline profile lacks the arithmetic features of the packed rule.
-func.def @unavailable(%source: buffer) -> (vector<4xi16>) {
+// Without narrow arithmetic an aligned word can carry two halfwords.
+func.def @packed_words(%source: buffer) -> (vector<4xi16>) {
   %base = index.constant 0 : offset
   %input = buffer.view %source[%base] : buffer -> view<4xi16>
   %v = vector.load %input[0] : view<4xi16> -> vector<4xi16>
   func.return %v : vector<4xi16>
+}
+
+// ----
+CHECK: COMPILE-REPORT: target_legalization[*] * source_op=vector.load * proven_bytes=2 required_bytes=4 transfer_lanes=4 address_source=buffer address=%source *
+
+// ====
+// RUN: with-checks compile-report target-legalize
+
+// Without narrow storage, two bytes cannot fill a transferable word.
+spirv.target<vulkan1_3> @words {contract_feature_bits = 6}
+
+func.def target(@words) @short_read(%source: buffer) -> (vector<2xi8>) {
+  %base = index.constant 0 : offset
+  %input = buffer.view %source[%base] : buffer -> view<2xi8>
+  %v = vector.load %input[0] : view<2xi8> -> vector<2xi8>
+  func.return %v : vector<2xi8>
 }
 
 // ----

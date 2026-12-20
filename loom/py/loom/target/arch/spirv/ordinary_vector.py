@@ -495,9 +495,10 @@ ORDINARY_VECTOR_DEINTERLEAVE_SHUFFLE_INSTRUCTIONS = tuple(
 # Repartition two narrow lanes per wide lane. Only the three-lane tail
 # needs shuffles outside the concat/deinterleave shapes.
 _REPARTITION_SHUFFLES = {
-    "f16": ((3, 4),),
+    "f16": ((3, 4), (4, 3)),
     "bf16": ((3, 4), (4, 3)),
-    "i32": ((3, 4), (3, 2)),
+    "i32": ((3, 4), (4, 3), (3, 2)),
+    "f64": ((3, 2),),
 }
 ORDINARY_VECTOR_SHUFFLE_INSTRUCTIONS = (
     *ORDINARY_VECTOR_SOURCE_SHUFFLE_INSTRUCTIONS,

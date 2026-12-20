@@ -1,37 +1,8 @@
-// RUN: pass target=spirv:vulkan1.3+bda+extended-types target-legalize{mode=final},dce,canonicalize
+// RUN: pass target=spirv:vulkan1.3+bda+extended-types target-legalize{mode=eager},target-legalize{mode=final}
 
-func.def @scalarizes_unavailable_float_narrowing(%input: buffer, %output: buffer) {
-  %base = index.constant 0 : offset
-  %source = buffer.view %input[%base] : buffer -> view<2xf32>
-  %destination = buffer.view %output[%base] : buffer -> view<2xf16>
-  %values = vector.load %source[0] : view<2xf32> -> vector<2xf32>
-  %result = vector.fptrunc %values : vector<2xf32> to vector<2xf16>
-  vector.store %result, %destination[0] : vector<2xf16>, view<2xf16>
-  func.return
-}
-
-// ----
-func.def @scalarizes_unavailable_float_narrowing(%input: buffer, %output: buffer) {
-  %base = index.constant 0 : offset
-  %source = buffer.view %input[%base] : buffer -> view<2xf32>
-  %destination = buffer.view %output[%base] : buffer -> view<2xf16>
-  %values = vector.load %source[0] : view<2xf32> -> vector<2xf32>
-  %9 = vector.extract %values[0] : vector<2xf32> -> f32
-  %10 = scalar.fptrunc %9 : f32 to f16
-  %11 = vector.extract %values[1] : vector<2xf32> -> f32
-  %12 = scalar.fptrunc %11 : f32 to f16
-  view.store %10, %destination[0] : f16, view<2xf16>
-  view.store %12, %destination[1] : f16, view<2xf16>
-  func.return
-}
-
-// ====
-
-// RUN: pass target=spirv:vulkan1.3+bda+extended-types target-legalize{mode=eager}
-
-// A cast that misses native selection keeps its input available to the
-// packet planner. Only final legalization expands the remaining lanes.
-func.def @defers_float_narrowing(%values: vector<2xf32>) -> (vector<2xf16>) {
+// Without native F16 rounding, both legalization stages retain the
+// complete vector for exact conversion in integer registers.
+func.def @preserves_float_narrowing(%values: vector<2xf32>) -> (vector<2xf16>) {
   %result = vector.fptrunc %values : vector<2xf32> to vector<2xf16>
   func.return %result : vector<2xf16>
 }

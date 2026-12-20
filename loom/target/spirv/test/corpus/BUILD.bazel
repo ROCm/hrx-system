@@ -392,7 +392,6 @@ _NO_EXTENDED_TYPES_XFAILS = {
     "memory/view/strided_vectors.loom:@strided_vector_doublewords": "TARGET/003",
     "memory/view/strided_vectors.loom:@strided_vector_halfwords": "TARGET/003",
     "numeric/conversion/integer_floating.loom:@floating_integer_shapes": "TARGET/003",
-    "numeric/conversion/integer_floating.loom:@integer_floating_shapes": "TARGET/003",
     "numeric/conversion/integer_floating.loom:@loop_carried_floating_conversions": "TARGET/003",
     "numeric/conversion/integer_floating.loom:@wide_floating_integer_shapes": "TARGET/003",
     "numeric/conversion/integer_widths.loom:@integer_conversion_shapes": "TARGET/003",

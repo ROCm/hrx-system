@@ -1,6 +1,121 @@
 // Raw BDA, byte and halfword storage, and 32-bit register arithmetic.
 spirv.target<vulkan1_3> @storage {abi = hal_kernel, contract_feature_bits = 33158}
 
+// Float64 without Int64, optional float controls, or narrow registers.
+spirv.target<vulkan1_3> @double {abi = hal_kernel, contract_feature_bits = 22}
+
+kernel.def target(@double) @round_double() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%tiny: buffer, %normal: buffer, %singles: buffer, %halves: buffer) {
+  %base = index.constant 0 : offset
+  %tiny_view = buffer.view %tiny[%base] : buffer -> view<2xf64>
+  %normal_view = buffer.view %normal[%base] : buffer -> view<2xf64>
+  %out_f32 = buffer.view %singles[%base] : buffer -> view<2xf32>
+  %out_bf16 = buffer.view %halves[%base] : buffer -> view<2xbf16>
+  %aligned = view.assume.alignment %out_bf16 {minimum_alignment = 4} : view<2xbf16>
+  %small = vector.load %tiny_view[0] : view<2xf64> -> vector<2xf64>
+  %large = vector.load %normal_view[0] : view<2xf64> -> vector<2xf64>
+  %f32 = vector.fptrunc %small : vector<2xf64> to vector<2xf32>
+  %bf16 = vector.fptrunc %large : vector<2xf64> to vector<2xbf16>
+  vector.store %f32, %out_f32[0] : vector<2xf32>, view<2xf32>
+  vector.store %bf16, %aligned[0] : vector<2xbf16>, view<2xbf16>
+  kernel.return
+}
+
+check.case @double_midpoints_without_integer64 {
+  check.requires<hal.vulkan.feature> {feature = "shader_float64"}
+  // 2^-150 and 1 + 2^-8 are exact ties. Incrementing the low word by
+  // one rounds up to the first F32 subnormal and the next BF16 above 1.
+  %tiny = check.generate.iota offset(3931642474694443008) step(1) : tensor<2xi64>
+  %normal = check.generate.iota offset(4607200010986061824) step(1) : tensor<2xi64>
+  %singles = check.generate.fill value(-1) : tensor<2xi32>
+  %halves = check.generate.fill value(-1) : tensor<2xi16>
+  kernel.launch @round_double(%tiny, %normal, %singles, %halves) : (tensor<2xi64>, tensor<2xi64>, tensor<2xi32>, tensor<2xi16>)
+  %expected_singles = check.generate.iota offset(0) step(1) : tensor<2xi32>
+  %expected_halves = check.generate.iota offset(16256) step(1) : tensor<2xi16>
+  check.expect.bitwise actual(%singles) expected(%expected_singles) : tensor<2xi32>
+  check.expect.bitwise actual(%halves) expected(%expected_halves) : tensor<2xi16>
+  check.return
+}
+
+// Without narrow storage, each transfer covers one or more whole words.
+// The high bits left by truncation must never reach a neighboring field.
+spirv.target<vulkan1_3> @words {abi = hal_kernel, contract_feature_bits = 6}
+
+kernel.def target(@words) @pack_truncated_lanes() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%words: buffer, %halves: buffer, %bytes: buffer) {
+  %base = index.constant 0 : offset
+  %source = buffer.view %words[%base] : buffer -> view<4xi32>
+  %half = buffer.view %halves[%base] : buffer -> view<4xbf16>
+  %half_aligned = view.assume.alignment %half {minimum_alignment = 4} : view<4xbf16>
+  %byte = buffer.view %bytes[%base] : buffer -> view<4xi8>
+  %byte_aligned = view.assume.alignment %byte {minimum_alignment = 4} : view<4xi8>
+  %wide = vector.load %source[0] : view<4xi32> -> vector<4xi32>
+  %low = vector.trunci %wide : vector<4xi32> to vector<4xi16>
+  %payload = vector.bitcast %low : vector<4xi16> to vector<4xbf16>
+  %truncated = vector.trunci %low : vector<4xi16> to vector<4xi8>
+  vector.store %payload, %half_aligned[0] : vector<4xbf16>, view<4xbf16>
+  vector.store %truncated, %byte_aligned[0] : vector<4xi8>, view<4xi8>
+  kernel.return
+}
+
+check.case @packed_neighbors {
+  %words = check.generate.iota offset(-1) step(1) : tensor<4xi32>
+  %halves = check.generate.fill value(42) : tensor<4xi16>
+  %bytes = check.generate.fill value(42) : tensor<4xi8>
+  kernel.launch @pack_truncated_lanes(%words, %halves, %bytes) : (tensor<4xi32>, tensor<4xi16>, tensor<4xi8>)
+  %expected_halves = check.generate.iota offset(-1) step(1) : tensor<4xi16>
+  %expected_bytes = check.generate.iota offset(-1) step(1) : tensor<4xi8>
+  check.expect.bitwise actual(%halves) expected(%expected_halves) : tensor<4xi16>
+  check.expect.bitwise actual(%bytes) expected(%expected_bytes) : tensor<4xi8>
+  check.return
+}
+
+// Storage widths are independent of arithmetic widths. Negative address
+// terms and vector lanes each carry their own sign in a wider register.
+kernel.def target(@storage) @extend_row() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%byte: i8, %halfword: i16, %input: buffer, %signed: buffer, %unsigned: buffer) {
+  %base = index.constant 0 : offset
+  %source = buffer.view %input[%base] : buffer -> view<2x4xi8>
+  %rows = view.assume.alignment %source {minimum_alignment = 4} : view<2x4xi8>
+  %halves = buffer.view %signed[%base] : buffer -> view<4xi16>
+  %out = view.assume.alignment %halves {minimum_alignment = 8} : view<4xi16>
+  %words = buffer.view %unsigned[%base] : buffer -> view<4xi32>
+  %x = index.cast %byte : i8 to index
+  %y = index.cast %halfword : i16 to index
+  %sum = index.add %x, %y : index
+  %bias = index.constant 4 : index
+  %position = index.add %sum, %bias : index
+  %row = index.assume %position [range(%position, 0, 1)] : index
+  %values = vector.load %rows[%row, 0] : view<2x4xi8> -> vector<4xi8>
+  %s = vector.extsi %values : vector<4xi8> to vector<4xi16>
+  %u = vector.extui %values : vector<4xi8> to vector<4xi32>
+  vector.store %s, %out[0] : vector<4xi16>, view<4xi16>
+  vector.store %u, %words[0] : vector<4xi32>, view<4xi32>
+  kernel.return
+}
+
+check.case @promoted_addresses_and_lanes {
+  check.requires<hal.vulkan.feature> {feature = "storage_buffer_8bit_access"}
+  check.requires<hal.vulkan.feature> {feature = "storage_buffer_16bit_access"}
+  %byte = check.literal value(-2) : i8
+  %halfword = check.literal value(-1) : i16
+  %input = check.generate.iota offset(-8) step(1) : tensor<2x4xi8>
+  %signed = check.generate.fill value(0) : tensor<4xi16>
+  %unsigned = check.generate.fill value(0) : tensor<4xi32>
+  kernel.launch @extend_row(%byte, %halfword, %input, %signed, %unsigned) : (i8, i16, tensor<2x4xi8>, tensor<4xi16>, tensor<4xi32>)
+  %expected_signed = check.generate.iota offset(-4) step(1) : tensor<4xi16>
+  %expected_unsigned = check.generate.iota offset(252) step(1) : tensor<4xi32>
+  check.expect.bitwise actual(%signed) expected(%expected_signed) : tensor<4xi16>
+  check.expect.bitwise actual(%unsigned) expected(%expected_unsigned) : tensor<4xi32>
+  check.return
+}
+
 func.def noinline @choose(%use_parameter: i1, %packed: i16, %parameter: i16) -> (i16) {
   %halfword = scf.if %use_parameter -> (i16) {
     scf.yield %parameter : i16

@@ -39,10 +39,6 @@ from loom.target.arch.spirv.builtins import (
     BuiltinQuery,
 )
 from loom.target.arch.spirv.contracts.atomic import SPIRV_ATOMIC_CONTRACT_CASES
-from loom.target.arch.spirv.contracts.bfloat import (
-    bfloat_narrow_rules,
-    bfloat_widen_rules,
-)
 from loom.target.arch.spirv.contracts.comparison import float_classification_rules
 from loom.target.arch.spirv.contracts.cooperative_matrix import (
     COOPERATIVE_INITIALIZER_MATERIALIZER,
@@ -65,7 +61,6 @@ from loom.target.arch.spirv.contracts.extrema import (
     float_extrema_rules,
     integer_extrema_rules,
 )
-from loom.target.arch.spirv.contracts.float8 import float8_narrow_rules
 from loom.target.arch.spirv.contracts.float_width import (
     float_width_narrow_rules,
     float_width_widen_rules,
@@ -171,6 +166,7 @@ from loom.target.arch.spirv.scalar_alu import (
     UNSIGNED_INTEGER_BINARY_OPERATIONS,
     UNSIGNED_ORDERED_INTEGER_COMPARE_PREDICATES,
     WORD_FLOAT_TYPES,
+    WORD_INTEGER_TYPES,
     WORD_PAYLOAD_TYPES,
     BooleanConstant,
     ComparePredicate,
@@ -193,6 +189,7 @@ from loom.target.arch.spirv.scalar_memory import (
     STORAGE_BUFFER_ADDRESS_CASTS,
     STORAGE_BUFFER_BYTE,
     STORAGE_BUFFER_SCALARS,
+    STORAGE_PAYLOAD_VECTORS,
     StorageBufferScalar,
     StorageBufferType,
     StorageBufferVector,
@@ -271,7 +268,7 @@ def _integer_constant_rule(scalar_pair: IntegerAluTypePair) -> DescriptorRule:
             Guard.value_type(
                 "result",
                 Scalar(
-                    ("i8", "i16", "i32")
+                    (*WORD_INTEGER_TYPES, scalar_pair.source_type)
                     if scalar_pair.bit_width == 32
                     else scalar_pair.source_type
                 ),
@@ -1326,8 +1323,6 @@ def _conversion_rules() -> tuple[DescriptorRule | ValueAliasRule, ...]:
             and "bf16" in (row.source_type.source_type, row.result_type.source_type)
         )
     ]
-    rules.extend(float_width_narrow_rules())
-    rules.extend(float8_narrow_rules())
     rules.extend(_conversion_rule(row) for row in UNSIGNED_SCALAR_CONVERSIONS)
     rules.extend(
         _conversion_rule(row, lane_count)
@@ -1335,15 +1330,13 @@ def _conversion_rules() -> tuple[DescriptorRule | ValueAliasRule, ...]:
         for lane_count in (1, *NATIVE_ORDINARY_VECTOR_LANE_COUNTS)
     )
     for lanes in (0, 1, *NATIVE_ORDINARY_VECTOR_LANE_COUNTS):
-        rules.extend(bfloat_narrow_rules(lanes))
-        rules.extend(bfloat_widen_rules(lanes))
-    rules.extend(float_width_widen_rules())
+        rules.extend(float_width_narrow_rules(lanes))
+        rules.extend(float_width_widen_rules(lanes))
     rules.extend(
         integer_to_boolean_rule(scalar_conversion.scalar_trunci, scalar.source_type)
         for scalar in SIGNED_INTEGER_SCALAR_ALU_TYPES
     )
     rules.extend(boolean_to_integer_rules())
-    rules.extend(narrow_payload_conversion_rules())
     return tuple(rules)
 
 
@@ -1437,6 +1430,9 @@ SPIRV_LOGICAL_CORE_CONTRACT_FRAGMENT = ContractFragment(
         *rotation_rules(),
         *integer_dot_rules(),
         *SPIRV_ORDINARY_VECTOR_CONTRACT_CASES,
+        # Direct scalar and vector bitcasts and native integer casts take
+        # precedence over the shared word used for unsupported narrow types.
+        *narrow_payload_conversion_rules(),
         # Native constants precede integer payload alternatives.
         *(
             _float_payload_constant_rule(
@@ -1511,9 +1507,12 @@ SPIRV_LOGICAL_CORE_CONTRACT_FRAGMENT = ContractFragment(
         *packed_vector_storage_rules(),
         *(
             rule
-            for packet in NATIVE_STORAGE_BUFFER_VECTORS
+            for packet in (*NATIVE_STORAGE_BUFFER_VECTORS, *STORAGE_PAYLOAD_VECTORS)
             for rule in _storage_transfer_rules(packet)
         ),
+        # Manually split and join words only when neither the register nor
+        # the storage type can transfer the packet directly.
+        *packed_vector_storage_rules(word_payloads=True),
         # Memory spaces make these families disjoint. Ordinary device accesses
         # need not consider private-cell decompositions before their own rules.
         *private_memory_rules(),
