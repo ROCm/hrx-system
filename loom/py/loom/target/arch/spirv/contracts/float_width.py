@@ -33,6 +33,7 @@ from loom.target.emit.float_narrowing import (
     BinaryFloatFormat,
     FloatNarrowing,
     IntegerNarrowingDescriptors,
+    SignificandRoundingDescriptors,
     build_integer_bits_to_narrow_float_emits,
 )
 
@@ -101,12 +102,16 @@ def _narrowing_descriptors(lanes: int) -> IntegerNarrowingDescriptors:
         integer_select=op("select"),
         # RoundEven is correctly rounded regardless of float controls. Its
         # input is normal and its integral result converts to I32 exactly.
-        round_f32_bits=(
-            logical_core_descriptor(f"spirv.op_bitcast.{suffix}.{floating}"),
-            logical_core_descriptor(
-                f"spirv.op_ext_inst.glsl_std_450.roundevenf.{floating}"
+        significand=SignificandRoundingDescriptors(
+            minimum=op("ext_inst.glsl_std_450.minsi"),
+            maximum=op("ext_inst.glsl_std_450.maxsi"),
+            round_f32_bits=(
+                logical_core_descriptor(f"spirv.op_bitcast.{suffix}.{floating}"),
+                logical_core_descriptor(
+                    f"spirv.op_ext_inst.glsl_std_450.roundevenf.{floating}"
+                ),
+                op(f"convert_f_to_s.{floating}"),
             ),
-            op(f"convert_f_to_s.{floating}"),
         ),
     )
 
@@ -123,22 +128,20 @@ def _binary64_to_binary32(
     head = binary("shift_left_logical", fraction, constant(5))
     tail = binary("shift_right_logical", low, constant(27))
     discarded = binary("bitwise_and", low, constant((1 << 27) - 1))
-    sticky = select(binary("i_not_equal", discarded, zero), one, zero)
+    sticky = binary("ext_inst.glsl_std_450.minui", discarded, one)
     fraction = binary("bitwise_or", head, binary("bitwise_or", tail, sticky))
     significand = binary("bitwise_or", fraction, constant(1 << 25))
 
     magnitude = binary("bitwise_and", high, constant(0x7FFFFFFF))
     exponent = binary("shift_right_logical", magnitude, constant(20))
     first_normal = constant(1023 - 127 + 1)
-    normal = binary("s_greater_than", exponent, first_normal)
-    base = select(normal, first_normal, exponent)
+    base = binary("ext_inst.glsl_std_450.minsi", exponent, first_normal)
     whole = binary("isub", exponent, base)
     # A normal input drops two bits. Each lower exponent drops one more.
     # Dropping 27 bits rounds every 26-bit significand to zero, including
     # all source subnormals, without ever shifting a word by its full width.
     distance = binary("isub", constant(1023 - 127 + 3), base)
-    limit = constant(27)
-    distance = select(binary("s_greater_than", distance, limit), limit, distance)
+    distance = binary("ext_inst.glsl_std_450.minsi", distance, constant(27))
     half = binary("shift_left_logical", one, binary("isub", distance, one))
     upper = binary("shift_right_logical", significand, distance)
     odd = binary("bitwise_and", upper, one)
@@ -179,6 +182,7 @@ def _narrow_rule(
     bits = ValueRef.operand("input")
     result = ValueRef.result("result")
     carrier = result if word_result else ValueRef.temporary("carrier")
+    sticky = None
     if source == "f64":
         low, high = ValueRef.temporary("low"), ValueRef.temporary("high")
         recipe.split_lane_bits("f64", bits, "i32", (low, high))
@@ -189,11 +193,10 @@ def _narrow_rule(
             # the high word. Set the last bit on loss to retain which side
             # of each destination midpoint the input lies on, including NaN
             # payloads whose only nonzero bit is in the low word.
-            zero = recipe.constant(0)
-            sticky = recipe.select(
-                recipe.binary("i_not_equal", low, zero), recipe.constant(1), zero
+            sticky = recipe.binary(
+                "ext_inst.glsl_std_450.minui", low, recipe.constant(1)
             )
-            bits = recipe.binary("bitwise_or", high, sticky)
+            bits = high
             source_format = _F64_HIGH
     elif not word_input:
         bits = recipe.import_float_bits(bits, source, source_format.bit_width)
@@ -207,6 +210,7 @@ def _narrow_rule(
                 bits,
                 carrier,
                 narrowing=narrowing,
+                sticky=sticky,
             )
         )
 

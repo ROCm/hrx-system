@@ -979,7 +979,9 @@ def test_cooperative_arithmetic_preserves_native_component_shape_and_use() -> No
 def test_component_math_reuses_scalar_semantics_for_every_native_matrix_type() -> None:
     rows = {row.descriptor_key: row for row in _packet_rows()}
     descriptors = {row.key: row for row in SPIRV_LOGICAL_CORE_DESCRIPTOR_SET.descriptors}
-    scalar_instructions = {(row.operation.source_op_key, row.value_type.source_types[0]): row for row in EXTENDED_MATH_INSTRUCTIONS if isinstance(row.value_type, OrdinaryVectorComponentType)}
+    scalar_instructions = {
+        (row.operation.source_op_key, source_type): row for row in EXTENDED_MATH_INSTRUCTIONS if isinstance(row.value_type, OrdinaryVectorComponentType) for source_type in row.value_type.source_types
+    }
     helpers = set()
     for instruction in COOPERATIVE_MATRIX_MATH_INSTRUCTIONS:
         matrix = instruction.value_type

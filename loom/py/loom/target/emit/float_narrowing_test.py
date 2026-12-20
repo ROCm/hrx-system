@@ -258,6 +258,22 @@ def test_immediate_forms_fold_literals_and_preserve_live_constants() -> None:
     assert any(emit.descriptor.key.endswith(".immediate") for emit in folded)
 
 
+def test_register_literal_is_defined_after_the_folded_use() -> None:
+    emits = build_integer_bits_to_narrow_float_emits(
+        _integer_descriptors(immediate_forms=_immediate_forms()),
+        F32_FORMAT,
+        F16_FORMAT,
+        ValueRef.operand("input"),
+        ValueRef.result("result"),
+    )
+    # The hidden bit folds into an add. The halfway bit needs a register
+    # for the variable shift, even though it has the same value.
+    uses = [
+        emit.descriptor.key for emit in emits if emit.immediates == {"value": 1 << 23}
+    ]
+    assert uses == ["test.add.immediate", "test.constant"]
+
+
 def test_equal_exponent_layouts_round_with_only_constant_shifts() -> None:
     emits = _f16_to_f8e5m2_emits(
         _integer_descriptors(immediate_forms=_immediate_forms())

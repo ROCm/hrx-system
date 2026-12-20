@@ -10,16 +10,10 @@ func.def @integer_extrema_i32(%lhs: i32, %rhs: i32) -> (i32, i32, i32, i32) {
 
 // ----
 low.func.def target<spirv.logical.core> abi(shader_entry_point) @integer_extrema_i32(%lhs: reg<spirv.id : i32>, %rhs: reg<spirv.id : i32>) -> (reg<spirv.id : i32>, reg<spirv.id : i32>, reg<spirv.id : i32>, reg<spirv.id : i32>) asm {
-  %16 = OpSLessThan %lhs, %rhs
-  %signed_min = OpSelect %16, %lhs, %rhs
-  %18 = OpSGreaterThan %lhs, %rhs
-  %signed_max = OpSelect %18, %lhs, %rhs
-  %20 = OpBitcast.i32.u32 %lhs
-  %21 = OpBitcast.i32.u32 %rhs
-  %22 = OpULessThan.u32 %20, %21
-  %unsigned_min = OpSelect %22, %lhs, %rhs
-  %26 = OpUGreaterThan.u32 %20, %21
-  %unsigned_max = OpSelect %26, %lhs, %rhs
+  %signed_min = OpExtInst.GLSL.std.450.SMin.i32 %lhs, %rhs
+  %signed_max = OpExtInst.GLSL.std.450.SMax.i32 %lhs, %rhs
+  %unsigned_min = OpExtInst.GLSL.std.450.UMin.i32 %lhs, %rhs
+  %unsigned_max = OpExtInst.GLSL.std.450.UMax.i32 %lhs, %rhs
   return %signed_min, %signed_max, %unsigned_min, %unsigned_max
 }
 
@@ -35,16 +29,10 @@ func.def @integer_extrema_i64(%lhs: i64, %rhs: i64) -> (i64, i64, i64, i64) {
 
 // ----
 low.func.def target<spirv.logical.core> abi(shader_entry_point) @integer_extrema_i64(%lhs: reg<spirv.id : i64>, %rhs: reg<spirv.id : i64>) -> (reg<spirv.id : i64>, reg<spirv.id : i64>, reg<spirv.id : i64>, reg<spirv.id : i64>) asm {
-  %16 = OpSLessThan.i64 %lhs, %rhs
-  %signed_min = OpSelect.i64 %16, %lhs, %rhs
-  %18 = OpSGreaterThan.i64 %lhs, %rhs
-  %signed_max = OpSelect.i64 %18, %lhs, %rhs
-  %20 = OpBitcast.i64.u64 %lhs
-  %21 = OpBitcast.i64.u64 %rhs
-  %22 = OpULessThan.u64 %20, %21
-  %unsigned_min = OpSelect.i64 %22, %lhs, %rhs
-  %26 = OpUGreaterThan.u64 %20, %21
-  %unsigned_max = OpSelect.i64 %26, %lhs, %rhs
+  %signed_min = OpExtInst.GLSL.std.450.SMin.i64 %lhs, %rhs
+  %signed_max = OpExtInst.GLSL.std.450.SMax.i64 %lhs, %rhs
+  %unsigned_min = OpExtInst.GLSL.std.450.UMin.i64 %lhs, %rhs
+  %unsigned_max = OpExtInst.GLSL.std.450.UMax.i64 %lhs, %rhs
   return %signed_min, %signed_max, %unsigned_min, %unsigned_max
 }
 
@@ -68,16 +56,10 @@ func.def @vector_integer_extrema_i64(%first: i64, %second: i64, %third: i64) -> 
 low.func.def target<spirv.logical.core> abi(shader_entry_point) @vector_integer_extrema_i64(%first: reg<spirv.id : i64>, %second: reg<spirv.id : i64>, %third: reg<spirv.id : i64>) -> (reg<spirv.id : i64>, reg<spirv.id : i64>, reg<spirv.id : i64>, reg<spirv.id : i64>) asm {
   %lhs = OpCompositeConstruct.v3i64 %first, %second, %third
   %rhs = OpCompositeConstruct.v3i64 %third, %first, %second
-  %26 = OpSLessThan.v3i64 %lhs, %rhs
-  %signed_min = OpSelect.v3i64 %26, %lhs, %rhs
-  %28 = OpSGreaterThan.v3i64 %lhs, %rhs
-  %signed_max = OpSelect.v3i64 %28, %lhs, %rhs
-  %30 = OpBitcast.v3i64.v3u64 %lhs
-  %31 = OpBitcast.v3i64.v3u64 %rhs
-  %32 = OpULessThan.v3u64 %30, %31
-  %unsigned_min = OpSelect.v3i64 %32, %lhs, %rhs
-  %36 = OpUGreaterThan.v3u64 %30, %31
-  %unsigned_max = OpSelect.v3i64 %36, %lhs, %rhs
+  %signed_min = OpExtInst.GLSL.std.450.SMin.v3i64 %lhs, %rhs
+  %signed_max = OpExtInst.GLSL.std.450.SMax.v3i64 %lhs, %rhs
+  %unsigned_min = OpExtInst.GLSL.std.450.UMin.v3i64 %lhs, %rhs
+  %unsigned_max = OpExtInst.GLSL.std.450.UMax.v3i64 %lhs, %rhs
   %signed_min_lane = OpCompositeExtract.v3i64.i64 %signed_min, 0
   %signed_max_lane = OpCompositeExtract.v3i64.i64 %signed_max, 1
   %unsigned_min_lane = OpCompositeExtract.v3i64.i64 %unsigned_min, 2
@@ -99,7 +81,7 @@ func.def @integer_choices(%lhs: i32, %rhs: i32, %predicate: i1) -> (i32, i32) {
 // ====
 // RUN: emit source-low target=spirv:vulkan1.3+bda+extended-types output=low
 
-// The signed mask and unsigned bit share one comparison with the minimum.
+// The mask and bit share one comparison. The minimum stays a signed min.
 func.def @shared_order(%a: i16, %b: i16) -> (i16, i16, i16) {
   %less = scalar.cmpi slt, %a, %b : i16
   %mask = scalar.extsi %less : i1 to i16
@@ -116,6 +98,6 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @shared_order(%a
   %mask = OpSelect.i16 %less, %15, %16
   %18 = OpConstant.i16 1
   %bit = OpSelect.i16 %less, %18, %16
-  %minimum = OpSelect.i16 %less, %a, %b
+  %minimum = OpExtInst.GLSL.std.450.SMin.i16 %a, %b
   return %mask, %bit, %minimum
 }

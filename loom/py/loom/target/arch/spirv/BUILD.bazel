@@ -130,6 +130,7 @@ iree_py_library(
         ":cooperative_matrix",
         ":features",
         ":ordinary_vector",
+        ":ordinary_vector_integer",
     ],
 )
 
