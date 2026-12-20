@@ -743,6 +743,7 @@ static iree_status_t loom_aie4_select_stream(
   if (forwarded) {
     count =
         batch ? batch->records->destination_count : indexed->destination_count;
+    stream.multicast = count > 1;
     channel->writer = worker;
     --pipeline->unmatched_streams;
   }
@@ -905,6 +906,7 @@ static iree_status_t loom_aie4_select_strand(
               --pipeline->unmatched_streams;
               core_links |= loom_aie4_core_link(stream);
               input_count += loom_aie4_ingress(stream);
+              cursor->multicast_inputs += stream->multicast;
             }
             const iree_string_view_t requirement = loom_aie4_attach_stream(
                 cursor, worker, tile, stream, j, retired_inputs);
