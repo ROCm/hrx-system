@@ -902,7 +902,8 @@ check.scenario @mx_narrow_domain_values {
 
 // Each FP4 word has its own E8M0 byte. Across the rows, every signed
 // coefficient encounters every exponent, including the subnormal and NaN.
-func.def @mxfp4_f32(%payload: buffer, %scale: buffer, %output: buffer) {
+func.def @mxfp4_f32(%payload_buffer: buffer, %scale_buffer: buffer, %output_buffer: buffer) {
+  %payload, %scale, %output = buffer.assume.noalias %payload_buffer, %scale_buffer, %output_buffer : buffer, buffer, buffer
   %base = index.constant 0 : offset
   %words = buffer.view %payload[%base] : buffer -> view<2xi32>
   %scales = buffer.view %scale[%base] : buffer -> view<256xi32>

@@ -25,7 +25,8 @@ func.def inline @scan_bits(%value: i64, %width: index) -> (i64, i64, i64) {
   func.return %leading, %trailing, %population : i64, i64, i64
 }
 
-func.def @bit_counts_i8(%input: buffer, %output: buffer) {
+func.def @bit_counts_i8(%input_buffer: buffer, %output_buffer: buffer) {
+  %input, %output = buffer.assume.noalias %input_buffer, %output_buffer : buffer, buffer
   %base = index.constant 0 : offset
   %source = buffer.view %input[%base] : buffer -> view<32xi8>
   %results = buffer.view %output[%base] : buffer -> view<192xi8>
@@ -125,7 +126,8 @@ check.scenario @bit_counts_i8_values {
   check.return
 }
 
-func.def @bit_counts_i16(%input: buffer, %output: buffer) {
+func.def @bit_counts_i16(%input_buffer: buffer, %output_buffer: buffer) {
+  %input, %output = buffer.assume.noalias %input_buffer, %output_buffer : buffer, buffer
   %base = index.constant 0 : offset
   %source = buffer.view %input[%base] : buffer -> view<32xi16>
   %results = buffer.view %output[%base] : buffer -> view<192xi16>
@@ -300,7 +302,8 @@ check.scenario @bit_counts_i1_all_bits {
   check.return
 }
 
-func.def @wide_counts(%input: buffer, %output: buffer) {
+func.def @wide_counts(%input_buffer: buffer, %output_buffer: buffer) {
+  %input, %output = buffer.assume.noalias %input_buffer, %output_buffer : buffer, buffer
   %base = index.constant 0 : offset
   %source = buffer.view %input[%base] : buffer -> view<4xi64>
   %results = buffer.view %output[%base] : buffer -> view<30xi64>
