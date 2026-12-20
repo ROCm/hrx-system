@@ -1,3 +1,36 @@
+// Three registers must hold the input, stride, and running value. Moving
+// the offset to its only use leaves the stride shared by all three adds.
+// RUN: with-low-asm pass low-materialize-allocation{budgets=test.i32=3}
+
+test.target<low_core> @target
+
+low.func.def target<test.low.core>(@target) @reused_literal(%input: reg<test.i32>) -> (reg<test.i32>) asm {
+  %stride = test.const.issued.i32 13
+  %offset = test.const.issued.i32 7
+  %next = test.add.i32 %input, %stride
+  %advanced = test.add.i32 %next, %stride
+  %base = test.add.i32 %input, %advanced
+  %cursor = test.add.i32 %base, %offset
+  %result = test.add.i32 %cursor, %stride
+  return %result
+}
+
+// ----
+test.target<low_core> @target
+
+low.func.def target<test.low.core>(@target) @reused_literal(%input: reg<test.i32>) -> (reg<test.i32>) asm {
+  %stride = test.const.issued.i32 13
+  %next = test.add.i32 %input, %stride
+  %advanced = test.add.i32 %next, %stride
+  %base = test.add.i32 %input, %advanced
+  %offset_remat = test.const.issued.i32 7
+  %cursor = test.add.i32 %base, %offset_remat
+  %result = test.add.i32 %cursor, %stride
+  return %result
+}
+
+// ====
+
 // Shared constant producers are reconstructed once per distinct user. The
 // repeated pair and its detached copy preserve their ordered register units.
 // RUN: with-low-asm pass low-materialize-allocation{budgets=test.i32=4}

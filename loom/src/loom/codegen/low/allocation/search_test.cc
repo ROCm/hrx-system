@@ -1982,9 +1982,9 @@ TEST_F(LowAllocationSearchTest, SelectsLowerTrafficActiveSpillVictimSetTie) {
   EXPECT_EQ(victim_set.assignment_indices[0], 1u);
   EXPECT_EQ(victim_set.minimum_pressure_traffic_bytes, 16u);
 
-  // A closed producer avoids memory traffic only when its ownership permits
-  // private reconstruction. Partial users also preserve the wide producer
-  // even when their reloads coalesce to full width.
+  // A few private setups are cheaper than the other victim's spill. Only
+  // stable whole-value uses can trade the transfers for repeated writes.
+  spill_traffic[1].is_local_leaf = true;
   for (bool has_stable_capture : {false, true}) {
     rematerialization_flags[1] =
         LOOM_LOW_REMATERIALIZATION_VALUE_CLASSIFIED |
@@ -2003,13 +2003,14 @@ TEST_F(LowAllocationSearchTest, SelectsLowerTrafficActiveSpillVictimSetTie) {
       EXPECT_EQ(victim_set.assignment_indices[0],
                 has_stable_capture && !has_narrow_uses ? 0u : 1u);
       EXPECT_EQ(victim_set.minimum_pressure_traffic_bytes,
-                has_stable_capture && !has_narrow_uses ? UINT64_MAX : 16u);
+                has_stable_capture && !has_narrow_uses ? 0u : 16u);
       EXPECT_EQ(spill_traffic[1].store_bytes, 8u);
       EXPECT_EQ(spill_traffic[1].reload_bytes, 64u);
     }
   }
-  rematerialization_flags[1] = 0;
   spill_traffic[1].has_narrow_uses = false;
+  const uint8_t reconstructible = rematerialization_flags[1];
+  rematerialization_flags[1] = 0;
 
   // Traffic wins independently of candidate order. Equal traffic retains the
   // longer remaining lifetime even when that candidate is visited second.
@@ -2038,6 +2039,26 @@ TEST_F(LowAllocationSearchTest, SelectsLowerTrafficActiveSpillVictimSetTie) {
       EXPECT_EQ(victim_set.location_base,
                 assignments[expected_assignment].location_base);
     }
+
+    // A single-use reconstruction only moves the definition. With enough
+    // repeated uses it loses to a real spill, even when visited second and
+    // pruned early. That alternative still incurs no memory traffic.
+    spill_traffic[2].is_local_leaf = true;
+    rematerialization_flags[2] = reconstructible;
+    for (uint32_t uses : {1u, 512u}) {
+      spill_traffic[2].reload_count = uses;
+      spill_traffic[2].reload_bytes = uses * 8;
+      IREE_ASSERT_OK(loom_low_allocation_spill_search_find_victims(
+          &context, &intervals[0], &capacity,
+          /*interval_requires_register=*/false, &workspace, &arena_,
+          &victim_set));
+      ASSERT_TRUE(victim_set.found);
+      ASSERT_EQ(victim_set.assignment_count, 1u);
+      EXPECT_EQ(victim_set.assignment_indices[0], uses == 1 ? 1u : 0u);
+      EXPECT_EQ(victim_set.minimum_pressure_traffic_bytes,
+                uses == 1 ? UINT64_MAX : 0u);
+    }
+    rematerialization_flags[2] = 0;
 
     // The later, more expensive victim can still win by removing more sustained
     // pressure. Hard register requirements retain absolute-traffic ranking.

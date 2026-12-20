@@ -658,24 +658,22 @@ static iree_status_t loom_low_allocation_interval_assignment_record_spill(
       };
   const loom_low_allocation_spill_analysis_t* analysis =
       state->context->spill_analysis;
-  const uint64_t cost = loom_low_allocation_spill_plan_traffic_cost(
-      traffic, analysis->rematerialization_flags[value_ordinal]);
-  if (cost != 0) {
-    state->result.spill_traffic_bytes =
-        iree_math_saturating_add_u64(state->result.spill_traffic_bytes, cost);
-  } else if (traffic->reload_count > 1) {
-    // A stable, closed producer can be rebuilt at each whole-value reload.
-    // Subtract the single store width for the definition those writes replace.
+  const loom_low_allocation_spill_cost_t cost =
+      loom_low_allocation_spill_plan_cost(
+          traffic, analysis->rematerialization_flags[value_ordinal]);
+  if (cost.memory_bytes != 0) {
+    state->result.spill_traffic_bytes = iree_math_saturating_add_u64(
+        state->result.spill_traffic_bytes, cost.memory_bytes);
+  } else if (cost.reconstruction_bytes != 0) {
     state->result.spill_reconstruction_bytes = iree_math_saturating_add_u64(
-        state->result.spill_reconstruction_bytes,
-        traffic->reload_bytes - traffic->store_bytes);
+        state->result.spill_reconstruction_bytes, cost.reconstruction_bytes);
   }
   if (analysis->exhausted_prefix.unit_count &&
       loom_low_allocation_storage_reg_classes_share(
           state->context->target->descriptor_set,
           assignment->descriptor_reg_class_id,
           analysis->exhausted_prefix.descriptor_reg_class_id)) {
-    if (cost != 0) {
+    if (cost.memory_bytes != 0) {
       state->result.prefix_memory_spill_units = iree_max(
           state->result.prefix_memory_spill_units, assignment->unit_count);
     }
