@@ -1278,33 +1278,22 @@ bool loom_amdgpu_fragment_memory_select_fp8_load_decode_plan(
   loom_amdgpu_initialize_fp8_decode_plan_from_descriptor_set(
       descriptor_set, plan->view_element_format, plan->descriptor_source_format,
       &decode_plan);
-  loom_amdgpu_descriptor_ref_t scalef32_descriptor_ref =
-      LOOM_AMDGPU_DESCRIPTOR_REF_NONE;
+  const loom_amdgpu_scaled_decode_refs_t* scaled =
+      loom_amdgpu_scaled_decode_refs(plan->descriptor_source_format,
+                                     result_element_type);
   loom_amdgpu_fp8_16bit_capabilities_t capabilities =
       LOOM_AMDGPU_FP8_16BIT_CAPABILITY_NONE;
   const bool has_scalef32_descriptor =
-      descriptor_set != NULL &&
-      loom_amdgpu_fp8_scalef32_descriptor_ref(plan->descriptor_source_format,
-                                              result_element_type,
-                                              &scalef32_descriptor_ref) &&
-      loom_amdgpu_descriptor_set_has_ref(descriptor_set,
-                                         scalef32_descriptor_ref);
+      scaled && descriptor_set &&
+      loom_amdgpu_descriptor_set_has_ref(descriptor_set, scaled->pair[0]);
   if (has_scalef32_descriptor) {
     capabilities |= result_is_f16
                         ? LOOM_AMDGPU_FP8_16BIT_CAPABILITY_SCALEF32_F16_PAIR
                         : LOOM_AMDGPU_FP8_16BIT_CAPABILITY_SCALEF32_BF16_PAIR;
   }
-  loom_amdgpu_descriptor_ref_t e8m0_pk8_descriptor_ref =
-      LOOM_AMDGPU_DESCRIPTOR_REF_NONE;
-  const bool has_identity_e8m0_pk8_descriptor =
-      descriptor_set != NULL &&
+  if (scaled && descriptor_set &&
       loom_amdgpu_fragment_memory_packets_support_fp8_e8m0_pk8(plan) &&
-      loom_amdgpu_fp8_e8m0_pk8_descriptor_ref(plan->descriptor_source_format,
-                                              result_element_type,
-                                              &e8m0_pk8_descriptor_ref) &&
-      loom_amdgpu_descriptor_set_has_ref(descriptor_set,
-                                         e8m0_pk8_descriptor_ref);
-  if (has_identity_e8m0_pk8_descriptor) {
+      loom_amdgpu_descriptor_set_has_ref(descriptor_set, scaled->pk8)) {
     capabilities |=
         result_is_f16 ? LOOM_AMDGPU_FP8_16BIT_CAPABILITY_IDENTITY_E8M0_PK8_F16
                       : LOOM_AMDGPU_FP8_16BIT_CAPABILITY_IDENTITY_E8M0_PK8_BF16;

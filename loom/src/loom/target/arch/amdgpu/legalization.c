@@ -672,8 +672,8 @@ static iree_status_t loom_amdgpu_legalize_vector_decode(
     return iree_ok_status();
   }
 
-  // NVFP4 can produce an exact pair in F16. Ordinary vector casts split
-  // wide F32 intermediates and reuse the target's lossless BF16 pack.
+  // The selected halfword carrier holds the F32 product exactly. Ordinary
+  // vector casts split wide F32 intermediates and round only at the result.
   loom_rewriter_t* rewriter = context->rewriter;
   loom_builder_t* builder = &rewriter->builder;
   loom_builder_set_before(builder, op);
@@ -697,7 +697,7 @@ static iree_status_t loom_amdgpu_legalize_vector_decode(
                                               loom_vector_decode_result(decode),
                                               packed, wide, location, &extend));
   loom_value_id_t value = loom_vector_extf_result(extend);
-  if (loom_type_element_type(result) == LOOM_SCALAR_TYPE_BF16) {
+  if (loom_type_element_type(result) != LOOM_SCALAR_TYPE_F32) {
     loom_op_t* narrow;
     IREE_RETURN_IF_ERROR(loom_vector_fptrunc_build(builder, 0, value, wide,
                                                    result, location, &narrow));

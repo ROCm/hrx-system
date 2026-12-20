@@ -87,17 +87,6 @@ typedef struct loom_amdgpu_fp8_native_descriptor_ref_row_t {
   loom_amdgpu_fp8_native_descriptor_refs_t refs;
 } loom_amdgpu_fp8_native_descriptor_ref_row_t;
 
-typedef struct loom_amdgpu_fp8_scaled_descriptor_ref_row_t {
-  // Exact encoded FP8/BF8 source numeric format.
-  loom_value_fact_numeric_format_flags_t source_format;
-  // Decoded result scalar type.
-  loom_scalar_type_t result_element_type;
-  // Descriptor ref for the native scale-f32 pair packet.
-  loom_amdgpu_descriptor_ref_t scalef32_pair_descriptor_ref;
-  // Descriptor ref for the native E8M0 scale-pk8 packet.
-  loom_amdgpu_descriptor_ref_t e8m0_pk8_descriptor_ref;
-} loom_amdgpu_fp8_scaled_descriptor_ref_row_t;
-
 typedef struct loom_amdgpu_fp8_decode_plan_descriptor_row_t {
   // Descriptor ref to probe in the active target descriptor set.
   loom_amdgpu_descriptor_ref_t descriptor_ref;
@@ -128,13 +117,6 @@ extern const loom_amdgpu_fp8_native_descriptor_ref_row_t
         [LOOM_AMDGPU_FP8_NATIVE_DESCRIPTOR_REF_ROW_COUNT];
 extern const uint8_t
     kLoomAmdgpuFp8NativeDescriptorRefRowIndex[LOOM_AMDGPU_FP8_FORMAT_ROW_COUNT]
-                                             [LOOM_SCALAR_TYPE_COUNT_];
-
-extern const loom_amdgpu_fp8_scaled_descriptor_ref_row_t
-    kLoomAmdgpuFp8ScaledDescriptorRefRows
-        [LOOM_AMDGPU_FP8_SCALED_DESCRIPTOR_REF_ROW_COUNT];
-extern const uint8_t
-    kLoomAmdgpuFp8ScaledDescriptorRefRowIndex[LOOM_AMDGPU_FP8_FORMAT_ROW_COUNT]
                                              [LOOM_SCALAR_TYPE_COUNT_];
 
 extern const loom_amdgpu_fp8_decode_plan_descriptor_row_t

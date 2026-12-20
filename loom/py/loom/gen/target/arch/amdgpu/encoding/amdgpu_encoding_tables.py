@@ -868,6 +868,14 @@ def _emit_word_array(words: tuple[int, ...]) -> str:
     return "{" + ", ".join(f"UINT32_C(0x{word:08x})" for word in padded_words) + "}"
 
 
+def _vop3_op_sel_field_id(encodings: tuple[AmdgpuIsaEncoding, ...]) -> int:
+    # The VOP3 half selector has two XML spellings across ISA families.
+    selectors = [field for encoding in encodings if encoding.name == "ENC_VOP3" for field in encoding.fields if field.name in ("OPSEL", "OP_SEL")]
+    if len(selectors) != 1 or _compile_field_ranges(selectors[0].ranges)[1] != 4:
+        raise ValueError("expected one four-bit VOP3 operand selector")
+    return AMDGPU_ENCODING_FIELD_IDS[selectors[0].name]
+
+
 def _emit_source(
     *,
     target: str,
@@ -900,6 +908,7 @@ def _emit_source(
             operand_types,
         ),
     )
+    vop3_op_sel_field_id = _vop3_op_sel_field_id(encodings)
     maximum_format_field_count = max(
         (compiled_format.field_count for compiled_format in compiled_formats),
         default=0,
@@ -1031,6 +1040,7 @@ def _emit_source(
                 f"    .inline_f32_source_count = IREE_ARRAYSIZE(k{table_prefix}InlineF32Sources),",
                 f"    .vector_source_vgpr0 = {vector_source_vgpr0},",
                 f"    .vector_source_vgpr_count = {vector_source_vgpr_count},",
+                f"    .vop3_op_sel_field_id = {vop3_op_sel_field_id},",
                 f"    .formats = k{table_prefix}Formats,",
                 f"    .format_count = IREE_ARRAYSIZE(k{table_prefix}Formats),",
                 f"    .fields = k{table_prefix}Fields,",

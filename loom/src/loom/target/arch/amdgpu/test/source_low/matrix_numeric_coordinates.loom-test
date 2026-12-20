@@ -481,39 +481,33 @@ low.kernel.def target<amdgpu.rdna3.core>(@target) abi_layout({constant_count = 1
   %56 = v_cvt_f32_f16 %49
   %58 = v_cvt_f32_f16_input_high %49
   low.br ^_bb1(%begin: reg<amdgpu.sgpr>, %52: reg<amdgpu.vgpr>, %54: reg<amdgpu.vgpr>, %56: reg<amdgpu.vgpr>, %58: reg<amdgpu.vgpr>)
-^_bb1(%i: reg<amdgpu.sgpr>, %111: reg<amdgpu.vgpr>, %112: reg<amdgpu.vgpr>, %113: reg<amdgpu.vgpr>, %114: reg<amdgpu.vgpr>):
+^_bb1(%i: reg<amdgpu.sgpr>, %100: reg<amdgpu.vgpr>, %101: reg<amdgpu.vgpr>, %102: reg<amdgpu.vgpr>, %103: reg<amdgpu.vgpr>):
   %60 = s_cmp_lt_i32 %i, %count
   low.cond_br %60, ^_bb2, ^_bb3 : reg<amdgpu.scc>
 ^_bb2:
-  %63 = v_add_f32 %111, %111
-  %66 = v_add_f32 %112, %112
-  %69 = v_add_f32 %113, %113
-  %72 = v_add_f32 %114, %114
+  %63 = v_add_f32 %100, %100
+  %66 = v_add_f32 %101, %101
+  %69 = v_add_f32 %102, %102
+  %72 = v_add_f32 %103, %103
   %75 = v_cvt_f16_f32 %63
-  %76 = v_bfe_u32_offset_0_width_inline_low16 %75
+  %76 = v_cvt_f32_f16 %75
   %78 = v_cvt_f16_f32 %66
-  %79 = v_bfe_u32_offset_0_width_inline_low16 %78
-  %80 = v_lshl_add_u32_shift_imm %79, %76, 16
-  %82 = v_cvt_f16_f32 %69
-  %83 = v_bfe_u32_offset_0_width_inline_low16 %82
-  %85 = v_cvt_f16_f32 %72
-  %86 = v_bfe_u32_offset_0_width_inline_low16 %85
-  %87 = v_lshl_add_u32_shift_imm %86, %83, 16
-  %90 = v_cvt_f32_f16 %80
-  %92 = v_cvt_f32_f16_input_high %80
-  %94 = v_cvt_f32_f16 %87
-  %96 = v_cvt_f32_f16_input_high %87
-  %98 = s_add_u32 %i, %unit
-  low.br ^_bb1(%98: reg<amdgpu.sgpr>, %90: reg<amdgpu.vgpr>, %92: reg<amdgpu.vgpr>, %94: reg<amdgpu.vgpr>, %96: reg<amdgpu.vgpr>)
+  %79 = v_cvt_f32_f16 %78
+  %81 = v_cvt_f16_f32 %69
+  %82 = v_cvt_f32_f16 %81
+  %84 = v_cvt_f16_f32 %72
+  %85 = v_cvt_f32_f16 %84
+  %87 = s_add_u32 %i, %unit
+  low.br ^_bb1(%87: reg<amdgpu.sgpr>, %76: reg<amdgpu.vgpr>, %79: reg<amdgpu.vgpr>, %82: reg<amdgpu.vgpr>, %85: reg<amdgpu.vgpr>)
 ^_bb3:
-  %104 = v_cvt_f16_f32 %111
-  global_store_short_saddr %37, %104, %output_view
-  %106 = v_cvt_f16_f32 %112
-  global_store_short_saddr %37, %106, %output_view {offset = 8}
-  %108 = v_cvt_f16_f32 %113
-  global_store_short_saddr %37, %108, %output_view {offset = 16}
-  %110 = v_cvt_f16_f32 %114
-  global_store_short_saddr %37, %110, %output_view {offset = 24}
+  %93 = v_cvt_f16_f32 %100
+  global_store_short_saddr %37, %93, %output_view
+  %95 = v_cvt_f16_f32 %101
+  global_store_short_saddr %37, %95, %output_view {offset = 8}
+  %97 = v_cvt_f16_f32 %102
+  global_store_short_saddr %37, %97, %output_view {offset = 16}
+  %99 = v_cvt_f16_f32 %103
+  global_store_short_saddr %37, %99, %output_view {offset = 24}
   return
 }
 

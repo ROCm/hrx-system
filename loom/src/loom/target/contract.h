@@ -220,6 +220,12 @@ typedef struct loom_target_vector_packet_policy_t {
   // Optional per-invocation unit limit in this class at full residency.
   uint32_t (*register_unit_limit)(const loom_target_facts_t* target_facts,
                                   uint16_t register_class);
+  // Native carrier width for narrowing directly from a uniform load. It
+  // fits both element types and covers at least one result transfer. Zero
+  // or NULL leaves the partition to the ordinary transfer budget.
+  uint16_t (*conversion_load_lanes)(
+      const loom_low_descriptor_set_t* descriptors, loom_scalar_type_t input,
+      loom_scalar_type_t result);
   // Costly result elements indexed by vector operation ordinal, or NULL.
   // These suppress optional splitting beyond the static component budget.
   const loom_scalar_type_set_t* costly_vector_elements;

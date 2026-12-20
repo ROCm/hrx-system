@@ -125,27 +125,15 @@ low.kernel.def target<amdgpu.gfx11.generic.core>(@target) abi_layout({constant_c
   %68 = v_sub_f32 %56, %60
   %69 = v_add_f32 %58, %62
   %70 = v_sub_f32 %58, %62
-  %73 = v_cvt_f16_f32 %63
-  %74 = v_bfe_u32_offset_0_width_inline_low16 %73
-  %76 = v_cvt_f16_f32 %65
-  %77 = v_bfe_u32_offset_0_width_inline_low16 %76
-  %78 = v_lshl_add_u32_shift_imm %77, %74, 16
-  %80 = v_cvt_f16_f32 %67
-  %81 = v_bfe_u32_offset_0_width_inline_low16 %80
-  %83 = v_cvt_f16_f32 %69
-  %84 = v_bfe_u32_offset_0_width_inline_low16 %83
-  %85 = v_lshl_add_u32_shift_imm %84, %81, 16
-  %87 = v_cvt_f16_f32 %64
-  %88 = v_bfe_u32_offset_0_width_inline_low16 %87
-  %90 = v_cvt_f16_f32 %66
-  %91 = v_bfe_u32_offset_0_width_inline_low16 %90
-  %92 = v_lshl_add_u32_shift_imm %91, %88, 16
-  %94 = v_cvt_f16_f32 %68
-  %95 = v_bfe_u32_offset_0_width_inline_low16 %94
-  %97 = v_cvt_f16_f32 %70
-  %98 = v_bfe_u32_offset_0_width_inline_low16 %97
-  %99 = v_lshl_add_u32_shift_imm %98, %95, 16
-  %result = concat(%78, %85, %92, %99) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x4>
+  %74 = v_cvt_f16_f32 %63
+  %75 = v_cvt_f16_f32_output_high %74, %65
+  %78 = v_cvt_f16_f32 %67
+  %79 = v_cvt_f16_f32_output_high %78, %69
+  %82 = v_cvt_f16_f32 %64
+  %83 = v_cvt_f16_f32_output_high %82, %66
+  %86 = v_cvt_f16_f32 %68
+  %87 = v_cvt_f16_f32_output_high %86, %70
+  %result = concat(%75, %79, %83, %87) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x4>
   global_store_b128_saddr %20, %result, %output_view
   return
 }

@@ -134,22 +134,23 @@ loom_amdgpu_fragment_publication_add_conversions(
   uint32_t pack_u16_count = low_u16_pair_count;
   if (query->payload_form ==
       LOOM_AMDGPU_FRAGMENT_MEMORY_PAYLOAD_FORM_STORE_NARROW_F32_TO_F16) {
-    if (!loom_amdgpu_fragment_publication_add_descriptor(
-            query, LOOM_AMDGPU_DESCRIPTOR_REF_V_CVT_F16_F32,
-            converted_lane_count, inout_cost)) {
-      return false;
-    }
-    if (pair_count != 0) {
-      if (loom_amdgpu_descriptor_set_has_ref(
-              descriptor_set, LOOM_AMDGPU_DESCRIPTOR_REF_V_PACK_B32_F16)) {
-        if (!loom_amdgpu_fragment_publication_add_descriptor(
-                query, LOOM_AMDGPU_DESCRIPTOR_REF_V_PACK_B32_F16, pair_count,
-                inout_cost)) {
-          return false;
-        }
-      } else {
-        pack_u16_count += pair_count;
+    uint32_t lane_round_count = scalar_lane_count;
+    loom_amdgpu_descriptor_ref_t pair =
+        LOOM_AMDGPU_DESCRIPTOR_REF_V_CVT_PK_F16_F32;
+    if (!loom_amdgpu_descriptor_set_has_ref(descriptor_set, pair)) {
+      lane_round_count += pair_count;
+      pair = LOOM_AMDGPU_DESCRIPTOR_REF_V_CVT_F16_F32_OUTPUT_HIGH;
+      if (!loom_amdgpu_descriptor_set_has_ref(descriptor_set, pair)) {
+        lane_round_count += pair_count;
+        pair = LOOM_AMDGPU_DESCRIPTOR_REF_V_PACK_B32_F16;
       }
+    }
+    if (!loom_amdgpu_fragment_publication_add_descriptor(
+            query, LOOM_AMDGPU_DESCRIPTOR_REF_V_CVT_F16_F32, lane_round_count,
+            inout_cost) ||
+        !loom_amdgpu_fragment_publication_add_descriptor(
+            query, pair, pair_count, inout_cost)) {
+      return false;
     }
   } else {
     bf16_lane_count = scalar_lane_count;

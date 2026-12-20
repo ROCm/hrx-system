@@ -240,7 +240,7 @@ loom_amdgpu_emit_fragment_memory_crosslane_packed_b16_prepare_store(
     IREE_RETURN_IF_ERROR(loom_amdgpu_emit_fragment_memory_apply_f32_scale(
         context, source_op, low_source_register, low_scale, vgpr_type,
         &low_source_register));
-    IREE_RETURN_IF_ERROR(loom_amdgpu_emit_f32_to_bf16_lane_with_descriptors(
+    IREE_RETURN_IF_ERROR(loom_amdgpu_emit_f32_to_bf16_lane(
         context, source_op, pre_narrow_bf16_descriptors, low_source_register,
         plan->narrowed_result.round_numeric_flags, vgpr_type,
         &low_source_register));
@@ -269,12 +269,6 @@ loom_amdgpu_emit_fragment_memory_flush_crosslane_packed_b16_stores(
   if (pending_store_count == 0) {
     return iree_ok_status();
   }
-  const loom_low_lower_resolved_descriptor_t* pack_u16_descriptor =
-      iree_any_bit_set(float16_pack_descriptors->flags,
-                       LOOM_AMDGPU_FLOAT16_PACK_DESCRIPTOR_FLAG_HAS_PACK_U16)
-          ? &float16_pack_descriptors->pack_u16_descriptor
-          : NULL;
-
   loom_value_id_t low_saved_exec = LOOM_VALUE_ID_INVALID;
   IREE_RETURN_IF_ERROR(loom_amdgpu_emit_fragment_memory_saveexec(
       context, source_op, low_publishing_lane_mask, mask_type,
@@ -304,14 +298,14 @@ loom_amdgpu_emit_fragment_memory_flush_crosslane_packed_b16_stores(
         }
         if (plan->payload_form ==
             LOOM_AMDGPU_FRAGMENT_MEMORY_PAYLOAD_FORM_STORE_NARROW_F32_TO_F16) {
-          status = loom_amdgpu_emit_f32_pair_to_packed_f16_with_descriptors(
+          status = loom_amdgpu_emit_f32_pair_to_packed_f16(
               context, source_op, float16_pack_descriptors, low_source_register,
               low_paired_source_register, vgpr_type, &low_payload_packet);
         } else {
           IREE_ASSERT_EQ(
               plan->payload_form,
               LOOM_AMDGPU_FRAGMENT_MEMORY_PAYLOAD_FORM_STORE_NARROW_F32_TO_BF16);
-          status = loom_amdgpu_emit_f32_pair_to_packed_bf16_with_descriptors(
+          status = loom_amdgpu_emit_f32_pair_to_packed_bf16(
               context, source_op, float16_pack_descriptors, low_source_register,
               low_paired_source_register,
               plan->narrowed_result.round_numeric_flags, vgpr_type,
@@ -320,7 +314,7 @@ loom_amdgpu_emit_fragment_memory_flush_crosslane_packed_b16_stores(
         break;
       case LOOM_AMDGPU_FRAGMENT_MEMORY_PENDING_STORE_PAYLOAD_FORM_B16:
         status = loom_amdgpu_emit_packed_u16_lane_pair(
-            context, source_op, pack_u16_descriptor,
+            context, source_op, &float16_pack_descriptors->pack_u16,
             pending_store->low_source_register,
             pending_store->low_paired_source_register, vgpr_type,
             &low_payload_packet);
@@ -528,9 +522,7 @@ iree_status_t loom_amdgpu_lower_vector_fragment_store(
         plan->payload_form ==
             LOOM_AMDGPU_FRAGMENT_MEMORY_PAYLOAD_FORM_STORE_NARROW_F32_TO_BF16 &&
         plan->narrowed_result.round_source != LOOM_VALUE_ID_INVALID &&
-        !iree_any_bit_set(
-            float16_pack_descriptors->flags,
-            LOOM_AMDGPU_FLOAT16_PACK_DESCRIPTOR_FLAG_HAS_NATIVE_BF16);
+        float16_pack_descriptors->round_bf16_pair.descriptor == NULL;
     const bool copy_packed_crosslane_sources =
         has_crosslane_packed_b16_store &&
         plan->narrowed_result.packed_source != LOOM_VALUE_ID_INVALID;

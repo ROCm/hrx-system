@@ -85,16 +85,6 @@ loom_amdgpu_vector_storage_numeric_format(
   return fallback_format;
 }
 
-static bool loom_amdgpu_direct_fp8_e8m0_pk8_descriptor_available(
-    const loom_low_descriptor_set_t* descriptor_set,
-    loom_value_fact_numeric_format_flags_t source_format,
-    loom_scalar_type_t result_element_type) {
-  loom_amdgpu_descriptor_ref_t descriptor_ref = LOOM_AMDGPU_DESCRIPTOR_REF_NONE;
-  return loom_amdgpu_fp8_e8m0_pk8_descriptor_ref(
-             source_format, result_element_type, &descriptor_ref) &&
-         loom_amdgpu_descriptor_set_has_ref(descriptor_set, descriptor_ref);
-}
-
 static bool loom_amdgpu_direct_fp8_e8m0_pk8_storage_matches(
     const loom_module_t* module, const loom_value_fact_table_t* fact_table,
     loom_value_id_t source, loom_scalar_type_t source_element_type,
@@ -314,9 +304,12 @@ static bool loom_amdgpu_vector_decode_can_lower_as_fp8_conversion(
               LOOM_AMDGPU_FP8_ENCODED_OPERAND_SCHEMA_KIND_SCALE_E8M0)) {
         return false;
       }
+      const loom_amdgpu_scaled_decode_refs_t* refs =
+          loom_amdgpu_scaled_decode_refs(descriptor_source_format,
+                                         result_element_type);
       const bool can_use_direct_pk8 =
-          loom_amdgpu_direct_fp8_e8m0_pk8_descriptor_available(
-              descriptor_set, descriptor_source_format, result_element_type) &&
+          refs &&
+          loom_amdgpu_descriptor_set_has_ref(descriptor_set, refs->pk8) &&
           loom_amdgpu_direct_fp8_e8m0_pk8_storage_matches(
               module, fact_table, source, source_element_type,
               source_lane_count);
@@ -477,6 +470,47 @@ loom_amdgpu_vector_16bit_float_conversion_kind(loom_op_kind_t op_kind) {
 
 static bool loom_amdgpu_scalar_type_is_fp8(loom_scalar_type_t type) {
   return type == LOOM_SCALAR_TYPE_F8E4M3 || type == LOOM_SCALAR_TYPE_F8E5M2;
+}
+
+// When widening is the sole observer of a software narrowing, packing adds
+// a dependency between otherwise independent lanes. Demand the original F32
+// operand so storage planning can elide the intermediate packed result.
+static void loom_amdgpu_select_unpacked_float_rounding(
+    const loom_module_t* module, const loom_value_fact_table_t* fact_table,
+    const loom_low_descriptor_set_t* descriptor_set, const loom_op_t* widen,
+    loom_amdgpu_vector_16bit_float_conversion_plan_t* plan) {
+  const loom_value_t* value = loom_module_value(module, plan->source);
+  if (value->use_count != 1 || loom_value_is_block_arg(value)) {
+    return;
+  }
+  const loom_op_t* narrow = loom_value_def_op(value);
+  if (!narrow || !loom_vector_fptrunc_isa(narrow) ||
+      narrow->parent_block != widen->parent_block) {
+    return;
+  }
+  const loom_value_id_t input = loom_vector_fptrunc_input(narrow);
+  if (loom_type_element_type(loom_module_value_type(module, input)) !=
+      LOOM_SCALAR_TYPE_F32) {
+    return;
+  }
+  const loom_amdgpu_descriptor_ref_t native_pair =
+      plan->source_element_type == LOOM_SCALAR_TYPE_F16
+          ? LOOM_AMDGPU_DESCRIPTOR_REF_V_CVT_PK_F16_F32
+          : LOOM_AMDGPU_DESCRIPTOR_REF_V_CVT_PK_BF16_F32;
+  if (loom_amdgpu_descriptor_set_has_ref(descriptor_set, native_pair)) {
+    return;
+  }
+  const loom_value_facts_t facts =
+      loom_value_fact_table_lookup(fact_table, input);
+  if (loom_value_facts_is_exact_float_type(facts, plan->source_element_type)) {
+    return;
+  }
+  plan->strategy_kind =
+      LOOM_AMDGPU_VECTOR_FLOAT_CONVERSION_STRATEGY_ROUND_LANES;
+  plan->strategy.round_numeric_flags =
+      loom_value_facts_is_not_nan(facts) ? LOOM_VALUE_FACT_NOT_NAN : 0;
+  plan->storage_source = input;
+  plan->storage_register_count = plan->lane_count;
 }
 
 static iree_status_t
@@ -668,16 +702,18 @@ loom_amdgpu_vector_16bit_float_conversion_plan_from_accepted_op(
         const bool is_origin_fp8 =
             origin_element_type == LOOM_SCALAR_TYPE_F8E4M3 ||
             origin_element_type == LOOM_SCALAR_TYPE_F8E5M2;
-        const loom_low_lower_resolved_descriptor_t* scale_descriptor = NULL;
+        const loom_amdgpu_scaled_decode_refs_t* scaled = NULL;
         if (is_origin_fp8) {
           const loom_value_fact_numeric_format_flags_t origin_format =
               loom_amdgpu_vector_storage_numeric_format(
                   fact_table, lane_origin.source_value_id,
                   loom_numeric_format_from_scalar_type(origin_element_type));
-          IREE_RETURN_IF_ERROR(loom_amdgpu_get_fp8_scalef32_descriptor(
-              context, origin_format, result_element_type, &scale_descriptor));
+          scaled = loom_amdgpu_scaled_decode_refs(origin_format,
+                                                  result_element_type);
         }
-        if (scale_descriptor != NULL &&
+        if (scaled &&
+            loom_amdgpu_descriptor_set_has_ref(descriptor_set,
+                                               scaled->pair[0]) &&
             loom_amdgpu_type_is_extf_packed_float_vector(
                 origin_source_type, origin_element_type, &origin_lane_count,
                 &origin_register_count) &&
@@ -784,6 +820,10 @@ loom_amdgpu_vector_16bit_float_conversion_plan_from_accepted_op(
   if (fp8_encode == NULL &&
       loom_amdgpu_scalar_type_is_fp8(source_element_type)) {
     loom_amdgpu_select_vector_fp8_decode_plan(context, out_plan);
+  } else if (kind == LOOM_AMDGPU_VECTOR_16BIT_FLOAT_CONVERSION_KIND_EXTF &&
+             storage_source == source) {
+    loom_amdgpu_select_unpacked_float_rounding(
+        module, fact_table, descriptor_set, source_op, out_plan);
   } else if (source_element_type == LOOM_SCALAR_TYPE_F32 &&
              result_element_type == LOOM_SCALAR_TYPE_BF16) {
     if (loom_amdgpu_descriptor_set_has_ref(
@@ -830,6 +870,11 @@ loom_amdgpu_vector_16bit_float_conversion_plan_from_accepted_op(
         loom_value_facts_is_exact_float_type(content_facts,
                                              LOOM_SCALAR_TYPE_F16)) {
       out_plan->strategy.f16_pack_kind = LOOM_AMDGPU_F16_PACK_KIND_EXACT_NATIVE;
+    } else if (source_lane_count > 1 &&
+               loom_amdgpu_descriptor_set_has_ref(
+                   descriptor_set,
+                   LOOM_AMDGPU_DESCRIPTOR_REF_V_CVT_PK_F16_F32)) {
+      out_plan->strategy.f16_pack_kind = LOOM_AMDGPU_F16_PACK_KIND_NATIVE;
     } else {
       out_plan->strategy.f16_pack_kind = LOOM_AMDGPU_F16_PACK_KIND_ROUND;
     }
@@ -921,6 +966,16 @@ iree_status_t loom_amdgpu_finalize_vector_16bit_float_conversion_plan(
 iree_string_view_t loom_amdgpu_vector_16bit_float_conversion_plan_key(
     const loom_amdgpu_vector_16bit_float_conversion_plan_t* plan) {
   if (plan->strategy_kind ==
+      LOOM_AMDGPU_VECTOR_FLOAT_CONVERSION_STRATEGY_ROUND_LANES) {
+    return plan->source_element_type == LOOM_SCALAR_TYPE_F16
+               ? IREE_SV(
+                     "amdgpu.vector_16bit_float_conversion.strategy.round_"
+                     "through_f16")
+               : IREE_SV(
+                     "amdgpu.vector_16bit_float_conversion.strategy.round_"
+                     "through_bf16");
+  }
+  if (plan->strategy_kind ==
       LOOM_AMDGPU_VECTOR_FLOAT_CONVERSION_STRATEGY_FP4_DECODE) {
     return loom_amdgpu_fp4_decode_plan_key(plan);
   }
@@ -963,6 +1018,11 @@ iree_string_view_t loom_amdgpu_vector_16bit_float_conversion_plan_key(
               "amdgpu.vector_16bit_float_conversion.strategy."
               "f32_to_packed_f16_exact_native");
         }
+        if (plan->strategy.f16_pack_kind == LOOM_AMDGPU_F16_PACK_KIND_NATIVE) {
+          return IREE_SV(
+              "amdgpu.vector_16bit_float_conversion.strategy."
+              "f32_to_packed_f16_native");
+        }
         return IREE_SV(
             "amdgpu.vector_16bit_float_conversion.strategy.f32_to_packed_f16");
       default:
@@ -995,6 +1055,39 @@ iree_string_view_t loom_amdgpu_vector_16bit_float_conversion_plan_key(
   return iree_string_view_empty();
 }
 
+static iree_status_t loom_amdgpu_round_float_lanes(
+    loom_low_lower_context_t* context, const loom_op_t* source_op,
+    const loom_amdgpu_vector_16bit_float_conversion_plan_t* plan,
+    loom_value_id_t low_source, loom_type_t source_lane_type,
+    loom_type_t result_lane_type) {
+  const loom_amdgpu_float16_pack_descriptors_t* descriptors = NULL;
+  IREE_RETURN_IF_ERROR(
+      loom_amdgpu_get_float16_pack_descriptors(context, &descriptors));
+  loom_value_id_t lanes[LOOM_AMDGPU_MAX_SCALARIZED_32BIT_LANES];
+  for (uint32_t i = 0; i < plan->lane_count; ++i) {
+    loom_value_id_t input = LOOM_VALUE_ID_INVALID;
+    IREE_RETURN_IF_ERROR(loom_amdgpu_extract_low_register_unit(
+        context, source_op, low_source, plan->storage_register_count, i,
+        source_lane_type, &input));
+    loom_value_id_t rounded = LOOM_VALUE_ID_INVALID;
+    if (plan->source_element_type == LOOM_SCALAR_TYPE_F16) {
+      IREE_RETURN_IF_ERROR(loom_amdgpu_emit_f32_to_f16_lane(
+          context, source_op, descriptors, input, result_lane_type, &rounded));
+      IREE_RETURN_IF_ERROR(loom_amdgpu_emit_vgpr_unary(
+          context, source_op, LOOM_AMDGPU_DESCRIPTOR_REF_V_CVT_F32_F16, rounded,
+          result_lane_type, &lanes[i]));
+    } else {
+      IREE_RETURN_IF_ERROR(loom_amdgpu_emit_f32_to_bf16_lane(
+          context, source_op, descriptors, input,
+          plan->strategy.round_numeric_flags, result_lane_type, &rounded));
+      IREE_RETURN_IF_ERROR(loom_amdgpu_extract_bf16_register_lane_as_f32_bits(
+          context, source_op, rounded, 0, result_lane_type, &lanes[i]));
+    }
+  }
+  return loom_amdgpu_bind_low_register_range(context, source_op, plan->result,
+                                             lanes, plan->lane_count);
+}
+
 static iree_status_t loom_amdgpu_lower_vector_16bit_float_extf(
     loom_low_lower_context_t* context, const loom_op_t* source_op,
     const loom_amdgpu_vector_16bit_float_conversion_plan_t* plan) {
@@ -1015,6 +1108,11 @@ static iree_status_t loom_amdgpu_lower_vector_16bit_float_extf(
   loom_type_t result_lane_type = loom_type_none();
   IREE_RETURN_IF_ERROR(loom_amdgpu_make_vgpr_type(context, &result_lane_type));
 
+  if (plan->strategy_kind ==
+      LOOM_AMDGPU_VECTOR_FLOAT_CONVERSION_STRATEGY_ROUND_LANES) {
+    return loom_amdgpu_round_float_lanes(context, source_op, plan, low_source,
+                                         source_lane_type, result_lane_type);
+  }
   if (loom_amdgpu_scalar_type_is_fp8(plan->source_element_type)) {
     return loom_amdgpu_lower_vector_fp8_conversion(context, source_op, plan,
                                                    low_source, source_lane_type,
@@ -1051,47 +1149,34 @@ static iree_status_t loom_amdgpu_lower_vector_f32_to_packed_f16(
     loom_type_t lane_type) {
   const loom_amdgpu_f16_pack_kind_t pack_kind = plan->strategy.f16_pack_kind;
   const loom_amdgpu_float16_pack_descriptors_t* descriptors = NULL;
-  if (pack_kind == LOOM_AMDGPU_F16_PACK_KIND_EXACT_NATIVE) {
-    IREE_RETURN_IF_ERROR(
-        loom_amdgpu_get_float16_pack_descriptors(context, &descriptors));
-  }
+  IREE_RETURN_IF_ERROR(
+      loom_amdgpu_get_float16_pack_descriptors(context, &descriptors));
   loom_value_id_t
       packed_registers[LOOM_AMDGPU_MAX_PACKED_16BIT_FLOAT_REGISTERS];
   for (uint32_t register_index = 0;
        register_index < plan->result_register_count; ++register_index) {
     const uint32_t lane_base = register_index * 2u;
+    loom_value_id_t low_source_lane = LOOM_VALUE_ID_INVALID;
+    IREE_RETURN_IF_ERROR(loom_amdgpu_extract_low_register_unit(
+        context, source_op, low_source, plan->source_register_count, lane_base,
+        source_lane_type, &low_source_lane));
+    loom_value_id_t high_source_lane = LOOM_VALUE_ID_INVALID;
+    if (lane_base + 1u < plan->lane_count) {
+      IREE_RETURN_IF_ERROR(loom_amdgpu_extract_low_register_unit(
+          context, source_op, low_source, plan->source_register_count,
+          lane_base + 1u, source_lane_type, &high_source_lane));
+    }
     if (pack_kind == LOOM_AMDGPU_F16_PACK_KIND_EXACT_NATIVE) {
-      loom_value_id_t low_source_lane = LOOM_VALUE_ID_INVALID;
-      IREE_RETURN_IF_ERROR(loom_amdgpu_extract_low_register_unit(
-          context, source_op, low_source, plan->source_register_count,
-          lane_base, source_lane_type, &low_source_lane));
-      loom_value_id_t high_source_lane = low_source_lane;
-      if (lane_base + 1u < plan->lane_count) {
-        IREE_RETURN_IF_ERROR(loom_amdgpu_extract_low_register_unit(
-            context, source_op, low_source, plan->source_register_count,
-            lane_base + 1u, source_lane_type, &high_source_lane));
-      }
-      IREE_RETURN_IF_ERROR(
-          loom_amdgpu_emit_exact_f32_pair_to_packed_f16_with_descriptors(
-              context, source_op, descriptors, low_source_lane,
-              high_source_lane, lane_type, &packed_registers[register_index]));
-      continue;
+      IREE_RETURN_IF_ERROR(loom_amdgpu_emit_exact_f32_pair_to_packed_f16(
+          context, source_op, descriptors, low_source_lane,
+          high_source_lane != LOOM_VALUE_ID_INVALID ? high_source_lane
+                                                    : low_source_lane,
+          lane_type, &packed_registers[register_index]));
+    } else {
+      IREE_RETURN_IF_ERROR(loom_amdgpu_emit_f32_pair_to_packed_f16(
+          context, source_op, descriptors, low_source_lane, high_source_lane,
+          lane_type, &packed_registers[register_index]));
     }
-
-    loom_value_id_t packed = LOOM_VALUE_ID_INVALID;
-    for (uint32_t register_lane = 0; register_lane < 2u; ++register_lane) {
-      const uint32_t lane_index = lane_base + register_lane;
-      if (lane_index >= plan->lane_count) {
-        break;
-      }
-      loom_value_id_t source_lane = LOOM_VALUE_ID_INVALID;
-      IREE_RETURN_IF_ERROR(loom_amdgpu_extract_low_register_unit(
-          context, source_op, low_source, plan->source_register_count,
-          lane_index, source_lane_type, &source_lane));
-      IREE_RETURN_IF_ERROR(loom_amdgpu_pack_f32_lane_to_f16_register(
-          context, source_op, source_lane, register_lane, lane_type, &packed));
-    }
-    packed_registers[register_index] = packed;
   }
 
   return loom_amdgpu_bind_low_register_range(context, source_op, plan->result,
@@ -1139,27 +1224,25 @@ static iree_status_t loom_amdgpu_lower_vector_f32_to_packed_bf16(
             context, source_op, source_lane, high_source_lane, lane_type,
             &packed_registers[register_index]));
       } else {
-        IREE_RETURN_IF_ERROR(
-            loom_amdgpu_emit_f32_pair_to_packed_bf16_with_descriptors(
-                context, source_op, descriptors, source_lane, high_source_lane,
-                source_flags, lane_type, &packed_registers[register_index]));
+        IREE_RETURN_IF_ERROR(loom_amdgpu_emit_f32_pair_to_packed_bf16(
+            context, source_op, descriptors, source_lane, high_source_lane,
+            source_flags, lane_type, &packed_registers[register_index]));
       }
     } else if (pack_kind == LOOM_AMDGPU_BF16_PACK_KIND_NATIVE) {
       loom_value_id_t zero_lane = LOOM_VALUE_ID_INVALID;
       IREE_RETURN_IF_ERROR(loom_amdgpu_emit_const_u32(
           context, source_op, LOOM_AMDGPU_DESCRIPTOR_REF_V_MOV_B32, 0,
           lane_type, &zero_lane));
-      IREE_RETURN_IF_ERROR(
-          loom_amdgpu_emit_f32_pair_to_packed_bf16_with_descriptors(
-              context, source_op, descriptors, source_lane, zero_lane,
-              source_flags, lane_type, &packed_registers[register_index]));
+      IREE_RETURN_IF_ERROR(loom_amdgpu_emit_f32_pair_to_packed_bf16(
+          context, source_op, descriptors, source_lane, zero_lane, source_flags,
+          lane_type, &packed_registers[register_index]));
     } else if (pack_kind == LOOM_AMDGPU_BF16_PACK_KIND_EXACT ||
                pack_kind == LOOM_AMDGPU_BF16_PACK_KIND_EXACT_PERMUTE) {
       IREE_RETURN_IF_ERROR(loom_amdgpu_emit_exact_f32_to_bf16_lane(
           context, source_op, source_lane, lane_type,
           &packed_registers[register_index]));
     } else {
-      IREE_RETURN_IF_ERROR(loom_amdgpu_emit_f32_to_bf16_lane_with_descriptors(
+      IREE_RETURN_IF_ERROR(loom_amdgpu_emit_f32_to_bf16_lane(
           context, source_op, descriptors, source_lane, source_flags, lane_type,
           &packed_registers[register_index]));
     }

@@ -6051,16 +6051,12 @@ def _v_cvt_f32_f16_overlay() -> AmdgpuDescriptorOverlay:
     )
 
 
-def _v_cvt_f32_f16_input_high_overlay(
-    *, op_sel_field: str = "OP_SEL"
-) -> AmdgpuDescriptorOverlay:
-    return AmdgpuDescriptorOverlay(
+def _v_cvt_f32_f16_input_high_overlay() -> AmdgpuDescriptorOverlay:
+    return replace(
+        _v_cvt_f32_f16_overlay(),
         descriptor_key="amdgpu.v_cvt_f32_f16.input_high",
-        instruction_name="V_CVT_F32_F16",
         mnemonic="v_cvt_f32_f16_input_high",
-        encoding_name="ENC_VOP3",
         semantic_tag="convert.float.f16.high.f32",
-        schedule_class=_SCHEDULE_VALU,
         operands=(
             AmdgpuOperandOverlay("VDST", _vgpr_result()),
             AmdgpuOperandOverlay(
@@ -6070,15 +6066,12 @@ def _v_cvt_f32_f16_input_high_overlay(
         asm_forms=_asm(
             results=("dst",),
             operands=("input",),
-            native_assembly_mnemonic="v_cvt_f32_f16_e64",
+            native_assembly_mnemonic="v_cvt_f32_f16",
             native_assembly_values=(
                 _native_result("dst"),
                 _native_register_part("input"),
             ),
         ),
-        fixed_encoding_fields=((op_sel_field, 1),),
-        constraints=_REMATERIALIZABLE_RESULT_CONSTRAINTS,
-        flags=(DescriptorFlag.DEAD_REMOVABLE,),
     )
 
 
@@ -6095,6 +6088,45 @@ def _v_cvt_f16_f32_overlay() -> AmdgpuDescriptorOverlay:
             AmdgpuOperandOverlay("SRC0", _sgpr_vgpr_operand("input")),
         ),
         flags=(DescriptorFlag.DEAD_REMOVABLE,),
+    )
+
+
+def _preserved_low_half(name: str) -> AmdgpuOperandOverlay:
+    return AmdgpuOperandOverlay(
+        "VDST",
+        Operand(
+            name,
+            OperandRole.OPERAND,
+            (replace(_VGPR_ALT[0], register_part=_REG_PART_VGPR_LOW16),),
+            flags=(OperandFlag.IMPLICIT, OperandFlag.STORAGE_CONTINUATION),
+        ),
+        role_exception_reason="the destination carries the preserved low half",
+    )
+
+
+def _v_cvt_f16_f32_output_high_overlay() -> AmdgpuDescriptorOverlay:
+    return replace(
+        _v_cvt_f16_f32_overlay(),
+        descriptor_key="amdgpu.v_cvt_f16_f32.output_high",
+        mnemonic="v_cvt_f16_f32_output_high",
+        semantic_tag="convert.float.f32.f16.high",
+        operands=(
+            AmdgpuOperandOverlay(
+                "VDST", _vgpr_result(register_part=_REG_PART_VGPR_HIGH16)
+            ),
+            _preserved_low_half("low"),
+            AmdgpuOperandOverlay("SRC0", _sgpr_vgpr_operand("input")),
+        ),
+        constraints=(Constraint(ConstraintKind.TIED, 0, 1),),
+        asm_forms=_asm(
+            results=("dst",),
+            operands=("low", "input"),
+            native_assembly_mnemonic="v_cvt_f16_f32",
+            native_assembly_values=(
+                _native_register_part("dst"),
+                _native_operand("input"),
+            ),
+        ),
     )
 
 
@@ -6222,14 +6254,8 @@ def _v_cvt_pk_f16_packed8_overlay(
     )
 
 
-# VOP3 stores byte_sel's two logical selector bits in reversed OPSEL bit order.
+# Single-lane VOP3 byte_sel encodes the halfword first, then the byte.
 _PACKED8_BYTE_SELECTOR_OPSEL_VALUES = (0, 2, 1, 3)
-_PACKED8_BYTE_SELECTOR_OP_SEL_LITERALS = (
-    "",
-    "op_sel:[0,1,0]",
-    "op_sel:[1,0,0]",
-    "op_sel:[1,1,0]",
-)
 
 
 def _v_cvt_f32_packed8_byte_overlay(
@@ -6404,12 +6430,17 @@ def _v_cvt_scalef32_pk_packed8_overlay(
     source_type: str,
     target_type: str,
     result_units: int,
+    pair_selector: int,
     byte_selector: int,
 ) -> AmdgpuDescriptorOverlay:
     descriptor_suffix = "" if byte_selector == 0 else f".byte{byte_selector}"
     mnemonic_suffix = "" if byte_selector == 0 else f"_byte{byte_selector}"
-    semantic_suffix = "" if byte_selector == 0 else f".byte{byte_selector}"
     native_assembly_mnemonic = f"v_cvt_scalef32_pk_{target_type}_{source_type}"
+    modifiers = (
+        (_native_literal(f"op_sel:[{pair_selector & 1},{pair_selector >> 1},0]"),)
+        if pair_selector
+        else ()
+    )
     return AmdgpuDescriptorOverlay(
         descriptor_key=(
             f"amdgpu.v_cvt_scalef32_pk_{target_type}_{source_type}"
@@ -6421,7 +6452,7 @@ def _v_cvt_scalef32_pk_packed8_overlay(
         mnemonic=f"{native_assembly_mnemonic}{mnemonic_suffix}",
         encoding_name="ENC_VOP3",
         semantic_tag=(
-            f"convert.scale.float.{source_type}.ocpx2{semantic_suffix}.{target_type}x2"
+            f"convert.scale.float.{source_type}.ocpx2{descriptor_suffix}.{target_type}x2"
         ),
         schedule_class=_SCHEDULE_VALU,
         operands=(
@@ -6437,11 +6468,7 @@ def _v_cvt_scalef32_pk_packed8_overlay(
             ),
             AmdgpuOperandOverlay("SRC1", _sgpr_vgpr_operand("scale")),
         ),
-        fixed_encoding_fields=(
-            (("OP_SEL", _PACKED8_BYTE_SELECTOR_OPSEL_VALUES[byte_selector]),)
-            if byte_selector != 0
-            else ()
-        ),
+        fixed_encoding_fields=(("OP_SEL", pair_selector),) if pair_selector else (),
         asm_forms=_asm(
             native_assembly_mnemonic=(
                 native_assembly_mnemonic if byte_selector != 0 else None
@@ -6452,15 +6479,7 @@ def _v_cvt_scalef32_pk_packed8_overlay(
                 _native_result("dst"),
                 _native_operand("input"),
                 _native_operand("scale"),
-                *(
-                    (
-                        _native_literal(
-                            _PACKED8_BYTE_SELECTOR_OP_SEL_LITERALS[byte_selector]
-                        ),
-                    )
-                    if byte_selector != 0
-                    else ()
-                ),
+                *modifiers,
             ),
         ),
         flags=(DescriptorFlag.DEAD_REMOVABLE,),
@@ -6583,28 +6602,7 @@ def _v_cvt_pk_packed8_encode_overlay(
     else:
         raise ValueError(f"unsupported packed8 encode source type '{source_type}'")
 
-    accumulator_operands = (
-        (
-            AmdgpuOperandOverlay(
-                "VDST",
-                Operand(
-                    "acc",
-                    OperandRole.OPERAND,
-                    (replace(_VGPR_ALT[0], register_part=_REG_PART_VGPR_LOW16),),
-                    flags=(
-                        OperandFlag.IMPLICIT,
-                        OperandFlag.STORAGE_CONTINUATION,
-                    ),
-                ),
-                role_exception_reason=(
-                    "the encoded destination register carries the untouched "
-                    "packed byte pair"
-                ),
-            ),
-        )
-        if is_high_result
-        else ()
-    )
+    accumulator_operands = (_preserved_low_half("acc"),) if is_high_result else ()
     return AmdgpuDescriptorOverlay(
         descriptor_key=(
             f"amdgpu.v_cvt_pk_{target_type}_{source_type}."
@@ -6695,10 +6693,12 @@ def _v_cvt_f16_packed8_byte_overlays(
 
 
 def _v_cvt_scalef32_pk_packed8_overlays() -> tuple[AmdgpuDescriptorOverlay, ...]:
+    # SCALEF32_PK indexes pairs directly. OP_SEL[1:0] selects one of
+    # four FP4 bytes, while OP_SEL[0] selects one of two FP8 halfwords.
     return tuple(
-        _v_cvt_scalef32_pk_packed8_overlay(*row, byte_selector)
-        for row in _SCALEF32_PK_PACKED8_ROWS
-        for byte_selector in range(4)
+        _v_cvt_scalef32_pk_packed8_overlay(source, target, units, pair, byte)
+        for source, target, units in _SCALEF32_PK_PACKED8_ROWS
+        for pair, byte in enumerate(range(0, 4, 1 if source == "fp4" else 2))
     )
 
 
@@ -6815,20 +6815,23 @@ def _v_cvt_pk_u16_u32_dpp16_overlay() -> AmdgpuDescriptorOverlay:
     )
 
 
-def _v_cvt_pk_bf16_f32_overlay() -> AmdgpuDescriptorOverlay:
-    return AmdgpuDescriptorOverlay(
-        descriptor_key="amdgpu.v_cvt_pk_bf16_f32",
-        instruction_name="V_CVT_PK_BF16_F32",
-        mnemonic="v_cvt_pk_bf16_f32",
-        encoding_name="ENC_VOP3",
-        semantic_tag="convert.float.f32.bf16x2",
-        schedule_class=_SCHEDULE_VALU,
-        operands=(
-            AmdgpuOperandOverlay("VDST", _vgpr_result()),
-            AmdgpuOperandOverlay("SRC0", _sgpr_vgpr_operand("low")),
-            AmdgpuOperandOverlay("SRC1", _sgpr_vgpr_operand("high")),
-        ),
-        flags=(DescriptorFlag.DEAD_REMOVABLE,),
+def _v_cvt_pk_float16_f32_overlays() -> tuple[AmdgpuDescriptorOverlay, ...]:
+    return tuple(
+        AmdgpuDescriptorOverlay(
+            descriptor_key=f"amdgpu.v_cvt_pk_{element}_f32",
+            instruction_name=f"V_CVT_PK_{element.upper()}_F32",
+            mnemonic=f"v_cvt_pk_{element}_f32",
+            encoding_name="ENC_VOP3",
+            semantic_tag=f"convert.float.f32.{element}x2",
+            schedule_class=_SCHEDULE_VALU,
+            operands=(
+                AmdgpuOperandOverlay("VDST", _vgpr_result()),
+                AmdgpuOperandOverlay("SRC0", _sgpr_vgpr_operand("low")),
+                AmdgpuOperandOverlay("SRC1", _sgpr_vgpr_operand("high")),
+            ),
+            flags=(DescriptorFlag.DEAD_REMOVABLE,),
+        )
+        for element in ("bf16", "f16")
     )
 
 
@@ -8408,6 +8411,7 @@ __all__ = (
     "_v_cndmask_b32_source_literal_overlay",
     "_v_cndmask_b32_vcc_overlay",
     "_v_cvt_f16_f32_overlay",
+    "_v_cvt_f16_f32_output_high_overlay",
     "_v_cvt_f32_f16_overlay",
     "_v_cvt_f32_f16_input_high_overlay",
     "_v_cvt_f32_i32_overlay",
@@ -8421,7 +8425,7 @@ __all__ = (
     "_v_cvt_f32_u32_overlay",
     "_v_cvt_i32_f32_overlay",
     "_v_cvt_pk_bf16_f32_dpp16_overlay",
-    "_v_cvt_pk_bf16_f32_overlay",
+    "_v_cvt_pk_float16_f32_overlays",
     "_v_cvt_pk_rtz_f16_f32_overlay",
     "_v_cvt_pkrtz_f16_f32_overlay",
     "_v_cvt_f16_packed8_byte_overlays",

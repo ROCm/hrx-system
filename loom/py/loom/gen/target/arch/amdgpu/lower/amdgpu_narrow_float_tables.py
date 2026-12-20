@@ -56,14 +56,6 @@ class _Fp8NativeDescriptorRefRow:
 
 
 @dataclass(frozen=True)
-class _Fp8ScaledDescriptorRefRow:
-    source_format: str
-    result_type: ScalarTypeKind
-    scalef32_pair_descriptor_key: str
-    e8m0_pk8_descriptor_key: str
-
-
-@dataclass(frozen=True)
 class _Fp8FormatRow:
     source_format: str
     keyword: str
@@ -212,7 +204,7 @@ _FP8_DECODE_PLAN_DESCRIPTOR_ROWS = (
     _Fp8DecodePlanDescriptorRow(
         "amdgpu.v_cvt_pk_u16_u32",
         "pack_u16_descriptor",
-        "LOOM_AMDGPU_FP8_DECODE_PLAN_FLAG_HAS_PACK_U16",
+        "LOOM_AMDGPU_FP8_DECODE_PLAN_FLAG_NONE",
     ),
     _Fp8DecodePlanDescriptorRow(
         "amdgpu.v_perm_b32",
@@ -227,7 +219,7 @@ _FP8_DECODE_PLAN_DESCRIPTOR_ROWS = (
     _Fp8DecodePlanDescriptorRow(
         "amdgpu.v_add3_u32.src2_lit",
         "add3_src2_literal_descriptor",
-        "LOOM_AMDGPU_FP8_DECODE_PLAN_FLAG_HAS_ADD3_SRC2_LITERAL",
+        "LOOM_AMDGPU_FP8_DECODE_PLAN_FLAG_NONE",
     ),
     _Fp8DecodePlanDescriptorRow(
         "amdgpu.v_lshl_add_u32.shift_imm",
@@ -352,45 +344,6 @@ _FP8_NATIVE_DESCRIPTOR_REF_ROWS = (
     ),
 )
 
-_FP8_SCALED_DESCRIPTOR_REF_ROWS = (
-    _Fp8ScaledDescriptorRefRow(
-        "LOOM_VALUE_FACT_NUMERIC_FORMAT_F8_E5M2",
-        ScalarTypeKind.F16,
-        "amdgpu.v_cvt_scalef32_pk_f16_bf8.ocp",
-        "amdgpu.v_cvt_scale_pk8_f16_bf8.ocp",
-    ),
-    _Fp8ScaledDescriptorRefRow(
-        "LOOM_VALUE_FACT_NUMERIC_FORMAT_F8_E4M3FN",
-        ScalarTypeKind.F16,
-        "amdgpu.v_cvt_scalef32_pk_f16_fp8.ocp",
-        "amdgpu.v_cvt_scale_pk8_f16_fp8.ocp",
-    ),
-    _Fp8ScaledDescriptorRefRow(
-        "LOOM_VALUE_FACT_NUMERIC_FORMAT_F8_E5M2",
-        ScalarTypeKind.BF16,
-        "amdgpu.v_cvt_scalef32_pk_bf16_bf8.ocp",
-        "amdgpu.v_cvt_scale_pk8_bf16_bf8.ocp",
-    ),
-    _Fp8ScaledDescriptorRefRow(
-        "LOOM_VALUE_FACT_NUMERIC_FORMAT_F8_E4M3FN",
-        ScalarTypeKind.BF16,
-        "amdgpu.v_cvt_scalef32_pk_bf16_fp8.ocp",
-        "amdgpu.v_cvt_scale_pk8_bf16_fp8.ocp",
-    ),
-    _Fp8ScaledDescriptorRefRow(
-        "LOOM_VALUE_FACT_NUMERIC_FORMAT_F8_E5M2",
-        ScalarTypeKind.F32,
-        "amdgpu.v_cvt_scalef32_pk_f32_bf8.ocp",
-        "amdgpu.v_cvt_scale_pk8_f32_bf8.ocp",
-    ),
-    _Fp8ScaledDescriptorRefRow(
-        "LOOM_VALUE_FACT_NUMERIC_FORMAT_F8_E4M3FN",
-        ScalarTypeKind.F32,
-        "amdgpu.v_cvt_scalef32_pk_f32_fp8.ocp",
-        "amdgpu.v_cvt_scale_pk8_f32_fp8.ocp",
-    ),
-)
-
 
 def _generated_header() -> list[str]:
     return [
@@ -411,7 +364,7 @@ def _scalar_type_constant_name(scalar_type: ScalarTypeKind) -> str:
 
 def _validate_unique_source_result_rows(
     table_name: str,
-    rows: Sequence[_Fp8NativeDescriptorRefRow | _Fp8ScaledDescriptorRefRow],
+    rows: Sequence[_Fp8NativeDescriptorRefRow],
 ) -> None:
     seen: set[tuple[str, ScalarTypeKind]] = set()
     duplicates: list[str] = []
@@ -606,39 +559,50 @@ def _fp8_native_descriptor_ref_index_initializer(
     return f"    [{_FP8_FORMAT_INDEX_BY_NAME[row.source_format]}][{_scalar_type_constant_name(row.result_type)}] = {row_index + 1},"
 
 
-def _fp8_scaled_descriptor_ref_initializer(
-    row_index: int,
-    row: _Fp8ScaledDescriptorRefRow,
-    descriptor_ref_key_set: set[str] | None = None,
-) -> str:
-    scalef32_pair_descriptor_ref = required_descriptor_ref_constant_name(
-        "AMDGPU FP8 scaled conversion descriptor table",
-        row.scalef32_pair_descriptor_key,
-        descriptor_ref_key_set,
-    )
-    e8m0_pk8_descriptor_ref = required_descriptor_ref_constant_name(
-        "AMDGPU FP8 scaled conversion descriptor table",
-        row.e8m0_pk8_descriptor_key,
-        descriptor_ref_key_set,
-    )
-    return "\n".join(
+def _scaled_decode_refs(descriptor_ref_key_set: set[str]) -> list[str]:
+    """Indexes native scaled conversions by input format, output type, and source pair."""
+
+    def ref(key: str) -> str:
+        return required_descriptor_ref_constant_name("AMDGPU scaled decode", key, descriptor_ref_key_set)
+
+    formats = (("F4_E2M1", "fp4", 1), ("F8_E4M3FN", "fp8", 2), ("F8_E5M2", "bf8", 2))
+    lines = []
+    for _, source, pair_bytes in formats:
+        lines.append(f"static const loom_amdgpu_scaled_decode_refs_t k{source.title()}ScaledRefs[] = {{")
+        for result in ("f16", "bf16", "f32"):
+            pair = f"amdgpu.v_cvt_scalef32_pk_{result}_{source}.ocp"
+            keys = (pair, *(f"{pair}.byte{i}" for i in range(pair_bytes, 4, pair_bytes)))
+            lines.extend(
+                [
+                    f"    [LOOM_SCALAR_TYPE_{result.upper()} - LOOM_SCALAR_TYPE_F16] = {{",
+                    "        .pair = {",
+                    *(f"            {ref(key)}," for key in keys),
+                    "        },",
+                    f"        .pk8 = {ref(f'amdgpu.v_cvt_scale_pk8_{result}_{source}.ocp')},",
+                    "    },",
+                ]
+            )
+        lines.extend(["};", ""])
+    lines.extend(
         [
-            f"    [{row_index}] = {{",
-            f"        .source_format = {row.source_format},",
-            f"        .result_element_type = {_scalar_type_constant_name(row.result_type)},",
-            "        .scalef32_pair_descriptor_ref =",
-            f"            {scalef32_pair_descriptor_ref},",
-            f"        .e8m0_pk8_descriptor_ref = {e8m0_pk8_descriptor_ref},",
-            "    },",
+            "static_assert(LOOM_SCALAR_TYPE_BF16 == LOOM_SCALAR_TYPE_F16 + 1 &&",
+            "              LOOM_SCALAR_TYPE_F32 == LOOM_SCALAR_TYPE_F16 + 2,",
+            '              "native scaled result types must be contiguous");',
+            "",
+            "const loom_amdgpu_scaled_decode_refs_t* loom_amdgpu_scaled_decode_refs(",
+            "    loom_value_fact_numeric_format_flags_t source_format,",
+            "    loom_scalar_type_t result_element_type) {",
+            "  if (result_element_type < LOOM_SCALAR_TYPE_F16 ||",
+            "      result_element_type > LOOM_SCALAR_TYPE_F32) return NULL;",
+            "  const unsigned column = result_element_type - LOOM_SCALAR_TYPE_F16;",
+            "  switch (source_format) {",
+            *(f"    case LOOM_VALUE_FACT_NUMERIC_FORMAT_{format_name}: return &k{source.title()}ScaledRefs[column];" for format_name, source, _ in formats),
+            "    default: return NULL;",
+            "  }",
+            "}",
         ]
     )
-
-
-def _fp8_scaled_descriptor_ref_index_initializer(
-    row_index: int,
-    row: _Fp8ScaledDescriptorRefRow,
-) -> str:
-    return f"    [{_FP8_FORMAT_INDEX_BY_NAME[row.source_format]}][{_scalar_type_constant_name(row.result_type)}] = {row_index + 1},"
+    return lines
 
 
 def _fp8_subnormal_bf16_payload(row: _Fp8FormatRow, mantissa: int) -> int:
@@ -855,23 +819,6 @@ def _emit_fp8_native_descriptor_ref_rows(
     )
 
 
-def _emit_fp8_scaled_descriptor_ref_rows(
-    rows: Sequence[_Fp8ScaledDescriptorRefRow] = _FP8_SCALED_DESCRIPTOR_REF_ROWS,
-    descriptor_ref_key_set: set[str] | None = None,
-) -> str:
-    known_refs = descriptor_ref_key_set if descriptor_ref_key_set is not None else set(amdgpu_descriptor_ref_keys())
-    _validate_unique_source_result_rows("AMDGPU FP8 scaled conversion descriptor table", rows)
-    return (
-        "\n".join(
-            [
-                *_generated_header(),
-                *(_fp8_scaled_descriptor_ref_initializer(i, row, known_refs) for i, row in enumerate(rows)),
-            ]
-        )
-        + "\n"
-    )
-
-
 def _emit_counts_header() -> str:
     lines = [
         *_generated_header(),
@@ -880,7 +827,6 @@ def _emit_counts_header() -> str:
         "",
         f"#define LOOM_AMDGPU_FP8_FORMAT_ROW_COUNT {len(_FP8_FORMAT_ROWS)}u",
         f"#define LOOM_AMDGPU_FP8_NATIVE_DESCRIPTOR_REF_ROW_COUNT {len(_FP8_NATIVE_DESCRIPTOR_REF_ROWS)}u",
-        f"#define LOOM_AMDGPU_FP8_SCALED_DESCRIPTOR_REF_ROW_COUNT {len(_FP8_SCALED_DESCRIPTOR_REF_ROWS)}u",
         f"#define LOOM_AMDGPU_FP8_DECODE_PLAN_DESCRIPTOR_ROW_COUNT {len(_FP8_DECODE_PLAN_DESCRIPTOR_ROWS)}u",
         "",
         "#endif  // LOOM_TARGET_ARCH_AMDGPU_LOWER_ENCODING_FP8_TABLE_COUNTS_H_",
@@ -895,10 +841,6 @@ def _emit_source(*, public_header: str) -> str:
     _validate_unique_source_result_rows(
         "AMDGPU FP8 native conversion descriptor table",
         _FP8_NATIVE_DESCRIPTOR_REF_ROWS,
-    )
-    _validate_unique_source_result_rows(
-        "AMDGPU FP8 scaled conversion descriptor table",
-        _FP8_SCALED_DESCRIPTOR_REF_ROWS,
     )
     descriptor_ref_key_set = set(amdgpu_descriptor_ref_keys())
     source_types = (ScalarTypeKind.F8E4M3, ScalarTypeKind.F8E5M2)
@@ -955,16 +897,7 @@ def _emit_source(*, public_header: str) -> str:
         *(_fp8_native_descriptor_ref_index_initializer(row_index, row) for row_index, row in enumerate(_FP8_NATIVE_DESCRIPTOR_REF_ROWS)),
         "};",
         "",
-        "const loom_amdgpu_fp8_scaled_descriptor_ref_row_t",
-        "    kLoomAmdgpuFp8ScaledDescriptorRefRows",
-        "        [LOOM_AMDGPU_FP8_SCALED_DESCRIPTOR_REF_ROW_COUNT] = {",
-        *(_fp8_scaled_descriptor_ref_initializer(row_index, row, descriptor_ref_key_set) for row_index, row in enumerate(_FP8_SCALED_DESCRIPTOR_REF_ROWS)),
-        "};",
-        "",
-        "const uint8_t kLoomAmdgpuFp8ScaledDescriptorRefRowIndex",
-        "    [LOOM_AMDGPU_FP8_FORMAT_ROW_COUNT][LOOM_SCALAR_TYPE_COUNT_] = {",
-        *(_fp8_scaled_descriptor_ref_index_initializer(row_index, row) for row_index, row in enumerate(_FP8_SCALED_DESCRIPTOR_REF_ROWS)),
-        "};",
+        *_scaled_decode_refs(descriptor_ref_key_set),
         "",
         "const loom_amdgpu_fp8_decode_plan_descriptor_row_t",
         "    kLoomAmdgpuFp8DecodePlanDescriptorRows",

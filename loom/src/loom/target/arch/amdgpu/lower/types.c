@@ -350,17 +350,21 @@ static uint32_t loom_amdgpu_vector_register_count(
       type, element_type, LOOM_AMDGPU_MAX_SCALARIZED_32BIT_LANES);
 }
 
-bool loom_amdgpu_type_is_word_memory_payload(loom_type_t type) {
-  if (loom_amdgpu_type_is_i32(type) || loom_amdgpu_type_is_i64(type) ||
-      loom_amdgpu_type_is_f32(type) || loom_amdgpu_type_is_f64(type)) {
-    return true;
+uint16_t loom_amdgpu_conversion_load_lanes(
+    const loom_low_descriptor_set_t* descriptor_set, loom_scalar_type_t input,
+    loom_scalar_type_t result) {
+  if (input != LOOM_SCALAR_TYPE_F32) {
+    return 0;
   }
-  loom_amdgpu_vector_storage_t storage;
-  return loom_type_rank(type) == 1 &&
-         loom_amdgpu_type_vector_storage(type, &storage) &&
-         storage.register_count <= LOOM_AMDGPU_MAX_MEMORY_32BIT_LANES &&
-         storage.element_count * storage.element_bit_count ==
-             storage.register_count * 32u;
+  // V_CVT_F16_F32 and the packed nearest-even conversions can read
+  // scalar words. Composed BF16 rounding uses vector integer operands.
+  if (result == LOOM_SCALAR_TYPE_F16 ||
+      (result == LOOM_SCALAR_TYPE_BF16 &&
+       loom_amdgpu_descriptor_set_has_ref(
+           descriptor_set, LOOM_AMDGPU_DESCRIPTOR_REF_V_CVT_PK_BF16_F32))) {
+    return LOOM_AMDGPU_MAX_SMEM_32BIT_LANES;
+  }
+  return 0;
 }
 
 uint32_t loom_amdgpu_vector_32bit_lane_count(loom_type_t type) {

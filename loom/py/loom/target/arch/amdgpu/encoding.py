@@ -29,6 +29,9 @@ class AmdgpuRegisterEncodingAdapter(IntEnum):
     # Opcode offsets from the compact encoding to its VOP3 form.
     TRUE16_VOP2 = 0x100
     TRUE16_VOP1 = 0x180
+    # The low four bits carry the VOP3 OP_SEL mask for the selected half.
+    TRUE16_VOP1_HIGH_SRC0 = TRUE16_VOP1 | 1
+    TRUE16_VOP1_HIGH_VDST = TRUE16_VOP1 | 8
 
 
 AMDGPU_TRUE16_ADAPTERS = {

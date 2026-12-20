@@ -766,27 +766,25 @@ low.kernel.def target<amdgpu.cdna4.core>(@target) abi_layout({constant_count = 0
   %30 = v_mov_b32 1065353216
   %31 = slice %29[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
   %32 = v_cvt_scalef32_pk_bf16_bf8 %31, %30
-  %34 = v_lshrrev_b32_src0_inline %31, 16
+  %33 = v_cvt_scalef32_pk_bf16_bf8_byte2 %31, %30
+  %34 = slice %29[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
   %35 = v_cvt_scalef32_pk_bf16_bf8 %34, %30
-  %36 = slice %29[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
-  %37 = v_cvt_scalef32_pk_bf16_bf8 %36, %30
-  %39 = v_lshrrev_b32_src0_inline %36, 16
-  %40 = v_cvt_scalef32_pk_bf16_bf8 %39, %30
-  %rhs = concat(%32, %35, %37, %40) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x4>
-  %42 = v_mov_b32 0
-  %init = concat(%42, %42, %42, %42) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x4>
-  %47 = copy %init : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr x4>
-  %result = v_mfma_f32_16x16x32_bf16 %lhs, %rhs, %47
-  %49 = v_lshlrev_b32_src0_inline %22, 2
-  %50 = v_lshl_add_u32_shift_imm %24, %49, 8
-  %51 = slice %result[0] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
-  global_store_dword_saddr %50, %51, %out_view
-  %52 = slice %result[1] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
-  global_store_dword_saddr %50, %52, %out_view {offset = 64}
-  %53 = slice %result[2] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
-  global_store_dword_saddr %50, %53, %out_view {offset = 128}
-  %54 = slice %result[3] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
-  global_store_dword_saddr %50, %54, %out_view {offset = 192}
+  %36 = v_cvt_scalef32_pk_bf16_bf8_byte2 %34, %30
+  %rhs = concat(%32, %33, %35, %36) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x4>
+  %38 = v_mov_b32 0
+  %init = concat(%38, %38, %38, %38) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x4>
+  %43 = copy %init : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr x4>
+  %result = v_mfma_f32_16x16x32_bf16 %lhs, %rhs, %43
+  %45 = v_lshlrev_b32_src0_inline %22, 2
+  %46 = v_lshl_add_u32_shift_imm %24, %45, 8
+  %47 = slice %result[0] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  global_store_dword_saddr %46, %47, %out_view
+  %48 = slice %result[1] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  global_store_dword_saddr %46, %48, %out_view {offset = 64}
+  %49 = slice %result[2] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  global_store_dword_saddr %46, %49, %out_view {offset = 128}
+  %50 = slice %result[3] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  global_store_dword_saddr %46, %50, %out_view {offset = 192}
   return
 }
 
@@ -947,25 +945,23 @@ low.kernel.def target<amdgpu.cdna4.core>(@target) abi_layout({constant_count = 0
   %31 = v_mov_b32 1065353216
   %32 = slice %30[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
   %33 = v_cvt_scalef32_pk_bf16_bf8 %32, %31
-  %35 = v_lshrrev_b32_src0_inline %32, 16
+  %34 = v_cvt_scalef32_pk_bf16_bf8_byte2 %32, %31
+  %35 = slice %30[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
   %36 = v_cvt_scalef32_pk_bf16_bf8 %35, %31
-  %37 = slice %30[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
-  %38 = v_cvt_scalef32_pk_bf16_bf8 %37, %31
-  %40 = v_lshrrev_b32_src0_inline %37, 16
-  %41 = v_cvt_scalef32_pk_bf16_bf8 %40, %31
-  %rhs = concat(%33, %36, %38, %41) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x4>
-  %43 = v_mov_b32 0
-  %init = concat(%43, %43, %43, %43) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x4>
-  %48 = copy %init : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr x4>
-  %result = v_mfma_f32_16x16x32_bf16 %rhs, %lhs, %48
-  %50 = slice %result[0] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
-  %51 = slice %result[1] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
-  %52 = v_cvt_pk_bf16_f32 %50, %51
-  %53 = slice %result[2] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
-  %54 = slice %result[3] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
-  %55 = v_cvt_pk_bf16_f32 %53, %54
-  %56 = concat(%52, %55) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
-  global_store_dwordx2_saddr %29, %56, %out_view
+  %37 = v_cvt_scalef32_pk_bf16_bf8_byte2 %35, %31
+  %rhs = concat(%33, %34, %36, %37) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x4>
+  %39 = v_mov_b32 0
+  %init = concat(%39, %39, %39, %39) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x4>
+  %44 = copy %init : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr x4>
+  %result = v_mfma_f32_16x16x32_bf16 %rhs, %lhs, %44
+  %46 = slice %result[0] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %47 = slice %result[1] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %48 = v_cvt_pk_bf16_f32 %46, %47
+  %49 = slice %result[2] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %50 = slice %result[3] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %51 = v_cvt_pk_bf16_f32 %49, %50
+  %52 = concat(%48, %51) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  global_store_dwordx2_saddr %29, %52, %out_view
   return
 }
 

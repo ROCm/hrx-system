@@ -249,18 +249,11 @@ static bool loom_amdgpu_fragment_memory_descriptor_set_has_fp8_to_16bit_native(
   if (refs && loom_amdgpu_descriptor_set_has_ref(descriptor_set, refs->pair)) {
     return true;
   }
-  loom_amdgpu_descriptor_ref_t scale_descriptor_ref =
-      LOOM_AMDGPU_DESCRIPTOR_REF_NONE;
-  if (loom_amdgpu_fp8_scalef32_descriptor_ref(
-          source_format, result_element_type, &scale_descriptor_ref) &&
-      loom_amdgpu_descriptor_set_has_ref(descriptor_set,
-                                         scale_descriptor_ref)) {
-    return true;
-  }
-  return loom_amdgpu_fp8_e8m0_pk8_descriptor_ref(
-             source_format, result_element_type, &scale_descriptor_ref) &&
-         loom_amdgpu_descriptor_set_has_ref(descriptor_set,
-                                            scale_descriptor_ref);
+  const loom_amdgpu_scaled_decode_refs_t* scaled =
+      loom_amdgpu_scaled_decode_refs(source_format, result_element_type);
+  return scaled &&
+         (loom_amdgpu_descriptor_set_has_ref(descriptor_set, scaled->pair[0]) ||
+          loom_amdgpu_descriptor_set_has_ref(descriptor_set, scaled->pk8));
 }
 
 static loom_amdgpu_fragment_memory_view_numeric_t

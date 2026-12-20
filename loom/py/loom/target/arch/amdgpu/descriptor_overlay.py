@@ -162,7 +162,7 @@ class AmdgpuDescriptorOverlay:
     def true16_opcode_offset(self) -> int:
         offset = AMDGPU_TRUE16_ADAPTERS.get(self.encoding_name, 0)
         if offset and any(
-            row.descriptor_operand.encoding_adapter_id == offset
+            (row.descriptor_operand.encoding_adapter_id & ~0xF) == offset
             for row in self.operands
         ):
             return offset
@@ -674,20 +674,22 @@ def _validate_true16_encoding(
     overlay: AmdgpuDescriptorOverlay,
     opcode_offset: int,
 ) -> None:
-    # The native emitter reuses the compact fields, rebinding VSRC1 to
-    # the unified SRC1 selector in the wide form.
-    if compact.encoding_name == "ENC_VOP2":
-        field_order = tuple(
-            dict.fromkeys(row.xml_field_name for row in overlay.operands)
+    # The native emitter uses positions to select compact half registers
+    # and rebinds VSRC1 to the unified SRC1 selector in the wide form.
+    expected = (
+        ("VDST", "SRC0")
+        if compact.encoding_name == "ENC_VOP1"
+        else ("VDST", "SRC0", "VSRC1")
+    )
+    field_order = tuple(dict.fromkeys(row.xml_field_name for row in overlay.operands))
+    if (
+        overlay.fixed_encoding_fields
+        or overlay.ignored_operands
+        or field_order != expected
+    ):
+        raise AmdgpuDescriptorOverlayError(
+            f"unexpected compact register bindings on '{overlay.descriptor_key}'"
         )
-        if (
-            overlay.fixed_encoding_fields
-            or overlay.ignored_operands
-            or field_order != ("VDST", "SRC0", "VSRC1")
-        ):
-            raise AmdgpuDescriptorOverlayError(
-                f"unexpected compact register bindings on '{overlay.descriptor_key}'"
-            )
     wide = _select_instruction_encoding(
         instruction, replace(overlay, encoding_name="ENC_VOP3")
     )

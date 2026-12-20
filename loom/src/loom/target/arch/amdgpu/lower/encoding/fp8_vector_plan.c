@@ -165,20 +165,19 @@ static bool loom_amdgpu_vector_fp8_has_scalef32_descriptor(
     const loom_low_descriptor_set_t* descriptor_set,
     loom_value_fact_numeric_format_flags_t source_format,
     loom_scalar_type_t result_element_type) {
-  loom_amdgpu_descriptor_ref_t descriptor_ref = LOOM_AMDGPU_DESCRIPTOR_REF_NONE;
-  return loom_amdgpu_fp8_scalef32_descriptor_ref(
-             source_format, result_element_type, &descriptor_ref) &&
-         loom_amdgpu_descriptor_set_has_ref(descriptor_set, descriptor_ref);
+  const loom_amdgpu_scaled_decode_refs_t* refs =
+      loom_amdgpu_scaled_decode_refs(source_format, result_element_type);
+  return refs &&
+         loom_amdgpu_descriptor_set_has_ref(descriptor_set, refs->pair[0]);
 }
 
 static bool loom_amdgpu_vector_fp8_has_e8m0_pk8_descriptor(
     const loom_low_descriptor_set_t* descriptor_set,
     loom_value_fact_numeric_format_flags_t source_format,
     loom_scalar_type_t result_element_type) {
-  loom_amdgpu_descriptor_ref_t descriptor_ref = LOOM_AMDGPU_DESCRIPTOR_REF_NONE;
-  return loom_amdgpu_fp8_e8m0_pk8_descriptor_ref(
-             source_format, result_element_type, &descriptor_ref) &&
-         loom_amdgpu_descriptor_set_has_ref(descriptor_set, descriptor_ref);
+  const loom_amdgpu_scaled_decode_refs_t* refs =
+      loom_amdgpu_scaled_decode_refs(source_format, result_element_type);
+  return refs && loom_amdgpu_descriptor_set_has_ref(descriptor_set, refs->pk8);
 }
 
 typedef struct loom_amdgpu_fp8_f32_packets_t {
@@ -981,10 +980,10 @@ static iree_string_view_t loom_amdgpu_vector_fp8_decode_action_plan_key(
       }
       return scaled ? IREE_SV(
                           "amdgpu.vector_16bit_float_conversion.strategy."
-                          "fp8_scalef32_e8m0_pk8_f32_manual_f16_pack")
+                          "fp8_scalef32_e8m0_pk8_f32_f16_pack")
                     : IREE_SV(
                           "amdgpu.vector_16bit_float_conversion.strategy."
-                          "fp8_e8m0_pk8_f32_manual_f16_pack");
+                          "fp8_e8m0_pk8_f32_f16_pack");
     case LOOM_AMDGPU_FP8_DECODE_ACTION_KIND_IDENTITY_E8M0_PK8_F32_BF16_PACK:
       return scaled ? IREE_SV(
                           "amdgpu.vector_16bit_float_conversion.strategy."
@@ -1024,7 +1023,7 @@ static iree_string_view_t loom_amdgpu_vector_fp8_decode_action_plan_key(
                        "fp8_scalef32_native_f32_pair_manual_bf16_pack")
                  : IREE_SV(
                        "amdgpu.vector_16bit_float_conversion.strategy."
-                       "fp8_scalef32_native_f32_pair_manual_f16_pack");
+                       "fp8_scalef32_native_f32_pair_f16_pack");
     case LOOM_AMDGPU_FP8_DECODE_ACTION_KIND_SCALEF32_F32_PAIR_BF16_PACK:
       return IREE_SV(
           "amdgpu.vector_16bit_float_conversion.strategy."
@@ -1055,10 +1054,10 @@ static iree_string_view_t loom_amdgpu_vector_fp8_decode_action_plan_key(
       }
       return scaled ? IREE_SV(
                           "amdgpu.vector_16bit_float_conversion.strategy."
-                          "fp8_scalef32_native_f32_pair_manual_f16_pack")
+                          "fp8_scalef32_native_f32_pair_f16_pack")
                     : IREE_SV(
                           "amdgpu.vector_16bit_float_conversion.strategy."
-                          "fp8_native_f32_pair_manual_f16_pack");
+                          "fp8_native_f32_pair_f16_pack");
     case LOOM_AMDGPU_FP8_DECODE_ACTION_KIND_NATIVE_F32_PAIR_BF16_PACK:
       return scaled ? IREE_SV(
                           "amdgpu.vector_16bit_float_conversion.strategy."
@@ -1084,10 +1083,10 @@ static iree_string_view_t loom_amdgpu_vector_fp8_decode_action_plan_key(
       }
       return scaled ? IREE_SV(
                           "amdgpu.vector_16bit_float_conversion.strategy."
-                          "fp8_scalef32_native_f32_lane_manual_f16_pack")
+                          "fp8_scalef32_native_f32_lane_f16_pack")
                     : IREE_SV(
                           "amdgpu.vector_16bit_float_conversion.strategy."
-                          "fp8_native_f32_lane_manual_f16_pack");
+                          "fp8_native_f32_lane_f16_pack");
     case LOOM_AMDGPU_FP8_DECODE_ACTION_KIND_NATIVE_F32_LANES_BF16_PACK:
       return scaled ? IREE_SV(
                           "amdgpu.vector_16bit_float_conversion.strategy."

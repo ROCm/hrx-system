@@ -86,23 +86,22 @@ low.func.def target<amdgpu.cdna4.core>(@target) @gfx950_scalef32_fp4_byte_conver
 
 // ----
   v_cvt_scalef32_pk_f16_fp4 v2, v0, v1
-  v_cvt_scalef32_pk_f16_fp4 v2, v0, v1, op_sel:[0,1,0]
   v_cvt_scalef32_pk_f16_fp4 v2, v0, v1, op_sel:[1,0,0]
+  v_cvt_scalef32_pk_f16_fp4 v2, v0, v1, op_sel:[0,1,0]
   v_cvt_scalef32_pk_f16_fp4 v2, v0, v1, op_sel:[1,1,0]
   v_cvt_scalef32_pk_bf16_fp4 v2, v0, v1
-  v_cvt_scalef32_pk_bf16_fp4 v2, v0, v1, op_sel:[0,1,0]
   v_cvt_scalef32_pk_bf16_fp4 v2, v0, v1, op_sel:[1,0,0]
+  v_cvt_scalef32_pk_bf16_fp4 v2, v0, v1, op_sel:[0,1,0]
   v_cvt_scalef32_pk_bf16_fp4 v2, v0, v1, op_sel:[1,1,0]
   v_cvt_scalef32_pk_f32_fp4 v[2:3], v0, v1
-  v_cvt_scalef32_pk_f32_fp4 v[2:3], v0, v1, op_sel:[0,1,0]
   v_cvt_scalef32_pk_f32_fp4 v[2:3], v0, v1, op_sel:[1,0,0]
+  v_cvt_scalef32_pk_f32_fp4 v[2:3], v0, v1, op_sel:[0,1,0]
   v_cvt_scalef32_pk_f32_fp4 v[0:1], v0, v1, op_sel:[1,1,0]
   s_endpgm
 
 // ====
-// LLVM encodes the fixed-register F16 byte-selector instructions as
-// [02 00 50 d2 00 03 02 00 03 10 50 d2 00 03 02 00
-//  04 08 50 d2 00 03 02 00 05 18 50 d2 00 03 02 00].
+// llvm.amdgcn.cvt.scalef32.pk.f16.fp4 indexes pairs in source order.
+// Bytes 1 and 2 select bits 11 and 12 of the instruction respectively.
 // RUN: emit amdgpu-native-words @gfx950_scalef32_f16_fp4_byte_words
 
 amdgpu.target<gfx950> @target
@@ -118,18 +117,15 @@ low.func.def target<amdgpu.cdna4.core>(@target) @gfx950_scalef32_f16_fp4_byte_wo
 // ----
 0xD2500002
 0x00020300
-0xD2501002
-0x00020300
 0xD2500802
+0x00020300
+0xD2501002
 0x00020300
 0xD2501800
 0x00020300
 0xBF810000
 
 // ====
-// LLVM encodes the fixed-register BF16 byte-selector instructions as
-// [02 00 51 d2 00 03 02 00 03 10 51 d2 00 03 02 00
-//  04 08 51 d2 00 03 02 00 05 18 51 d2 00 03 02 00].
 // RUN: emit amdgpu-native-words @gfx950_scalef32_bf16_fp4_byte_words
 
 amdgpu.target<gfx950> @target
@@ -145,9 +141,9 @@ low.func.def target<amdgpu.cdna4.core>(@target) @gfx950_scalef32_bf16_fp4_byte_w
 // ----
 0xD2510002
 0x00020300
-0xD2511002
-0x00020300
 0xD2510802
+0x00020300
+0xD2511002
 0x00020300
 0xD2511800
 0x00020300

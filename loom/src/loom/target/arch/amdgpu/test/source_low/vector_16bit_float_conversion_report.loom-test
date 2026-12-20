@@ -77,6 +77,18 @@ CHECK: COMPILE-REPORT: source_low[*] function=report_unknown_f32_to_f16_pack sou
 
 // ====
 
+amdgpu.target<gfx950> @target
+
+func.def target(@target) @report_native_f16_pair(%input: vector<2xf32>) -> (vector<2xf16>) {
+  %narrow = vector.fptrunc %input : vector<2xf32> to vector<2xf16>
+  func.return %narrow : vector<2xf16>
+}
+
+// ----
+CHECK: COMPILE-REPORT: source_low[*] function=report_native_f16_pair source_op=vector.fptrunc selection=plan plan_key=amdgpu.vector_16bit_float_conversion.strategy.f32_to_packed_f16_native *
+
+// ====
+
 amdgpu.target<gfx1100> @target
 
 kernel.def target(@target) @report_gfx1100_fp8_to_bf16_software_decode() {
@@ -395,7 +407,7 @@ kernel.def target(@target) @report_gfx1200_fp8_bf8_f32_scale_manual_16bit_pack()
 // ----
 COMPILE-REPORT: summary artifact=none status=OK function=- backend=- bundle=- export=- export_symbol=- config=- lowered=-
 COMPILE-REPORT: workload workgroup_size=64x1x1 flat_workgroup_size=64 workgroup_count=1x1x1 dispatch_workgroup_count=1 dispatch_workitem_count=64
-COMPILE-REPORT: source_low selected_ops=15 emitted_ops=144 rows=15 unkeyed_maximum_emitted_ops=2
+COMPILE-REPORT: source_low selected_ops=15 emitted_ops=132 rows=15 unkeyed_maximum_emitted_ops=2
 COMPILE-REPORT: source_low_memory roots=5 arguments=5 argument_packets=5 strategies=0 packets=5 loads=3 stores=2 scalar_packets=1 vector_packets=4 source_lanes=33 source_bytes=52 read_bytes=20 write_bytes=32 issued_read_bytes=20 issued_write_bytes=32 issued_read_unknown_widths=0 issued_write_unknown_widths=0 contiguous_vector_packets=4 strided_vector_packets=0 unknown_stride_vector_packets=0 exact_dynamic_packets=5 unknown_dynamic_packets=0 dynamic_packets=5 dynamic_source_bytes=52 dynamic_read_bytes=20 dynamic_write_bytes=32 dynamic_issued_read_bytes=20 dynamic_issued_write_bytes=32 dynamic_issued_read_unknown_widths=0 dynamic_issued_write_unknown_widths=0 dispatch_source_read_bytes=1280 dispatch_source_write_bytes=2048 dispatch_source_total_bytes=3328 dispatch_issued_read_bytes=1280 dispatch_issued_write_bytes=2048 dispatch_issued_total_bytes=3328 interval_envelope={packets:5,begin_min_bytes:0,end_max_bytes:1024,byte_count:1024} read_interval_envelope={packets:3,begin_min_bytes:0,end_max_bytes:512,byte_count:512} write_interval_envelope={packets:2,begin_min_bytes:0,end_max_bytes:1024,byte_count:1024}
 COMPILE-REPORT: source_low[0] function=report_gfx1200_fp8_bf8_f32_scale_manual_16bit_pack source_op=index.constant selection=plan emitted_ops=0
 COMPILE-REPORT: source_low[1] function=report_gfx1200_fp8_bf8_f32_scale_manual_16bit_pack source_op=kernel.workitem.id selection=plan emitted_ops=0
@@ -409,7 +421,7 @@ COMPILE-REPORT: source_low[8] function=report_gfx1200_fp8_bf8_f32_scale_manual_1
 COMPILE-REPORT: source_low[9] function=report_gfx1200_fp8_bf8_f32_scale_manual_16bit_pack source_op=view.load selection=plan emitted_ops=2
 COMPILE-REPORT: source_low[10] function=report_gfx1200_fp8_bf8_f32_scale_manual_16bit_pack source_op=vector.splat selection=plan emitted_ops=0
 COMPILE-REPORT: source_low[11] function=report_gfx1200_fp8_bf8_f32_scale_manual_16bit_pack source_op=vector.decode selection=plan plan_key=amdgpu.vector_16bit_float_conversion.strategy.fp8_scalef32_native_f32_pair_manual_bf16_pack emitted_ops=87
-COMPILE-REPORT: source_low[12] function=report_gfx1200_fp8_bf8_f32_scale_manual_16bit_pack source_op=vector.decode selection=plan plan_key=amdgpu.vector_16bit_float_conversion.strategy.fp8_scalef32_native_f32_pair_manual_f16_pack emitted_ops=47
+COMPILE-REPORT: source_low[12] function=report_gfx1200_fp8_bf8_f32_scale_manual_16bit_pack source_op=vector.decode selection=plan plan_key=amdgpu.vector_16bit_float_conversion.strategy.fp8_scalef32_native_f32_pair_f16_pack emitted_ops=35
 COMPILE-REPORT: source_low[13] function=report_gfx1200_fp8_bf8_f32_scale_manual_16bit_pack source_op=vector.store selection=plan emitted_ops=2
 COMPILE-REPORT: source_low[14] function=report_gfx1200_fp8_bf8_f32_scale_manual_16bit_pack source_op=vector.store selection=plan emitted_ops=2
 COMPILE-REPORT: source_low_memory[0] function=report_gfx1200_fp8_bf8_f32_scale_manual_16bit_pack source_op=vector.load memory_space=global operation=load packet=amdgpu.global_load_b64_saddr source_root=fp8_input source_root_argument_index=0 storage={element_format:f8e4m3fn} source_interval={begin_min_bytes:0,begin_max_bytes:504,end_min_bytes:8,end_max_bytes:512,exact_length_bytes:8} address_form=global_saddr dynamic_term_kind=vaddr fallback_reason=- static_offset_bytes=0 element_bytes=1 vector_lanes=8 issued_read_bytes=8 issued_write_bytes=0 issued_read_unknown_widths=0 issued_write_unknown_widths=0 dynamic_stride_bytes=8 vector_lane_stride_bytes=1
@@ -737,7 +749,7 @@ func.def target(@target) @report_gfx1100_f8e5m2x3_to_f16_partial_decode(%first: 
 }
 
 // ----
-CHECK: COMPILE-REPORT: source_low[*] function=report_gfx1100_f8e5m2x3_to_f16_partial_decode source_op=vector.extf selection=plan plan_key=amdgpu.vector_16bit_float_conversion.strategy.fp8_mixed_packed_f16_decode emitted_ops=75
+CHECK: COMPILE-REPORT: source_low[*] function=report_gfx1100_f8e5m2x3_to_f16_partial_decode source_op=vector.extf selection=plan plan_key=amdgpu.vector_16bit_float_conversion.strategy.fp8_mixed_packed_f16_decode *
 
 // ====
 

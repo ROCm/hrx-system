@@ -35,11 +35,7 @@ low.func.def target<amdgpu.cdna4.core>(@target) abi(hal_kernel) @bf8_runtime_sca
   %10 = slice %8[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
   %11 = v_mul_f32 %9, %scale
   %12 = v_mul_f32 %10, %scale
-  %13 = v_cvt_f16_f32 %11
-  %14 = v_bfe_u32_offset_0_width_inline_low16 %13
-  %15 = v_cvt_f16_f32 %12
-  %16 = v_bfe_u32_offset_0_width_inline_low16 %15
-  %decoded = v_lshl_add_u32_shift_imm %16, %14, 16
+  %decoded = v_cvt_pk_f16_f32 %11, %12
   return %decoded
 }
 

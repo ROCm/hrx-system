@@ -63,30 +63,12 @@ enum {
   LOOM_AMDGPU_FP4_BF16_LOW_BYTE_TABLE_SELECTOR = 0x06040200u,
   // V_PERM selector packing high bytes from four packed BF16 pairs.
   LOOM_AMDGPU_FP4_BF16_HIGH_BYTE_TABLE_SELECTOR = 0x07050301u,
-  // Number of E2M1 elements sharing one MXFP4 E8M0 scale.
-  LOOM_AMDGPU_FP4_E8M0_BF16_SCALE_GROUP_ELEMENT_COUNT = 32u,
+  // The portable BF16 table amortizes its setup over a full MX block.
+  LOOM_AMDGPU_FP4_MX_BLOCK_LANES = 32u,
   // Number of independently selectable bytes in one payload register.
   LOOM_AMDGPU_FP4_PAYLOAD_BYTES_PER_REGISTER = 4u,
   // Number of E2M1 elements consumed by one native packed conversion.
   LOOM_AMDGPU_FP4_PK8_ELEMENT_COUNT = 8u,
-  // Number of packed BF16 result registers written by one pk8 conversion.
-  LOOM_AMDGPU_FP4_PK8_BF16_RESULT_REGISTER_COUNT = 4u,
-};
-
-static const loom_amdgpu_descriptor_ref_t kLoomAmdgpuFp4NativeF16PairRefs
-    [LOOM_AMDGPU_FP4_PAYLOAD_BYTES_PER_REGISTER] = {
-        LOOM_AMDGPU_DESCRIPTOR_REF_V_CVT_SCALEF32_PK_F16_FP4_OCP,
-        LOOM_AMDGPU_DESCRIPTOR_REF_V_CVT_SCALEF32_PK_F16_FP4_OCP_BYTE1,
-        LOOM_AMDGPU_DESCRIPTOR_REF_V_CVT_SCALEF32_PK_F16_FP4_OCP_BYTE2,
-        LOOM_AMDGPU_DESCRIPTOR_REF_V_CVT_SCALEF32_PK_F16_FP4_OCP_BYTE3,
-};
-
-static const loom_amdgpu_descriptor_ref_t kLoomAmdgpuFp4NativeBf16PairRefs
-    [LOOM_AMDGPU_FP4_PAYLOAD_BYTES_PER_REGISTER] = {
-        LOOM_AMDGPU_DESCRIPTOR_REF_V_CVT_SCALEF32_PK_BF16_FP4_OCP,
-        LOOM_AMDGPU_DESCRIPTOR_REF_V_CVT_SCALEF32_PK_BF16_FP4_OCP_BYTE1,
-        LOOM_AMDGPU_DESCRIPTOR_REF_V_CVT_SCALEF32_PK_BF16_FP4_OCP_BYTE2,
-        LOOM_AMDGPU_DESCRIPTOR_REF_V_CVT_SCALEF32_PK_BF16_FP4_OCP_BYTE3,
 };
 
 struct loom_amdgpu_fp4_decode_recipe_t {
@@ -118,35 +100,6 @@ typedef struct loom_amdgpu_fp4_decode_recipe_cache_t {
 } loom_amdgpu_fp4_decode_recipe_cache_t;
 
 static int loom_amdgpu_fp4_decode_recipe_cache_state_key;
-
-struct loom_amdgpu_fp4_native_pair_decode_recipe_t {
-  // Native scaled pair descriptors selected by source byte.
-  loom_low_lower_resolved_descriptor_t
-      pair_descriptors[LOOM_AMDGPU_FP4_PAYLOAD_BYTES_PER_REGISTER];
-};
-
-typedef struct loom_amdgpu_fp4_native_pair_decode_recipe_cache_t {
-  // Whether the pair recipe has been resolved for this function's target.
-  bool initialized;
-  // Function-local descriptor resolution shared by native pair decodes.
-  loom_amdgpu_fp4_native_pair_decode_recipe_t recipe;
-} loom_amdgpu_fp4_native_pair_decode_recipe_cache_t;
-
-struct loom_amdgpu_fp4_native_pk8_decode_recipe_t {
-  // Native eight-lane E2M1-to-BF16 conversion descriptor.
-  loom_low_lower_resolved_descriptor_t conversion_descriptor;
-  // Module string ID for the descriptor scale_sel attribute.
-  loom_string_id_t scale_selector_attr_name_id;
-};
-
-typedef struct loom_amdgpu_fp4_native_pk8_decode_recipe_cache_t {
-  // Whether the pk8 recipe has been resolved for this function's target.
-  bool initialized;
-  // Function-local descriptor resolution shared by native pk8 decodes.
-  loom_amdgpu_fp4_native_pk8_decode_recipe_t recipe;
-} loom_amdgpu_fp4_native_pk8_decode_recipe_cache_t;
-
-static int loom_amdgpu_fp4_native_pk8_decode_recipe_cache_state_key;
 
 typedef struct loom_amdgpu_fp4_bf16_decode_recipe_t {
   // Vector constant descriptor used by scale-conditioned table values.
@@ -254,71 +207,6 @@ static iree_status_t loom_amdgpu_get_fp4_decode_recipe(
   return iree_ok_status();
 }
 
-static bool loom_amdgpu_fp4_native_e8m0_bf16_pair_descriptors_available(
-    const loom_low_descriptor_set_t* descriptor_set) {
-  // All source-byte variants are generated from the same instruction overlay,
-  // so the base ref represents availability of the complete family.
-  return loom_amdgpu_descriptor_set_has_ref(
-             descriptor_set,
-             LOOM_AMDGPU_DESCRIPTOR_REF_V_CVT_SCALEF32_PK_BF16_FP4_OCP) &&
-         loom_amdgpu_e8m0_f32_scale_materialization_available(descriptor_set);
-}
-
-static bool loom_amdgpu_fp4_native_e8m0_bf16_pk8_descriptor_available(
-    const loom_low_descriptor_set_t* descriptor_set) {
-  return loom_amdgpu_descriptor_set_has_ref(
-      descriptor_set, LOOM_AMDGPU_DESCRIPTOR_REF_V_CVT_SCALE_PK8_BF16_FP4_OCP);
-}
-
-static iree_status_t loom_amdgpu_get_fp4_native_pair_decode_recipe(
-    loom_low_lower_context_t* context, loom_scalar_type_t result_element_type,
-    const loom_amdgpu_fp4_native_pair_decode_recipe_t** out_recipe) {
-  const loom_amdgpu_descriptor_ref_t* refs =
-      result_element_type == LOOM_SCALAR_TYPE_F16
-          ? kLoomAmdgpuFp4NativeF16PairRefs
-          : kLoomAmdgpuFp4NativeBf16PairRefs;
-  loom_amdgpu_fp4_native_pair_decode_recipe_cache_t* cache = NULL;
-  IREE_RETURN_IF_ERROR(loom_low_lower_get_or_allocate_target_state(
-      context, refs, sizeof(*cache), (void**)&cache));
-  if (!cache->initialized) {
-    for (uint32_t i = 0; i < LOOM_AMDGPU_FP4_PAYLOAD_BYTES_PER_REGISTER; ++i) {
-      IREE_RETURN_IF_ERROR(loom_amdgpu_resolve_descriptor_ref(
-          context, refs[i], &cache->recipe.pair_descriptors[i]));
-    }
-    cache->initialized = true;
-  }
-  *out_recipe = &cache->recipe;
-  return iree_ok_status();
-}
-
-static iree_status_t loom_amdgpu_initialize_fp4_native_pk8_decode_recipe(
-    loom_low_lower_context_t* context,
-    loom_amdgpu_fp4_native_pk8_decode_recipe_t* recipe) {
-  memset(recipe, 0, sizeof(*recipe));
-  IREE_RETURN_IF_ERROR(loom_amdgpu_resolve_descriptor_ref(
-      context, LOOM_AMDGPU_DESCRIPTOR_REF_V_CVT_SCALE_PK8_BF16_FP4_OCP,
-      &recipe->conversion_descriptor));
-  return loom_amdgpu_intern(context, IREE_SV("scale_sel"),
-                            &recipe->scale_selector_attr_name_id);
-}
-
-static iree_status_t loom_amdgpu_get_fp4_native_pk8_decode_recipe(
-    loom_low_lower_context_t* context,
-    const loom_amdgpu_fp4_native_pk8_decode_recipe_t** out_recipe) {
-  *out_recipe = NULL;
-  loom_amdgpu_fp4_native_pk8_decode_recipe_cache_t* cache = NULL;
-  IREE_RETURN_IF_ERROR(loom_low_lower_get_or_allocate_target_state(
-      context, &loom_amdgpu_fp4_native_pk8_decode_recipe_cache_state_key,
-      sizeof(*cache), (void**)&cache));
-  if (!cache->initialized) {
-    IREE_RETURN_IF_ERROR(loom_amdgpu_initialize_fp4_native_pk8_decode_recipe(
-        context, &cache->recipe));
-    cache->initialized = true;
-  }
-  *out_recipe = &cache->recipe;
-  return iree_ok_status();
-}
-
 static iree_status_t loom_amdgpu_initialize_fp4_bf16_decode_recipe(
     loom_low_lower_context_t* context,
     loom_amdgpu_fp4_bf16_decode_recipe_t* recipe) {
@@ -359,7 +247,7 @@ typedef struct loom_amdgpu_fp4_decode_shape_t {
   uint32_t source_register_count;
   // Number of logical E2M1/result lanes represented by the payload.
   uint32_t lane_count;
-  // Consumer element type, or the paired F16 carrier during legalization.
+  // Consumer element type, or the exact packed carrier during legalization.
   loom_scalar_type_t result_element_type;
 } loom_amdgpu_fp4_decode_shape_t;
 
@@ -459,16 +347,10 @@ static bool loom_amdgpu_fp4_scaled_schema_matches(
   }
 
   const uint32_t group_element_count = schema.scale_group.element_count;
-  if (group_element_count < 2 || (group_element_count & 1u) != 0 ||
+  if (group_element_count < 2 ||
       (group_element_count & (group_element_count - 1u)) != 0 ||
       group_element_count > shape->lane_count ||
       shape->lane_count % group_element_count != 0) {
-    return false;
-  }
-  if (scale_format == LOOM_VALUE_FACT_NUMERIC_FORMAT_F8_E8M0 &&
-      (shape->result_element_type != LOOM_SCALAR_TYPE_BF16 ||
-       group_element_count !=
-           LOOM_AMDGPU_FP4_E8M0_BF16_SCALE_GROUP_ELEMENT_COUNT)) {
     return false;
   }
   const uint8_t group_rank =
@@ -532,11 +414,7 @@ static bool loom_amdgpu_fp4_scaled_descriptors_available(
   }
   if (shape->result_element_type == LOOM_SCALAR_TYPE_F16) {
     return loom_amdgpu_descriptor_set_has_ref(
-               descriptor_set, LOOM_AMDGPU_DESCRIPTOR_REF_V_CVT_F16_F32) &&
-           loom_amdgpu_descriptor_set_can_emit_packed_u16_lane_pair(
-               descriptor_set) &&
-           loom_amdgpu_descriptor_set_has_ref(
-               descriptor_set, LOOM_AMDGPU_DESCRIPTOR_REF_V_PK_MUL_F16);
+        descriptor_set, LOOM_AMDGPU_DESCRIPTOR_REF_V_PK_MUL_F16);
   }
   IREE_ASSERT_EQ(shape->result_element_type, LOOM_SCALAR_TYPE_BF16);
   const loom_amdgpu_descriptor_ref_t required_refs[] = {
@@ -575,6 +453,8 @@ typedef struct loom_amdgpu_fp4_decode_match_t {
   loom_value_fact_numeric_format_flags_t scale_format;
   // Physical encoded-scale shape accepted by the selected route.
   loom_amdgpu_fp4_scale_shape_t scale_shape;
+  // Aligned conversion descriptors for the chosen native carrier.
+  const loom_amdgpu_scaled_decode_refs_t* native;
 } loom_amdgpu_fp4_decode_match_t;
 
 static bool loom_amdgpu_fp4_decode_match(
@@ -622,23 +502,49 @@ static bool loom_amdgpu_fp4_decode_match(
   return true;
 }
 
-static loom_amdgpu_fp4_decode_kind_t loom_amdgpu_fp4_decode_kind(
+// Select whole native packets or an exact carrier for legalization. Groups
+// sharing fewer lanes than the native packet use the shared vector recipe.
+static loom_amdgpu_fp4_decode_kind_t loom_amdgpu_select_fp4_carrier(
     const loom_low_descriptor_set_t* descriptor_set,
-    const loom_amdgpu_fp4_decode_match_t* match) {
-  if (descriptor_set == NULL ||
-      (match->scale_format == LOOM_VALUE_FACT_NUMERIC_FORMAT_F8_E4M3FN &&
-       match->shape.result_element_type != LOOM_SCALAR_TYPE_F16)) {
+    loom_amdgpu_fp4_decode_match_t* match) {
+  if (descriptor_set == NULL) {
     return LOOM_AMDGPU_FP4_DECODE_KIND_NONE;
   }
-  if (match->scale_format == LOOM_VALUE_FACT_NUMERIC_FORMAT_F8_E8M0 &&
-      loom_amdgpu_fp4_native_e8m0_bf16_pk8_descriptor_available(
-          descriptor_set)) {
-    return LOOM_AMDGPU_FP4_DECODE_KIND_NATIVE_E8M0_PK8;
-  }
-  if (match->scale_format == LOOM_VALUE_FACT_NUMERIC_FORMAT_F8_E8M0 &&
-      loom_amdgpu_fp4_native_e8m0_bf16_pair_descriptors_available(
-          descriptor_set)) {
-    return LOOM_AMDGPU_FP4_DECODE_KIND_NATIVE_SCALEF32_PAIR;
+  if (match->scale_format == LOOM_VALUE_FACT_NUMERIC_FORMAT_F8_E8M0) {
+    // E2M1 times a power of two has at most two significant bits. Even
+    // the least nonzero product (2^-128) is exact in BF16, and both
+    // formats overflow at the same power of two. A native BF16 packet
+    // can therefore feed a wider F32 vector through ordinary widening.
+    const loom_scalar_type_t requested = match->shape.result_element_type;
+    if (requested == LOOM_SCALAR_TYPE_F32 &&
+        match->shape.lane_count > LOOM_AMDGPU_MAX_SCALARIZED_32BIT_LANES) {
+      match->shape.result_element_type = LOOM_SCALAR_TYPE_BF16;
+    }
+    match->native =
+        loom_amdgpu_scaled_decode_refs(LOOM_VALUE_FACT_NUMERIC_FORMAT_F4_E2M1,
+                                       match->shape.result_element_type);
+    if (match->scale_shape.group_element_count >=
+            LOOM_AMDGPU_FP4_PK8_ELEMENT_COUNT &&
+        loom_amdgpu_descriptor_set_has_ref(descriptor_set,
+                                           match->native->pk8)) {
+      return LOOM_AMDGPU_FP4_DECODE_KIND_NATIVE_E8M0_PK8;
+    }
+    if (loom_amdgpu_descriptor_set_has_ref(descriptor_set,
+                                           match->native->pair[0]) &&
+        loom_amdgpu_e8m0_f32_scale_materialization_available(descriptor_set)) {
+      return LOOM_AMDGPU_FP4_DECODE_KIND_NATIVE_SCALEF32_PAIR;
+    }
+    if (requested != LOOM_SCALAR_TYPE_BF16 ||
+        match->scale_shape.group_element_count !=
+            LOOM_AMDGPU_FP4_MX_BLOCK_LANES) {
+      return LOOM_AMDGPU_FP4_DECODE_KIND_NONE;
+    }
+  } else {
+    // E4M3FN scales can be signed and fractional. Multiply the full
+    // value in F16, which represents every finite NVFP4 product exactly.
+    match->shape.result_element_type = LOOM_SCALAR_TYPE_F16;
+    match->native = loom_amdgpu_scaled_decode_refs(
+        LOOM_VALUE_FACT_NUMERIC_FORMAT_F4_E2M1, LOOM_SCALAR_TYPE_F16);
   }
   if (match->scale_format != LOOM_VALUE_FACT_NUMERIC_FORMAT_NONE &&
       !loom_amdgpu_fp4_scaled_descriptors_available(
@@ -647,7 +553,7 @@ static loom_amdgpu_fp4_decode_kind_t loom_amdgpu_fp4_decode_kind(
   }
   if (match->shape.result_element_type == LOOM_SCALAR_TYPE_F16 &&
       loom_amdgpu_descriptor_set_has_ref(descriptor_set,
-                                         kLoomAmdgpuFp4NativeF16PairRefs[0])) {
+                                         match->native->pair[0])) {
     return LOOM_AMDGPU_FP4_DECODE_KIND_NATIVE_SCALEF32_PAIR;
   }
   return loom_amdgpu_fp4_decode_descriptors_available(descriptor_set)
@@ -663,11 +569,7 @@ loom_scalar_type_t loom_amdgpu_fp4_decode_carrier(
   if (!loom_amdgpu_fp4_decode_match(module, fact_table, source_op, &match)) {
     return LOOM_SCALAR_TYPE_NONE;
   }
-  // The entire NVFP4 product fits exactly in F16, including signed zeros.
-  if (match.scale_format == LOOM_VALUE_FACT_NUMERIC_FORMAT_F8_E4M3FN) {
-    match.shape.result_element_type = LOOM_SCALAR_TYPE_F16;
-  }
-  return loom_amdgpu_fp4_decode_kind(descriptor_set, &match) !=
+  return loom_amdgpu_select_fp4_carrier(descriptor_set, &match) !=
                  LOOM_AMDGPU_FP4_DECODE_KIND_NONE
              ? match.shape.result_element_type
              : LOOM_SCALAR_TYPE_NONE;
@@ -678,33 +580,22 @@ iree_status_t loom_amdgpu_select_fp4_decode_plan(
     loom_amdgpu_vector_16bit_float_conversion_plan_t* out_plan,
     bool* out_selected) {
   loom_amdgpu_fp4_decode_match_t match;
-  const bool matched = loom_amdgpu_fp4_decode_match(
-      loom_low_lower_context_module(context),
-      loom_low_lower_context_fact_table(context), source_op, &match);
-  const loom_amdgpu_fp4_decode_kind_t decode_kind =
-      matched ? loom_amdgpu_fp4_decode_kind(
-                    loom_low_lower_context_descriptor_set(context), &match)
-              : LOOM_AMDGPU_FP4_DECODE_KIND_NONE;
-  *out_selected = decode_kind != LOOM_AMDGPU_FP4_DECODE_KIND_NONE;
-  if (decode_kind == LOOM_AMDGPU_FP4_DECODE_KIND_NONE) {
+  *out_selected = false;
+  if (!loom_amdgpu_fp4_decode_match(loom_low_lower_context_module(context),
+                                    loom_low_lower_context_fact_table(context),
+                                    source_op, &match)) {
     return iree_ok_status();
   }
-
-  const loom_amdgpu_fp4_decode_recipe_t* portable_recipe = NULL;
-  const loom_amdgpu_fp4_native_pair_decode_recipe_t* native_pair_recipe = NULL;
-  const loom_amdgpu_fp4_native_pk8_decode_recipe_t* native_pk8_recipe = NULL;
-  if (decode_kind == LOOM_AMDGPU_FP4_DECODE_KIND_PORTABLE_LOOKUP) {
-    IREE_RETURN_IF_ERROR(
-        loom_amdgpu_get_fp4_decode_recipe(context, &portable_recipe));
-  } else if (decode_kind == LOOM_AMDGPU_FP4_DECODE_KIND_NATIVE_SCALEF32_PAIR) {
-    IREE_RETURN_IF_ERROR(loom_amdgpu_get_fp4_native_pair_decode_recipe(
-        context, match.shape.result_element_type, &native_pair_recipe));
-  } else {
-    IREE_ASSERT_EQ(decode_kind, LOOM_AMDGPU_FP4_DECODE_KIND_NATIVE_E8M0_PK8);
-    IREE_RETURN_IF_ERROR(loom_amdgpu_get_fp4_native_pk8_decode_recipe(
-        context, &native_pk8_recipe));
+  const loom_low_descriptor_set_t* descriptor_set =
+      loom_low_lower_context_descriptor_set(context);
+  const loom_scalar_type_t result_type = match.shape.result_element_type;
+  const loom_amdgpu_fp4_decode_kind_t kind =
+      loom_amdgpu_select_fp4_carrier(descriptor_set, &match);
+  if (kind == LOOM_AMDGPU_FP4_DECODE_KIND_NONE ||
+      match.shape.result_element_type != result_type) {
+    return iree_ok_status();
   }
-
+  *out_selected = true;
   const loom_value_id_t source = loom_vector_decode_payload(source_op);
   const loom_value_id_t result = loom_vector_decode_result(source_op);
   *out_plan = (loom_amdgpu_vector_16bit_float_conversion_plan_t){
@@ -729,18 +620,24 @@ iree_status_t loom_amdgpu_select_fp4_decode_plan(
       .storage_lane_stride = 1,
       .storage_lane_count = (uint8_t)match.shape.source_register_count,
       .storage_register_count = (uint8_t)match.shape.source_register_count,
-      .result_register_count = (uint8_t)(match.shape.lane_count / 2u),
-      .strategy =
-          {
-              .fp4_decode =
-                  {
-                      .kind = decode_kind,
-                      .portable_recipe = portable_recipe,
-                      .native_pair_recipe = native_pair_recipe,
-                      .native_pk8_recipe = native_pk8_recipe,
-                  },
-          },
+      .result_register_count = (uint8_t)(result_type == LOOM_SCALAR_TYPE_F32
+                                             ? match.shape.lane_count
+                                             : match.shape.lane_count / 2u),
+      .strategy.fp4_decode.kind = kind,
   };
+  loom_amdgpu_fp4_decode_plan_t* decode = &out_plan->strategy.fp4_decode;
+  if (kind == LOOM_AMDGPU_FP4_DECODE_KIND_PORTABLE_LOOKUP) {
+    return loom_amdgpu_get_fp4_decode_recipe(context, &decode->recipe.portable);
+  }
+  if (kind == LOOM_AMDGPU_FP4_DECODE_KIND_NATIVE_E8M0_PK8) {
+    decode->recipe.pk8.descriptor =
+        loom_amdgpu_lookup_descriptor_ref(descriptor_set, match.native->pk8);
+  } else {
+    for (uint32_t i = 0; i < IREE_ARRAYSIZE(decode->recipe.pair); ++i) {
+      decode->recipe.pair[i].descriptor = loom_amdgpu_lookup_descriptor_ref(
+          descriptor_set, match.native->pair[i]);
+    }
+  }
   return iree_ok_status();
 }
 
@@ -958,8 +855,8 @@ typedef struct loom_amdgpu_fp4_scale_emission_state_t {
   loom_low_lower_resolved_descriptor_t native_scale_descriptor;
   // SGPR pair type used by encoded-scale compare/select packets.
   loom_type_t mask_type;
-  // Optional native u16 pair pack used to splat each decoded scale.
-  loom_low_lower_resolved_descriptor_t pack_u16_descriptor;
+  // Numeric F16 conversion and packing for decoded scales.
+  const loom_amdgpu_float16_pack_descriptors_t* float16_pack_descriptors;
   // Packed F16 multiply applying a decoded scale to one E2M1 pair.
   loom_low_lower_resolved_descriptor_t multiply_descriptor;
   // F32 exponent scales consumed directly by native MXFP4 conversions.
@@ -989,7 +886,8 @@ static iree_status_t loom_amdgpu_initialize_fp4_scale_emission(
   IREE_RETURN_IF_ERROR(loom_amdgpu_materialize_low_vgpr_b32_registers(
       context, source_op, state->low_source, &state->low_source));
   if (plan->scale_format == LOOM_VALUE_FACT_NUMERIC_FORMAT_F8_E8M0 &&
-      plan->strategy.fp4_decode.native_pair_recipe) {
+      plan->strategy.fp4_decode.kind ==
+          LOOM_AMDGPU_FP4_DECODE_KIND_NATIVE_SCALEF32_PAIR) {
     return loom_amdgpu_initialize_e8m0_f32_scale_materializer(
         context, source_op, &state->exponent_materializer);
   }
@@ -1001,11 +899,9 @@ static iree_status_t loom_amdgpu_initialize_fp4_scale_emission(
     IREE_RETURN_IF_ERROR(loom_amdgpu_resolve_descriptor_ref_if_present(
         context, refs->lane, &state->native_scale_descriptor,
         &has_native_scale));
+    IREE_RETURN_IF_ERROR(loom_amdgpu_get_float16_pack_descriptors(
+        context, &state->float16_pack_descriptors));
     if (has_native_scale) {
-      bool has_pack;
-      IREE_RETURN_IF_ERROR(loom_amdgpu_resolve_descriptor_ref_if_present(
-          context, LOOM_AMDGPU_DESCRIPTOR_REF_V_CVT_PK_U16_U32,
-          &state->pack_u16_descriptor, &has_pack));
       return loom_amdgpu_resolve_descriptor_ref(
           context, LOOM_AMDGPU_DESCRIPTOR_REF_V_PK_MUL_F16,
           &state->multiply_descriptor);
@@ -1013,7 +909,6 @@ static iree_status_t loom_amdgpu_initialize_fp4_scale_emission(
     IREE_RETURN_IF_ERROR(loom_amdgpu_get_fp8_decode_plan(
         context, LOOM_VALUE_FACT_NUMERIC_FORMAT_F8_E4M3FN,
         LOOM_VALUE_FACT_NUMERIC_FORMAT_F8_E4M3FN, &state->decode_plan));
-    state->pack_u16_descriptor = state->decode_plan->pack_u16_descriptor;
     state->multiply_descriptor = state->decode_plan->pk_mul_f16_descriptor;
   } else {
     IREE_ASSERT_EQ(plan->scale_format, LOOM_VALUE_FACT_NUMERIC_FORMAT_F8_E8M0);
@@ -1067,11 +962,9 @@ static iree_status_t loom_amdgpu_emit_fp4_e4m3fn_packed_scale(
         LOOM_AMDGPU_FP8_DECODE_VALUE_FLAG_NOT_INF, vector_type, scalar_type,
         state->mask_type, &f32_scale));
   }
-  return loom_amdgpu_splat_f32_lane_to_packed_f16(
-      context, source_op,
-      state->pack_u16_descriptor.descriptor ? &state->pack_u16_descriptor
-                                            : NULL,
-      f32_scale, vector_type, out_packed_scale);
+  return loom_amdgpu_emit_f32_pair_to_packed_f16(
+      context, source_op, state->float16_pack_descriptors, f32_scale, f32_scale,
+      vector_type, out_packed_scale);
 }
 
 static iree_status_t loom_amdgpu_initialize_fp4_bf16_emission_constants(
@@ -1293,22 +1186,11 @@ static iree_status_t loom_amdgpu_emit_fp4_pair_as_packed_bf16(
 static iree_status_t loom_amdgpu_lower_vector_fp4_decode_native_pk8(
     loom_low_lower_context_t* context, const loom_op_t* source_op,
     const loom_amdgpu_vector_16bit_float_conversion_plan_t* plan) {
-  IREE_ASSERT_EQ(plan->strategy.fp4_decode.kind,
-                 LOOM_AMDGPU_FP4_DECODE_KIND_NATIVE_E8M0_PK8);
-  IREE_ASSERT_EQ(plan->result_element_type, LOOM_SCALAR_TYPE_BF16);
-  IREE_ASSERT_EQ(plan->scale_format, LOOM_VALUE_FACT_NUMERIC_FORMAT_F8_E8M0);
-  IREE_ASSERT_EQ(plan->scale_group_element_count,
-                 LOOM_AMDGPU_FP4_E8M0_BF16_SCALE_GROUP_ELEMENT_COUNT);
-  IREE_ASSERT_EQ(
-      plan->source_register_count * LOOM_AMDGPU_FP4_PK8_ELEMENT_COUNT,
-      plan->lane_count);
-  IREE_ASSERT_EQ(plan->source_register_count *
-                     LOOM_AMDGPU_FP4_PK8_BF16_RESULT_REGISTER_COUNT,
-                 plan->result_register_count);
-  const loom_amdgpu_fp4_native_pk8_decode_recipe_t* recipe =
-      plan->strategy.fp4_decode.native_pk8_recipe;
-  IREE_ASSERT(recipe != NULL);
-
+  loom_string_id_t scale_selector_name = LOOM_STRING_ID_INVALID;
+  if (plan->scale_count > 1) {
+    IREE_RETURN_IF_ERROR(loom_amdgpu_intern(context, IREE_SV("scale_sel"),
+                                            &scale_selector_name));
+  }
   loom_value_id_t low_source =
       loom_low_lower_lookup_value(context, plan->source);
   IREE_RETURN_IF_ERROR(loom_amdgpu_materialize_low_vgpr_b32_registers(
@@ -1320,10 +1202,10 @@ static iree_status_t loom_amdgpu_lower_vector_fp4_decode_native_pk8(
 
   loom_type_t vector_type = loom_type_none();
   IREE_RETURN_IF_ERROR(loom_amdgpu_make_vgpr_type(context, &vector_type));
-  loom_type_t result_packet_type = loom_type_none();
-  IREE_RETURN_IF_ERROR(loom_amdgpu_make_vgpr_range_type(
-      context, LOOM_AMDGPU_FP4_PK8_BF16_RESULT_REGISTER_COUNT,
-      &result_packet_type));
+  const loom_type_t result_packet_type =
+      loom_low_register_carrier_type_with_unit_count(
+          vector_type,
+          plan->result_element_type == LOOM_SCALAR_TYPE_F32 ? 8u : 4u);
 
   loom_value_id_t result_packets[LOOM_AMDGPU_MAX_SCALARIZED_32BIT_LANES];
   uint32_t active_scale_register_index = UINT32_MAX;
@@ -1350,13 +1232,13 @@ static iree_status_t loom_amdgpu_lower_vector_fp4_decode_native_pk8(
     }
 
     loom_named_attr_t scale_selector_attr = {
-        .name_id = recipe->scale_selector_attr_name_id,
+        .name_id = scale_selector_name,
         .value = loom_attr_i64(scale_selector),
     };
     const loom_value_id_t operands[] = {source_register, active_scale_register};
     loom_op_t* convert_op = NULL;
     IREE_RETURN_IF_ERROR(loom_low_lower_emit_resolved_descriptor_op(
-        context, &recipe->conversion_descriptor, operands,
+        context, &plan->strategy.fp4_decode.recipe.pk8, operands,
         IREE_ARRAYSIZE(operands),
         scale_selector == 0
             ? loom_named_attr_slice_empty()
@@ -1367,28 +1249,19 @@ static iree_status_t loom_amdgpu_lower_vector_fp4_decode_native_pk8(
         loom_value_slice_get(loom_low_op_results(convert_op), 0);
   }
 
-  if (plan->source_register_count == 1) {
-    return loom_low_lower_bind_value(context, plan->result, result_packets[0]);
-  }
-  loom_type_t result_type = loom_type_none();
-  IREE_RETURN_IF_ERROR(loom_amdgpu_make_vgpr_range_type(
-      context, plan->result_register_count, &result_type));
-  loom_op_t* concat_op = NULL;
-  IREE_RETURN_IF_ERROR(
-      loom_low_concat_build(loom_low_lower_context_builder(context),
-                            result_packets, plan->source_register_count,
-                            result_type, source_op->location, &concat_op));
-  return loom_low_lower_bind_value(context, plan->result,
-                                   loom_low_concat_result(concat_op));
+  return loom_amdgpu_bind_low_register_range(context, source_op, plan->result,
+                                             result_packets,
+                                             plan->source_register_count);
 }
 
 static iree_status_t loom_amdgpu_lower_vector_fp4_decode_pairs(
     loom_low_lower_context_t* context, const loom_op_t* source_op,
     const loom_amdgpu_vector_16bit_float_conversion_plan_t* plan) {
+  const loom_amdgpu_fp4_decode_plan_t* decode = &plan->strategy.fp4_decode;
   const loom_amdgpu_fp4_decode_recipe_t* decode_recipe =
-      plan->strategy.fp4_decode.portable_recipe;
-  const loom_amdgpu_fp4_native_pair_decode_recipe_t* native_recipe =
-      plan->strategy.fp4_decode.native_pair_recipe;
+      decode->kind == LOOM_AMDGPU_FP4_DECODE_KIND_PORTABLE_LOOKUP
+          ? decode->recipe.portable
+          : NULL;
   loom_value_id_t low_source =
       loom_low_lower_lookup_value(context, plan->source);
   IREE_RETURN_IF_ERROR(loom_amdgpu_materialize_low_vgpr_b32_registers(
@@ -1398,13 +1271,15 @@ static iree_status_t loom_amdgpu_lower_vector_fp4_decode_pairs(
   IREE_RETURN_IF_ERROR(loom_amdgpu_make_sgpr_type(context, &scalar_type));
   loom_type_t vector_type = loom_type_none();
   IREE_RETURN_IF_ERROR(loom_amdgpu_make_vgpr_type(context, &vector_type));
+  const loom_type_t pair_type = loom_low_register_carrier_type_with_unit_count(
+      vector_type, plan->result_element_type == LOOM_SCALAR_TYPE_F32 ? 2u : 1u);
   loom_amdgpu_fp4_decode_emission_state_t state;
   loom_value_id_t exponent_scale = LOOM_VALUE_ID_INVALID;
   if (decode_recipe) {
     IREE_RETURN_IF_ERROR(loom_amdgpu_initialize_fp4_decode_emission(
         context, source_op, decode_recipe, plan->result_element_type,
         scalar_type, vector_type, &state));
-  } else if (plan->result_element_type == LOOM_SCALAR_TYPE_F16) {
+  } else if (plan->scale_format != LOOM_VALUE_FACT_NUMERIC_FORMAT_F8_E8M0) {
     // SCALEF32 reads only an exponent. Unpack NVFP4 at unit scale and
     // apply the entire signed E4M3FN value in the packed multiply.
     IREE_RETURN_IF_ERROR(loom_amdgpu_emit_const_u32(
@@ -1446,7 +1321,7 @@ static iree_status_t loom_amdgpu_lower_vector_fp4_decode_pairs(
          ++byte_index, ++result_index) {
       if (result_index == next_scale_pair &&
           scale_state.scale_format == LOOM_VALUE_FACT_NUMERIC_FORMAT_F8_E8M0) {
-        if (native_recipe) {
+        if (!decode_recipe) {
           IREE_RETURN_IF_ERROR(loom_amdgpu_materialize_e8m0_f32_scale(
               context, source_op, &scale_state.exponent_materializer,
               scale_state.low_source, scale_state.source_register_count,
@@ -1461,10 +1336,10 @@ static iree_status_t loom_amdgpu_lower_vector_fp4_decode_pairs(
       }
 
       loom_value_id_t decoded_pair;
-      if (native_recipe) {
+      if (!decode_recipe) {
         IREE_RETURN_IF_ERROR(loom_amdgpu_emit_resolved_vgpr_binary(
-            context, source_op, &native_recipe->pair_descriptors[byte_index],
-            source_register, exponent_scale, vector_type, &decoded_pair));
+            context, source_op, &decode->recipe.pair[byte_index],
+            source_register, exponent_scale, pair_type, &decoded_pair));
       } else if (scale_state.bf16_decode_recipe) {
         IREE_RETURN_IF_ERROR(loom_amdgpu_emit_fp4_pair_as_packed_bf16(
             context, source_op, decode_recipe, &state, &scale_state,
@@ -1492,7 +1367,6 @@ static iree_status_t loom_amdgpu_lower_vector_fp4_decode_pairs(
       results[result_index] = decoded_pair;
     }
   }
-  IREE_ASSERT_EQ(result_index, plan->result_register_count);
   return loom_amdgpu_bind_low_register_range(context, source_op, plan->result,
                                              results, result_index);
 }
@@ -1532,13 +1406,13 @@ iree_string_view_t loom_amdgpu_fp4_decode_plan_key(
     }
     return IREE_SV(
         "amdgpu.vector_16bit_float_conversion.strategy."
-        "fp4_e2m1_e8m0_scale32_native_bf16_pair");
+        "fp4_e2m1_e8m0_native_pair");
   }
   if (plan->strategy.fp4_decode.kind ==
       LOOM_AMDGPU_FP4_DECODE_KIND_NATIVE_E8M0_PK8) {
     return IREE_SV(
         "amdgpu.vector_16bit_float_conversion.strategy."
-        "fp4_e2m1_e8m0_scale32_native_bf16_pk8");
+        "fp4_e2m1_e8m0_native_pk8");
   }
   IREE_ASSERT_EQ(plan->strategy.fp4_decode.kind,
                  LOOM_AMDGPU_FP4_DECODE_KIND_PORTABLE_LOOKUP);
@@ -1574,8 +1448,6 @@ iree_string_view_t loom_amdgpu_fp4_decode_plan_key(
     }
   }
   if (plan->scale_format == LOOM_VALUE_FACT_NUMERIC_FORMAT_F8_E8M0) {
-    IREE_ASSERT_EQ(plan->scale_group_element_count,
-                   LOOM_AMDGPU_FP4_E8M0_BF16_SCALE_GROUP_ELEMENT_COUNT);
     return IREE_SV(
         "amdgpu.vector_16bit_float_conversion.strategy."
         "fp4_e2m1_e8m0_scale32_packed_bf16_lookup");

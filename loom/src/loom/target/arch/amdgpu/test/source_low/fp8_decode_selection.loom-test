@@ -54,6 +54,43 @@ low.func.def target<amdgpu.cdna4.core>(@target) abi(hal_kernel) @scaled_odd_tail
 
 // ====
 
+amdgpu.target<gfx1201> @target
+
+func.def target(@target) @unscaled_half_pair(%input: vector<2xf8E5M2>) -> (vector<2xf16>) {
+  %result = vector.extf %input : vector<2xf8E5M2> to vector<2xf16>
+  func.return %result : vector<2xf16>
+}
+
+func.def target(@target) @scaled_half_pair(%input: vector<2xf8E5M2>, %scale: f32) -> (vector<2xf16>) {
+  %wide = vector.extf %input : vector<2xf8E5M2> to vector<2xf32>
+  %scale_vector = vector.splat %scale : vector<2xf32>
+  %scaled = vector.mulf %wide, %scale_vector : vector<2xf32>
+  %result = vector.fptrunc %scaled : vector<2xf32> to vector<2xf16>
+  func.return %result : vector<2xf16>
+}
+
+// ----
+low.func.def target<amdgpu.rdna4.core>(@target) abi(hal_kernel) @unscaled_half_pair(%input: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %12 = v_cvt_pk_f32_bf8 %input
+  %13 = slice %12[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %14 = slice %12[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %result = v_cvt_pk_rtz_f16_f32 %13, %14
+  return %result
+}
+
+low.func.def target<amdgpu.rdna4.core>(@target) abi(hal_kernel) @scaled_half_pair(%input: reg<amdgpu.vgpr>, %scale: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %19 = v_cvt_pk_f32_bf8 %input
+  %20 = slice %19[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %21 = slice %19[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %26 = v_mul_f32 %20, %scale
+  %29 = v_mul_f32 %21, %scale
+  %33 = v_cvt_f16_f32 %26
+  %result = v_cvt_f16_f32_output_high %33, %29
+  return %result
+}
+
+// ====
+
 amdgpu.target<gfx1250> @target
 
 func.def target(@target) @native_f16_odd_tail(%input: vector<3xf8E4M3>, %output: buffer) {

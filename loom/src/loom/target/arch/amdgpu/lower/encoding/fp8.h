@@ -29,11 +29,9 @@ extern "C" {
 typedef enum loom_amdgpu_fp8_decode_plan_flag_bits_e {
   LOOM_AMDGPU_FP8_DECODE_PLAN_FLAG_NONE = 0u,
   LOOM_AMDGPU_FP8_DECODE_PLAN_FLAG_HAS_BFE_U32 = 1u << 0,
-  LOOM_AMDGPU_FP8_DECODE_PLAN_FLAG_HAS_PACK_U16 = 1u << 1,
   LOOM_AMDGPU_FP8_DECODE_PLAN_FLAG_HAS_PERM_B32 = 1u << 2,
   LOOM_AMDGPU_FP8_DECODE_PLAN_FLAG_HAS_NATIVE_F32_PAIR = 1u << 3,
   LOOM_AMDGPU_FP8_DECODE_PLAN_FLAG_HAS_NATIVE_BF16_PACK = 1u << 4,
-  LOOM_AMDGPU_FP8_DECODE_PLAN_FLAG_HAS_ADD3_SRC2_LITERAL = 1u << 5,
   LOOM_AMDGPU_FP8_DECODE_PLAN_FLAG_HAS_LSHL_ADD_U32_SHIFT_IMM = 1u << 6,
   LOOM_AMDGPU_FP8_DECODE_PLAN_FLAG_HAS_PERM_B32_SRC2_LITERAL = 1u << 7,
   LOOM_AMDGPU_FP8_DECODE_PLAN_FLAG_HAS_PK_MIN_U16 = 1u << 8,
@@ -328,40 +326,19 @@ iree_status_t loom_amdgpu_get_fp8_native_descriptors(
     loom_scalar_type_t result_element_type,
     const loom_amdgpu_fp8_native_descriptors_t** out_descriptors);
 
-// Returns the native scaled FP8/BF8 conversion descriptor ref for the
-// descriptor-compatible source format and result element type pair.
-bool loom_amdgpu_fp8_scalef32_descriptor_ref(
-    loom_value_fact_numeric_format_flags_t descriptor_source_format,
-    loom_scalar_type_t result_element_type,
-    loom_amdgpu_descriptor_ref_t* out_ref);
+// Scaled decode packets share a selector model across FP4, FP8, and BF8.
+typedef struct loom_amdgpu_scaled_decode_refs_t {
+  // Pairs in one 32-bit word, in lane order (four for FP4, two for FP8).
+  loom_amdgpu_descriptor_ref_t pair[4];
+  // Eight lanes sharing one selected E8M0 byte.
+  loom_amdgpu_descriptor_ref_t pk8;
+} loom_amdgpu_scaled_decode_refs_t;
 
-// Returns the native scaled FP8/BF8 conversion descriptor for the
-// descriptor-compatible source format and result element type pair, when the
-// active target exposes one. The descriptor pointer remains valid until the
-// current loom_low_lower_function call returns.
-iree_status_t loom_amdgpu_get_fp8_scalef32_descriptor(
-    loom_low_lower_context_t* context,
-    loom_value_fact_numeric_format_flags_t descriptor_source_format,
-    loom_scalar_type_t result_element_type,
-    const loom_low_lower_resolved_descriptor_t** out_descriptor);
-
-// Returns the native scaled FP8/BF8 conversion descriptor ref for
-// descriptor-compatible source format/result type pairs using E8M0 scale
-// packets.
-bool loom_amdgpu_fp8_e8m0_pk8_descriptor_ref(
-    loom_value_fact_numeric_format_flags_t descriptor_source_format,
-    loom_scalar_type_t result_element_type,
-    loom_amdgpu_descriptor_ref_t* out_ref);
-
-// Returns the native E8M0 scale-pk8 FP8/BF8 conversion descriptor for the
-// descriptor-compatible source format and result element type pair, when
-// available. The descriptor pointer remains valid until the current
-// loom_low_lower_function call returns.
-iree_status_t loom_amdgpu_get_fp8_e8m0_pk8_descriptor(
-    loom_low_lower_context_t* context,
-    loom_value_fact_numeric_format_flags_t descriptor_source_format,
-    loom_scalar_type_t result_element_type,
-    const loom_low_lower_resolved_descriptor_t** out_descriptor);
+// Returns the immutable packet family or NULL for formats with no native
+// scaled decode. Each target exposes all selectors of a pair instruction.
+const loom_amdgpu_scaled_decode_refs_t* loom_amdgpu_scaled_decode_refs(
+    loom_value_fact_numeric_format_flags_t source_format,
+    loom_scalar_type_t result_element_type);
 
 // Returns descriptor helpers and exact format tables for |source_format|.
 // |descriptor_source_format| is the semantically compatible format used only

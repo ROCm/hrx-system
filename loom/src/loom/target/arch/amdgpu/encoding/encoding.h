@@ -189,7 +189,7 @@ enum loom_amdgpu_encoding_format_flag_bits_e {
 // Physical register selectors stored in
 // loom_low_operand_t::encoding_adapter_id. ACC selectors require equal register
 // banks on operands sharing a mask. True16 selectors carry the
-// generator-verified VOP3 opcode offset.
+// generator-verified VOP3 opcode offset and OP_SEL bits.
 typedef enum loom_amdgpu_register_encoding_adapter_e {
   // The operand has no independent register-bank selector.
   LOOM_AMDGPU_REGISTER_ENCODING_DIRECT = 0,
@@ -199,16 +199,17 @@ typedef enum loom_amdgpu_register_encoding_adapter_e {
   LOOM_AMDGPU_REGISTER_ENCODING_ACC1 = 1u << 1,
   // ACC_CD selects both MFMA accumulator and result registers.
   LOOM_AMDGPU_REGISTER_ENCODING_ACC_CD = 1u << 2,
-  // Compact VOP2 and VOP1 encode the register half in bit 7.
-  LOOM_AMDGPU_REGISTER_ENCODING_TRUE16_VOP2 = 0x100,
-  LOOM_AMDGPU_REGISTER_ENCODING_TRUE16_VOP1 = 0x180,
+  // Both VOP3 opcode offsets (0x100 from VOP2 and 0x180 from VOP1)
+  // have this bit set.
+  LOOM_AMDGPU_REGISTER_ENCODING_TRUE16 = 0x100,
+  // Low bits mark high register halves in VOP3 OP_SEL order.
+  LOOM_AMDGPU_REGISTER_ENCODING_TRUE16_OP_SEL_MASK = 0xF,
 } loom_amdgpu_register_encoding_adapter_t;
 
 // Whether a compact VGPR selector reserves bit 7 for the selected half
 // and has an equivalent VOP3 encoding with a full register selector.
 static inline bool loom_amdgpu_register_encoding_is_true16(uint16_t adapter) {
-  return adapter == LOOM_AMDGPU_REGISTER_ENCODING_TRUE16_VOP1 ||
-         adapter == LOOM_AMDGPU_REGISTER_ENCODING_TRUE16_VOP2;
+  return (adapter & LOOM_AMDGPU_REGISTER_ENCODING_TRUE16) != 0;
 }
 
 typedef enum loom_amdgpu_dpp_control_syntax_e {
@@ -330,6 +331,8 @@ typedef struct loom_amdgpu_encoding_table_t {
   uint16_t vector_source_vgpr0;
   // Number of contiguous VGPR unified-source values.
   uint16_t vector_source_vgpr_count;
+  // VOP3 operand selection field used when expanding True16 instructions.
+  uint16_t vop3_op_sel_field_id;
   // Sorted format-layout rows.
   const loom_amdgpu_encoding_format_layout_t* formats;
   // Number of format-layout rows.

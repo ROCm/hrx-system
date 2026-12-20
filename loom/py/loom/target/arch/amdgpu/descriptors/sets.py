@@ -18,6 +18,7 @@ from loom.target.arch.amdgpu.encoding import (
     AMDGPU_GFX125X_VOP3_SCALE_SEL_BIT_COUNT,
     AMDGPU_GFX125X_VOP3_SCALE_SEL_BIT_OFFSET,
     AMDGPU_TRUE16_ADAPTERS,
+    AmdgpuRegisterEncodingAdapter,
 )
 from loom.target.arch.amdgpu.isa_xml import (
     AmdgpuIsaBitRange,
@@ -381,7 +382,7 @@ def _cdna_core_overlays(
         ),
         *(_v_cvt_scalef32_pk_packed8_overlays() if (isa_generation >= 4) else ()),
         _v_cvt_pk_u16_u32_overlay(),
-        *((_v_cvt_pk_bf16_f32_overlay(),) if (isa_generation >= 4) else ()),
+        *(_v_cvt_pk_float16_f32_overlays() if isa_generation >= 4 else ()),
         _v_cvt_f64_f32_overlay(),
         _v_cvt_f32_f64_overlay(),
         _v_cvt_f32_i32_overlay(),
@@ -956,15 +957,30 @@ def _with_rdna_compact_half_registers(
         operands = []
         for row in overlay.operands:
             operand = row.descriptor_operand
+            part = next(
+                (
+                    alt.register_part
+                    for alt in operand.reg_alts
+                    if alt.reg_class == _REG_VGPR
+                ),
+                None,
+            )
             if (
                 row.size_exception_reason is None
                 and operand.address_map_kind is OperandAddressMapKind.DIRECT
-                and any(
-                    alt.register_part == _REG_PART_VGPR_LOW16
-                    for alt in operand.reg_alts
-                )
+                and part in (_REG_PART_VGPR_LOW16, _REG_PART_VGPR_HIGH16)
             ):
-                if adapter is not None:
+                if part == _REG_PART_VGPR_HIGH16:
+                    if adapter != AmdgpuRegisterEncodingAdapter.TRUE16_VOP1:
+                        raise ValueError(
+                            f"unexpected high register in {overlay.descriptor_key}"
+                        )
+                    selector = {
+                        "VDST": AmdgpuRegisterEncodingAdapter.TRUE16_VOP1_HIGH_VDST,
+                        "SRC0": AmdgpuRegisterEncodingAdapter.TRUE16_VOP1_HIGH_SRC0,
+                    }[row.xml_field_name]
+                    operand = replace(operand, encoding_adapter_id=selector)
+                elif adapter is not None:
                     operand = replace(operand, encoding_adapter_id=adapter)
                 else:
                     # V_FMAAK_F16 and V_FMAMK_F16 have no VOP3 encoding.
@@ -1138,6 +1154,7 @@ def _gfx11_core_overlays() -> tuple[AmdgpuDescriptorOverlay, ...]:
         _v_cvt_f32_f16_overlay(),
         _v_cvt_f32_f16_input_high_overlay(),
         _v_cvt_f16_f32_overlay(),
+        _v_cvt_f16_f32_output_high_overlay(),
         _v_cvt_pk_rtz_f16_f32_overlay(),
         _v_pack_b32_f16_overlay(),
         _v_cvt_pk_u16_u32_overlay(),
@@ -2014,8 +2031,9 @@ def _rdna4_core_overlays(
         _v_rsq_f32_overlay(),
         _v_rcp_f32_overlay(),
         _v_cvt_f32_f16_overlay(),
-        _v_cvt_f32_f16_input_high_overlay(op_sel_field="OPSEL"),
+        _v_cvt_f32_f16_input_high_overlay(),
         _v_cvt_f16_f32_overlay(),
+        _v_cvt_f16_f32_output_high_overlay(),
         _v_cvt_pk_rtz_f16_f32_overlay(),
         _v_pack_b32_f16_overlay(),
         *_v_cvt_f32_packed8_selection_overlays("ocp", op_sel_field="OPSEL"),
@@ -2361,7 +2379,7 @@ def _gfx125x_core_overlays() -> tuple[AmdgpuDescriptorOverlay, ...]:
             op_sel_field="OPSEL",
         ),
         *_v_cvt_scale_pk8_overlays(),
-        _v_cvt_pk_bf16_f32_overlay(),
+        *_v_cvt_pk_float16_f32_overlays(),
         _v_cvt_pk_bf16_f32_dpp16_overlay(),
         *_v_pk_with_op_sel_hi_field(
             _v_pk_operand_overlays(
@@ -2689,6 +2707,16 @@ _GFX125X_SUPPLEMENTAL_INSTRUCTIONS = (
                 "SRC0",
                 "FMT_NUM_PK2_F16",
             ),
+        ),
+    ),
+    _gfx125x_supplemental_instruction(
+        name="V_CVT_PK_F16_F32",
+        encoding_name="ENC_VOP3",
+        opcode=0x36F,
+        operands=(
+            _gfx125x_supplemental_vop3_result("FMT_NUM_PK2_F16"),
+            _gfx125x_supplemental_vop3_source(2, "SRC0", "FMT_NUM_F32"),
+            _gfx125x_supplemental_vop3_source(3, "SRC1", "FMT_NUM_F32"),
         ),
     ),
     _gfx125x_supplemental_instruction(

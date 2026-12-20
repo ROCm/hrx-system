@@ -10,8 +10,8 @@
 // 16-bit floating-point lanes. FP8/BF8 decode, matrix-fragment stores, vector
 // construction, and vector conversion share these physical payload helpers.
 
-#ifndef LOOM_TARGET_ARCH_AMDGPU_LOWER_NARROW_FLOAT_FLOAT16_H_
-#define LOOM_TARGET_ARCH_AMDGPU_LOWER_NARROW_FLOAT_FLOAT16_H_
+#ifndef LOOM_TARGET_ARCH_AMDGPU_LOWER_ENCODING_FLOAT16_H_
+#define LOOM_TARGET_ARCH_AMDGPU_LOWER_ENCODING_FLOAT16_H_
 
 #include <stdint.h>
 
@@ -22,43 +22,27 @@
 extern "C" {
 #endif
 
-typedef enum loom_amdgpu_float16_pack_descriptor_flag_bits_e {
-  // No optional packet helpers are available.
-  LOOM_AMDGPU_FLOAT16_PACK_DESCRIPTOR_FLAG_NONE = 0u,
-  // Native F32-pair-to-BF16-pair conversion descriptor is available.
-  LOOM_AMDGPU_FLOAT16_PACK_DESCRIPTOR_FLAG_HAS_NATIVE_BF16 = 1u << 0,
-  // Integer low-16-bit pair packing descriptor is available.
-  LOOM_AMDGPU_FLOAT16_PACK_DESCRIPTOR_FLAG_HAS_PACK_U16 = 1u << 1,
-  // Integer three-input add descriptor with a source-2 literal is available.
-  LOOM_AMDGPU_FLOAT16_PACK_DESCRIPTOR_FLAG_HAS_ADD3_SRC2_LITERAL = 1u << 2,
-  // Native F32-to-F16 conversion descriptor is available.
-  LOOM_AMDGPU_FLOAT16_PACK_DESCRIPTOR_FLAG_HAS_F16_CONVERT = 1u << 3,
-  // Native F16-pair-to-packed-B32 descriptor is available.
-  LOOM_AMDGPU_FLOAT16_PACK_DESCRIPTOR_FLAG_HAS_NATIVE_F16_PACK = 1u << 4,
-  // Packed RTZ F32-pair-to-F16-pair conversion descriptor is available.
-  LOOM_AMDGPU_FLOAT16_PACK_DESCRIPTOR_FLAG_HAS_EXACT_F16_PACK = 1u << 5,
-  // V_PERM_B32 descriptor with an inline selector is available.
-  LOOM_AMDGPU_FLOAT16_PACK_DESCRIPTOR_FLAG_HAS_LITERAL_PERMUTE = 1u << 6,
-} loom_amdgpu_float16_pack_descriptor_flag_bits_t;
-typedef uint32_t loom_amdgpu_float16_pack_descriptor_flags_t;
-
+// Function-local conversion packets. An absent optional packet has a null
+// descriptor and uses the corresponding composed conversion.
 typedef struct loom_amdgpu_float16_pack_descriptors_t {
-  // Availability bits for optional descriptor fields in this plan.
-  loom_amdgpu_float16_pack_descriptor_flags_t flags;
-  // Native F32-pair-to-BF16-pair conversion descriptor.
-  loom_low_lower_resolved_descriptor_t native_bf16_descriptor;
-  // Native F32-to-F16 conversion descriptor.
-  loom_low_lower_resolved_descriptor_t f16_convert_descriptor;
-  // Packed RTZ F32-pair-to-F16-pair conversion descriptor.
-  loom_low_lower_resolved_descriptor_t exact_f16_pack_descriptor;
-  // Full-register byte permutation descriptor with an inline selector.
-  loom_low_lower_resolved_descriptor_t literal_permute_descriptor;
-  // Native F16-pair-to-packed-B32 descriptor.
-  loom_low_lower_resolved_descriptor_t native_f16_pack_descriptor;
-  // Integer low-16-bit pair packing descriptor.
-  loom_low_lower_resolved_descriptor_t pack_u16_descriptor;
-  // Integer three-input add descriptor with a source-2 literal.
-  loom_low_lower_resolved_descriptor_t add3_src2_literal_descriptor;
+  // Optional rounded high-half write preserving the converted low half.
+  loom_low_lower_resolved_descriptor_t round_f16_high;
+  // Rounds one F32 lane to the low half of a VGPR.
+  loom_low_lower_resolved_descriptor_t round_f16_lane;
+  // Optional nearest-even conversion of two F32 lanes to packed F16.
+  loom_low_lower_resolved_descriptor_t round_f16_pair;
+  // Optional nearest-even conversion of two F32 lanes to packed BF16.
+  loom_low_lower_resolved_descriptor_t round_bf16_pair;
+  // Truncates two exactly representable F32 lanes to packed F16.
+  loom_low_lower_resolved_descriptor_t truncate_f16_pair;
+  // Packs two converted F16 low halfwords.
+  loom_low_lower_resolved_descriptor_t pack_f16;
+  // Optional integer pack preserving raw low halfwords.
+  loom_low_lower_resolved_descriptor_t pack_u16;
+  // Optional full-register byte permutation with a literal selector.
+  loom_low_lower_resolved_descriptor_t permute_bytes;
+  // Optional three-input integer add with a source-2 literal.
+  loom_low_lower_resolved_descriptor_t add3_literal;
 } loom_amdgpu_float16_pack_descriptors_t;
 
 // Returns optional F16 and BF16 pack packet helpers for the active descriptor
@@ -70,10 +54,6 @@ iree_status_t loom_amdgpu_get_float16_pack_descriptors(
 
 // Returns true when |descriptor_set| can emit one f32-to-BF16 lane conversion.
 bool loom_amdgpu_bf16_descriptor_set_can_emit_f32_to_bf16_lane(
-    const loom_low_descriptor_set_t* descriptor_set);
-
-// Returns true when |descriptor_set| can pack two low-aligned 16-bit lanes.
-bool loom_amdgpu_descriptor_set_can_emit_packed_u16_lane_pair(
     const loom_low_descriptor_set_t* descriptor_set);
 
 // Returns true when |descriptor_set| can emit a packed BF16 pair from two f32
@@ -108,41 +88,18 @@ iree_status_t loom_amdgpu_emit_exact_f32_pair_to_packed_bf16_permute(
     loom_value_id_t low_source_lane, loom_value_id_t high_source_lane,
     loom_type_t lane_type, loom_value_id_t* out_packed);
 
-// Returns true when |descriptor_set| can emit one f32-to-F16 lane conversion.
-bool loom_amdgpu_f16_descriptor_set_can_emit_f32_to_f16_lane(
-    const loom_low_descriptor_set_t* descriptor_set);
-
-// Emits round-to-nearest-even conversion from one f32 lane to one BF16 lane.
-// The result is held in the low 16 bits of a one-unit VGPR.
+// Rounds one F32 lane to nearest-even BF16 in the low half of a VGPR.
 // |source_flags| carries proven facts about the F32 input, or zero if unknown.
 // NaNs retain their upper payload with the quiet bit set.
 iree_status_t loom_amdgpu_emit_f32_to_bf16_lane(
-    loom_low_lower_context_t* context, const loom_op_t* source_op,
-    loom_value_id_t source_lane, loom_value_fact_flags_t source_flags,
-    loom_type_t lane_type, loom_value_id_t* out_lane);
-
-// Emits round-to-nearest-even conversion from one f32 lane to one BF16 lane
-// using already-resolved optional integer pack descriptors.
-// |source_flags| carries proven facts about the F32 input, or zero if unknown.
-iree_status_t loom_amdgpu_emit_f32_to_bf16_lane_with_descriptors(
     loom_low_lower_context_t* context, const loom_op_t* source_op,
     const loom_amdgpu_float16_pack_descriptors_t* descriptors,
     loom_value_id_t source_lane, loom_value_fact_flags_t source_flags,
     loom_type_t lane_type, loom_value_id_t* out_lane);
 
-// Emits round-to-nearest-even conversion from two f32 lanes to one packed BF16
-// register. The low source becomes the low 16 bits of the result.
-// |source_flags| contains only facts proven for both F32 inputs.
+// Rounds two F32 lanes to a packed BF16 register. The low source becomes
+// the low 16 bits. |source_flags| contains facts proven for both inputs.
 iree_status_t loom_amdgpu_emit_f32_pair_to_packed_bf16(
-    loom_low_lower_context_t* context, const loom_op_t* source_op,
-    loom_value_id_t low_source_lane, loom_value_id_t high_source_lane,
-    loom_value_fact_flags_t source_flags, loom_type_t lane_type,
-    loom_value_id_t* out_packed);
-
-// Emits round-to-nearest-even conversion from two f32 lanes to one packed BF16
-// register using already-resolved optional native and integer pack descriptors.
-// |source_flags| contains only facts proven for both F32 inputs.
-iree_status_t loom_amdgpu_emit_f32_pair_to_packed_bf16_with_descriptors(
     loom_low_lower_context_t* context, const loom_op_t* source_op,
     const loom_amdgpu_float16_pack_descriptors_t* descriptors,
     loom_value_id_t low_source_lane, loom_value_id_t high_source_lane,
@@ -151,31 +108,32 @@ iree_status_t loom_amdgpu_emit_f32_pair_to_packed_bf16_with_descriptors(
 
 // Emits round-to-nearest-even conversion from one f32 lane to one F16 lane.
 // The result is held in the low 16 bits of a one-unit VGPR.
-iree_status_t loom_amdgpu_emit_f32_to_f16_lane_with_descriptors(
+iree_status_t loom_amdgpu_emit_f32_to_f16_lane(
     loom_low_lower_context_t* context, const loom_op_t* source_op,
     const loom_amdgpu_float16_pack_descriptors_t* descriptors,
     loom_value_id_t source_lane, loom_type_t lane_type,
     loom_value_id_t* out_lane);
 
 // Converts two f32 lanes to F16 with round-to-nearest-even semantics and packs
-// them into one register. The low source becomes the low 16-bit lane.
-iree_status_t loom_amdgpu_emit_f32_pair_to_packed_f16_with_descriptors(
+// them into one register. An invalid high source leaves a zero high half.
+// Identical sources splat one converted lane.
+iree_status_t loom_amdgpu_emit_f32_pair_to_packed_f16(
     loom_low_lower_context_t* context, const loom_op_t* source_op,
     const loom_amdgpu_float16_pack_descriptors_t* descriptors,
     loom_value_id_t low_source_lane, loom_value_id_t high_source_lane,
     loom_type_t lane_type, loom_value_id_t* out_packed);
 
-// Converts two finite, exactly F16-representable F32 lanes with the target's
-// packed RTZ instruction. The planner must prove the exactness precondition.
-iree_status_t loom_amdgpu_emit_exact_f32_pair_to_packed_f16_with_descriptors(
+// Converts two F32 lanes with the packed RTZ instruction. The caller proves
+// that both conversions agree with round-to-nearest-even.
+iree_status_t loom_amdgpu_emit_exact_f32_pair_to_packed_f16(
     loom_low_lower_context_t* context, const loom_op_t* source_op,
     const loom_amdgpu_float16_pack_descriptors_t* descriptors,
     loom_value_id_t low_source_lane, loom_value_id_t high_source_lane,
     loom_type_t lane_type, loom_value_id_t* out_packed);
 
 // Emits one packed VGPR containing two low-aligned 16-bit payloads. The low
-// source becomes the low 16 bits of the result. |pack_u16_descriptor| may be
-// NULL, in which case the helper falls back to shift/or packing.
+// source becomes the low 16 bits of the result. An empty descriptor selects
+// shift/or packing.
 iree_status_t loom_amdgpu_emit_packed_u16_lane_pair(
     loom_low_lower_context_t* context, const loom_op_t* source_op,
     const loom_low_lower_resolved_descriptor_t* pack_u16_descriptor,
@@ -214,21 +172,8 @@ iree_status_t loom_amdgpu_widen_f16_range_lane_to_f32(
     uint32_t lane_index, loom_type_t source_lane_type,
     loom_type_t result_lane_type, loom_value_id_t* out_lane);
 
-// Converts one F32 lane to F16 and packs it into one half of |inout_packed|.
-iree_status_t loom_amdgpu_pack_f32_lane_to_f16_register(
-    loom_low_lower_context_t* context, const loom_op_t* source_op,
-    loom_value_id_t source_lane, uint32_t register_lane, loom_type_t lane_type,
-    loom_value_id_t* inout_packed);
-
-// Converts one F32 lane to F16 and duplicates it into both packed lanes.
-iree_status_t loom_amdgpu_splat_f32_lane_to_packed_f16(
-    loom_low_lower_context_t* context, const loom_op_t* source_op,
-    const loom_low_lower_resolved_descriptor_t* pack_u16_descriptor,
-    loom_value_id_t source_lane, loom_type_t lane_type,
-    loom_value_id_t* out_packed);
-
 #ifdef __cplusplus
 }  // extern "C"
 #endif
 
-#endif  // LOOM_TARGET_ARCH_AMDGPU_LOWER_NARROW_FLOAT_FLOAT16_H_
+#endif  // LOOM_TARGET_ARCH_AMDGPU_LOWER_ENCODING_FLOAT16_H_
