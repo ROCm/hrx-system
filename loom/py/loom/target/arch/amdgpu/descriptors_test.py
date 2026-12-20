@@ -2166,7 +2166,23 @@ def test_compact_half_register_encoding_domains(info) -> None:
 
     if not rdna:
         assert "amdgpu.v_cvt_f32_f16.input_high" not in rows
+        assert "amdgpu.v_cvt_f16_f32.output_high" not in rows
         return
+    check(
+        "cvt_f32_f16.input_high",
+        "ENC_VOP1",
+        (direct, AmdgpuRegisterEncodingAdapter.TRUE16_VOP1_HIGH_SRC0),
+    )
+    check(
+        "cvt_f16_f32.output_high",
+        "ENC_VOP1",
+        (AmdgpuRegisterEncodingAdapter.TRUE16_VOP1_HIGH_VDST, unary, direct),
+    )
+    high_write = rows["amdgpu.v_cvt_f16_f32.output_high"]
+    assert high_write.constraints == (Constraint(ConstraintKind.TIED, 0, 1),)
+    low = high_write.operands[1].descriptor_operand
+    assert low.reg_alts[0].register_part == _REG_PART_VGPR_LOW16
+    assert low.flags == (OperandFlag.IMPLICIT, OperandFlag.STORAGE_CONTINUATION)
     for key in ("amdgpu.v_fmaak_f16", "amdgpu.v_fmamk_f16"):
         for row in rows[key].operands:
             operand = row.descriptor_operand
@@ -2174,22 +2190,6 @@ def test_compact_half_register_encoding_domains(info) -> None:
             assert operand.addressable_unit_count == (
                 _D16_PARTIAL_REGISTER_ADDRESSABLE_UNIT_COUNT
             )
-
-
-def test_rdna_explicit_high_half_conversion_preserves_op_sel() -> None:
-    for overlays, op_sel_field in (
-        (_gfx11_core_overlays(), "OP_SEL"),
-        (_gfx115x_core_overlays(), "OP_SEL"),
-        (_rdna4m_core_overlays(), "OP_SEL"),
-        (_gfx12_core_overlays(), "OPSEL"),
-        (_gfx125x_core_overlays(), "OPSEL"),
-    ):
-        descriptors = {descriptor.descriptor_key: descriptor for descriptor in overlays}
-        high_descriptor = descriptors["amdgpu.v_cvt_f32_f16.input_high"]
-        assert high_descriptor.encoding_name == "ENC_VOP3"
-        high_input = high_descriptor.operands[1].descriptor_operand
-        assert high_input.reg_alts[0].register_part == _REG_PART_VGPR_HIGH16
-        assert high_descriptor.fixed_encoding_fields == ((op_sel_field, 1),)
 
 
 def test_f16_pair_rounding_and_pack_coverage() -> None:

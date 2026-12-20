@@ -42,6 +42,53 @@ low.func.def schedule(locked) target<amdgpu.rdna3.core>(@target) @wide_destinati
 
 // ====
 
+// Both the write and the read of v127.h have compact selectors.
+// RUN: emit amdgpu-native-words @compact_high_half
+
+amdgpu.target<gfx1100> @target
+
+low.func.def schedule(locked) target<amdgpu.rdna3.core>(@target) @compact_high_half(%live: reg<amdgpu.vgpr x127>, %input: reg<amdgpu.sgpr>) -> (reg<amdgpu.vgpr x127>, reg<amdgpu.vgpr>) asm {
+  %first = slice %live[0] : reg<amdgpu.vgpr x127> -> reg<amdgpu.vgpr>
+  %low = v_cvt_f16_f32 %first
+  %pair = v_cvt_f16_f32_output_high %low, %input
+  %high = v_cvt_f32_f16_input_high %pair
+  return %live, %high
+}
+
+// ----
+0x7EFE1500
+0xBF870091
+0x7FFE1400
+0x7EFE17FF
+0xBFB00000
+
+// ====
+
+// v128.h needs a full register index with separate destination and source bits.
+// RUN: emit amdgpu-native-words @wide_high_half
+
+amdgpu.target<gfx1201> @target
+
+low.func.def schedule(locked) target<amdgpu.rdna4.core>(@target) @wide_high_half(%live: reg<amdgpu.vgpr x128>, %input: reg<amdgpu.sgpr>) -> (reg<amdgpu.vgpr x128>, reg<amdgpu.vgpr>) asm {
+  %first = slice %live[0] : reg<amdgpu.vgpr x128> -> reg<amdgpu.vgpr>
+  %low = v_cvt_f16_f32 %first
+  %pair = v_cvt_f16_f32_output_high %low, %input
+  %high = v_cvt_f32_f16_input_high %pair
+  return %live, %high
+}
+
+// ----
+0xD58A0080
+0x02010100
+0xBF870091
+0xD58A4080
+0x02010000
+0xD58B0880
+0x02010180
+0xBFB00000
+
+// ====
+
 // SRC0 already uses a unified VGPR selector. The destination can be low.
 // RUN: emit amdgpu-native-words @wide_left_source
 
@@ -316,7 +363,7 @@ low.func.def schedule(locked) target<amdgpu.rdna3.core>(@target) @mixed_half_sel
 
 // ----
   v_floor_f16 v1.l, s0
-  v_cvt_f32_f16_e64 v0, v0.h
+  v_cvt_f32_f16 v0, v0.h
   s_delay_alu instid0(VALU_DEP_2)
   v_cvt_f32_f16 v1, v1.l
   s_endpgm

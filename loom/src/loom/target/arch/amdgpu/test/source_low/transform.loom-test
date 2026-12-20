@@ -126,18 +126,14 @@ low.kernel.def target<amdgpu.gfx11.generic.core>(@target) abi_layout({constant_c
   %69 = v_add_f32 %58, %62
   %70 = v_sub_f32 %58, %62
   %74 = v_cvt_f16_f32 %63
-  %75 = v_cvt_f16_f32 %65
-  %76 = v_pack_b32_f16 %74, %75
-  %79 = v_cvt_f16_f32 %67
-  %80 = v_cvt_f16_f32 %69
-  %81 = v_pack_b32_f16 %79, %80
-  %84 = v_cvt_f16_f32 %64
-  %85 = v_cvt_f16_f32 %66
-  %86 = v_pack_b32_f16 %84, %85
-  %89 = v_cvt_f16_f32 %68
-  %90 = v_cvt_f16_f32 %70
-  %91 = v_pack_b32_f16 %89, %90
-  %result = concat(%76, %81, %86, %91) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x4>
+  %75 = v_cvt_f16_f32_output_high %74, %65
+  %78 = v_cvt_f16_f32 %67
+  %79 = v_cvt_f16_f32_output_high %78, %69
+  %82 = v_cvt_f16_f32 %64
+  %83 = v_cvt_f16_f32_output_high %82, %66
+  %86 = v_cvt_f16_f32 %68
+  %87 = v_cvt_f16_f32_output_high %86, %70
+  %result = concat(%75, %79, %83, %87) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x4>
   global_store_b128_saddr %20, %result, %output_view
   return
 }

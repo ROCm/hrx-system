@@ -25,6 +25,8 @@ extern "C" {
 // Function-local conversion packets. An absent optional packet has a null
 // descriptor and uses the corresponding composed conversion.
 typedef struct loom_amdgpu_float16_pack_descriptors_t {
+  // Optional rounded high-half write preserving the converted low half.
+  loom_low_lower_resolved_descriptor_t round_f16_high;
   // Rounds one F32 lane to the low half of a VGPR.
   loom_low_lower_resolved_descriptor_t round_f16_lane;
   // Optional nearest-even conversion of two F32 lanes to packed F16.

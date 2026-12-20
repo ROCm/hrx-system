@@ -194,12 +194,11 @@ low.func.def target<amdgpu.rdna3.core>(@target) abi(hal_kernel) @rounded_unknown
   %5 = slice %input[0] : reg<amdgpu.vgpr x3> -> reg<amdgpu.vgpr>
   %6 = slice %input[1] : reg<amdgpu.vgpr x3> -> reg<amdgpu.vgpr>
   %7 = v_cvt_f16_f32 %5
-  %8 = v_cvt_f16_f32 %6
-  %9 = v_pack_b32_f16 %7, %8
-  %10 = slice %input[2] : reg<amdgpu.vgpr x3> -> reg<amdgpu.vgpr>
-  %11 = v_cvt_f16_f32 %10
-  %12 = v_bfe_u32_offset_0_width_inline_low16 %11
-  %narrow = concat(%9, %12) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %8 = v_cvt_f16_f32_output_high %7, %6
+  %9 = slice %input[2] : reg<amdgpu.vgpr x3> -> reg<amdgpu.vgpr>
+  %10 = v_cvt_f16_f32 %9
+  %11 = v_bfe_u32_offset_0_width_inline_low16 %10
+  %narrow = concat(%8, %11) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
   return %narrow
 }
 

@@ -1356,6 +1356,7 @@ static iree_status_t loom_amdgpu_encode_generic_descriptor_packet(
   }
 
   uint16_t vop3_opcode_offset = 0;
+  uint16_t vop3_op_sel = 0;
   for (uint16_t i = 0; i < packet->descriptor->operand_count; ++i) {
     const loom_low_operand_t* operand =
         loom_low_descriptor_operand(descriptor_set, packet->descriptor, i);
@@ -1380,8 +1381,10 @@ static iree_status_t loom_amdgpu_encode_generic_descriptor_packet(
     if (loom_amdgpu_register_encoding_is_true16(adapter)) {
       // Check the selector inside the active VGPR window. Bit 7 would
       // address the high half of a different register in the compact form.
+      const uint16_t mask = LOOM_AMDGPU_REGISTER_ENCODING_TRUE16_OP_SEL_MASK;
+      vop3_op_sel |= adapter & mask;
       if (value & (1u << 7)) {
-        vop3_opcode_offset = adapter;
+        vop3_opcode_offset = adapter & ~mask;
       }
     } else if (assignment->descriptor_reg_class_id !=
                LOOM_AMDGPU_REG_CLASS_ID_VGPR) {
@@ -1424,6 +1427,16 @@ static iree_status_t loom_amdgpu_encode_generic_descriptor_packet(
     }
     format = LOOM_AMDGPU_ENCODING_FORMAT_VOP3;
     opcode = (uint16_t)(opcode + vop3_opcode_offset);
+    if (vop3_op_sel) {
+      loom_amdgpu_push_encoding_field_value(
+          field_values, &field_value_count,
+          state->inputs.encoding_table->vop3_op_sel_field_id, vop3_op_sel);
+    }
+  } else if (vop3_op_sel) {
+    // Compact unary forms bind VDST and SRC0 in that order. Map their
+    // OP_SEL bits (3 and 0) to bit 7 of each physical register selector.
+    field_values[0].value |= (vop3_op_sel & 8u) << 4;
+    field_values[1].value |= (vop3_op_sel & 1u) << 7;
   }
   loom_amdgpu_encoding_packet_t encoded_packet;
   loom_amdgpu_encoding_pack(state->inputs.encoding_table, format, opcode,

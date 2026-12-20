@@ -85,8 +85,7 @@ low.func.def target<amdgpu.rdna4.core>(@target) abi(hal_kernel) @scaled_half_pai
   %26 = v_mul_f32 %20, %scale
   %29 = v_mul_f32 %21, %scale
   %33 = v_cvt_f16_f32 %26
-  %34 = v_cvt_f16_f32 %29
-  %result = v_pack_b32_f16 %33, %34
+  %result = v_cvt_f16_f32_output_high %33, %29
   return %result
 }
 

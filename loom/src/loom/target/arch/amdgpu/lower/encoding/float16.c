@@ -7,6 +7,7 @@
 #include "loom/target/arch/amdgpu/lower/encoding/float16.h"
 
 #include "iree/base/bitfield.h"
+#include "loom/ops/low/ops.h"
 #include "loom/target/arch/amdgpu/lower/bitpack.h"
 #include "loom/target/arch/amdgpu/lower/constants.h"
 #include "loom/target/arch/amdgpu/lower/emit.h"
@@ -139,6 +140,10 @@ iree_status_t loom_amdgpu_get_float16_pack_descriptors(
   if (descriptors->round_f16_lane.descriptor == NULL) {
     const loom_low_descriptor_set_t* descriptor_set =
         loom_low_lower_context_descriptor_set(context);
+    descriptors->round_f16_high.descriptor =
+        loom_amdgpu_descriptor_ref_descriptor(
+            descriptor_set,
+            LOOM_AMDGPU_DESCRIPTOR_REF_V_CVT_F16_F32_OUTPUT_HIGH);
     descriptors->round_f16_lane.descriptor =
         loom_amdgpu_descriptor_ref_descriptor(
             descriptor_set, LOOM_AMDGPU_DESCRIPTOR_REF_V_CVT_F16_F32);
@@ -281,6 +286,18 @@ iree_status_t loom_amdgpu_emit_f32_pair_to_packed_f16(
   }
   loom_value_id_t high_lane = low_lane;
   if (high_source_lane != low_source_lane) {
+    // A partial destination continues the low conversion in the same VGPR.
+    if (descriptors->round_f16_high.descriptor != NULL) {
+      const loom_value_id_t operands[] = {low_lane, high_source_lane};
+      const loom_tied_result_t tie = {.result_index = 0, .operand_index = 0};
+      loom_op_t* rounded = NULL;
+      IREE_RETURN_IF_ERROR(loom_low_lower_emit_resolved_descriptor_op(
+          context, &descriptors->round_f16_high, operands,
+          IREE_ARRAYSIZE(operands), loom_named_attr_slice_empty(), &lane_type,
+          1, &tie, 1, source_op->location, &rounded));
+      *out_packed = loom_value_slice_get(loom_low_op_results(rounded), 0);
+      return iree_ok_status();
+    }
     IREE_RETURN_IF_ERROR(loom_amdgpu_emit_f32_to_f16_lane(
         context, source_op, descriptors, high_source_lane, lane_type,
         &high_lane));

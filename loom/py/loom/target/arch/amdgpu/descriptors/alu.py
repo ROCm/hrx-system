@@ -6051,16 +6051,12 @@ def _v_cvt_f32_f16_overlay() -> AmdgpuDescriptorOverlay:
     )
 
 
-def _v_cvt_f32_f16_input_high_overlay(
-    *, op_sel_field: str = "OP_SEL"
-) -> AmdgpuDescriptorOverlay:
-    return AmdgpuDescriptorOverlay(
+def _v_cvt_f32_f16_input_high_overlay() -> AmdgpuDescriptorOverlay:
+    return replace(
+        _v_cvt_f32_f16_overlay(),
         descriptor_key="amdgpu.v_cvt_f32_f16.input_high",
-        instruction_name="V_CVT_F32_F16",
         mnemonic="v_cvt_f32_f16_input_high",
-        encoding_name="ENC_VOP3",
         semantic_tag="convert.float.f16.high.f32",
-        schedule_class=_SCHEDULE_VALU,
         operands=(
             AmdgpuOperandOverlay("VDST", _vgpr_result()),
             AmdgpuOperandOverlay(
@@ -6070,15 +6066,12 @@ def _v_cvt_f32_f16_input_high_overlay(
         asm_forms=_asm(
             results=("dst",),
             operands=("input",),
-            native_assembly_mnemonic="v_cvt_f32_f16_e64",
+            native_assembly_mnemonic="v_cvt_f32_f16",
             native_assembly_values=(
                 _native_result("dst"),
                 _native_register_part("input"),
             ),
         ),
-        fixed_encoding_fields=((op_sel_field, 1),),
-        constraints=_REMATERIALIZABLE_RESULT_CONSTRAINTS,
-        flags=(DescriptorFlag.DEAD_REMOVABLE,),
     )
 
 
@@ -6095,6 +6088,45 @@ def _v_cvt_f16_f32_overlay() -> AmdgpuDescriptorOverlay:
             AmdgpuOperandOverlay("SRC0", _sgpr_vgpr_operand("input")),
         ),
         flags=(DescriptorFlag.DEAD_REMOVABLE,),
+    )
+
+
+def _preserved_low_half(name: str) -> AmdgpuOperandOverlay:
+    return AmdgpuOperandOverlay(
+        "VDST",
+        Operand(
+            name,
+            OperandRole.OPERAND,
+            (replace(_VGPR_ALT[0], register_part=_REG_PART_VGPR_LOW16),),
+            flags=(OperandFlag.IMPLICIT, OperandFlag.STORAGE_CONTINUATION),
+        ),
+        role_exception_reason="the destination carries the preserved low half",
+    )
+
+
+def _v_cvt_f16_f32_output_high_overlay() -> AmdgpuDescriptorOverlay:
+    return replace(
+        _v_cvt_f16_f32_overlay(),
+        descriptor_key="amdgpu.v_cvt_f16_f32.output_high",
+        mnemonic="v_cvt_f16_f32_output_high",
+        semantic_tag="convert.float.f32.f16.high",
+        operands=(
+            AmdgpuOperandOverlay(
+                "VDST", _vgpr_result(register_part=_REG_PART_VGPR_HIGH16)
+            ),
+            _preserved_low_half("low"),
+            AmdgpuOperandOverlay("SRC0", _sgpr_vgpr_operand("input")),
+        ),
+        constraints=(Constraint(ConstraintKind.TIED, 0, 1),),
+        asm_forms=_asm(
+            results=("dst",),
+            operands=("low", "input"),
+            native_assembly_mnemonic="v_cvt_f16_f32",
+            native_assembly_values=(
+                _native_register_part("dst"),
+                _native_operand("input"),
+            ),
+        ),
     )
 
 
@@ -6583,28 +6615,7 @@ def _v_cvt_pk_packed8_encode_overlay(
     else:
         raise ValueError(f"unsupported packed8 encode source type '{source_type}'")
 
-    accumulator_operands = (
-        (
-            AmdgpuOperandOverlay(
-                "VDST",
-                Operand(
-                    "acc",
-                    OperandRole.OPERAND,
-                    (replace(_VGPR_ALT[0], register_part=_REG_PART_VGPR_LOW16),),
-                    flags=(
-                        OperandFlag.IMPLICIT,
-                        OperandFlag.STORAGE_CONTINUATION,
-                    ),
-                ),
-                role_exception_reason=(
-                    "the encoded destination register carries the untouched "
-                    "packed byte pair"
-                ),
-            ),
-        )
-        if is_high_result
-        else ()
-    )
+    accumulator_operands = (_preserved_low_half("acc"),) if is_high_result else ()
     return AmdgpuDescriptorOverlay(
         descriptor_key=(
             f"amdgpu.v_cvt_pk_{target_type}_{source_type}."
@@ -8411,6 +8422,7 @@ __all__ = (
     "_v_cndmask_b32_source_literal_overlay",
     "_v_cndmask_b32_vcc_overlay",
     "_v_cvt_f16_f32_overlay",
+    "_v_cvt_f16_f32_output_high_overlay",
     "_v_cvt_f32_f16_overlay",
     "_v_cvt_f32_f16_input_high_overlay",
     "_v_cvt_f32_i32_overlay",
