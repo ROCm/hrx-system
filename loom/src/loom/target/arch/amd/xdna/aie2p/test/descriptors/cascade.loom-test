@@ -1,3 +1,31 @@
+// The link stays enabled across consecutive transfers. Both the repeated
+// record and a later disable must survive assignment reuse.
+// RUN: with-low-asm pass low-cse
+
+aie2p.target<core> @target
+
+low.func.def target<amd.xdna.aie2p.core>(@target) @link_lifetime() asm {
+  set.scd-enable 1
+  %first = vmov.scd
+  set.scd-enable 1
+  %second = vmov.scd
+  set.scd-enable 0
+  return
+}
+
+// ----
+aie2p.target<core> @target
+
+low.func.def target<amd.xdna.aie2p.core>(@target) @link_lifetime() asm {
+  set.scd-enable 1
+  %first = vmov.scd
+  %second = vmov.scd
+  set.scd-enable 0
+  return
+}
+
+// ====
+
 // Every cascade read consumes a stream value, including unused results.
 // Repeated writes transmit repeated payloads and retain their protocol order.
 // RUN: with-low-asm pass low-cse,low-dce

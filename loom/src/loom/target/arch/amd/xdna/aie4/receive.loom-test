@@ -1,3 +1,33 @@
+// Each receive advances its link and preserves the arithmetic mode. A
+// different mode assignment still invalidates the earlier rounding value.
+// RUN: with-low-asm pass low-cse
+
+aie4.target<core> @core
+
+low.func.def target<amd.xdna.aie4.core>(@core) @receive_with_mode(%port: reg<aie4.p>) asm {
+  %round = mov.rnd 12
+  %first = vmovx.ss.x %port
+  %same = mov.rnd 12
+  %truncate = mov.rnd 2
+  %second = vmovx.ss.x %port
+  %restore = mov.rnd 12
+  return
+}
+
+// ----
+aie4.target<core> @core
+
+low.func.def target<amd.xdna.aie4.core>(@core) @receive_with_mode(%port: reg<aie4.p>) asm {
+  %round = mov.rnd 12
+  %first = vmovx.ss.x %port
+  %truncate = mov.rnd 2
+  %second = vmovx.ss.x %port
+  %restore = mov.rnd 12
+  return
+}
+
+// ====
+
 // Each issue slot consumes the next record. Cleanup must preserve the
 // discarded first record as well as repeated reads of the same port.
 // RUN: with-low-asm pass low-cse,low-dce

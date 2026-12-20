@@ -1688,6 +1688,7 @@ def _descriptors():
             effects = (
                 d.Effect(
                     d.EffectKind.BARRIER,
+                    flags=(d.EffectFlag.PRESERVES_REGISTER_STATE,),
                     producer_event=event,
                     consumer_event=event,
                 ),

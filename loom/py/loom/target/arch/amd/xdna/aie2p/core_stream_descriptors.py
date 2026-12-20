@@ -11,12 +11,15 @@ from __future__ import annotations
 from dataclasses import replace
 
 from loom.target.arch.amd.xdna.aie2p.core_descriptor_spec import _DescriptorSpec
-from loom.target.low_descriptors import DescriptorFlag, Effect, EffectKind
+from loom.target.low_descriptors import DescriptorFlag, Effect, EffectFlag, EffectKind
 
 _TARGET_KEY = "amd.xdna.aie2p"
 _SCALAR_STREAM_ISSUE_EVENT = f"{_TARGET_KEY}.scalar-stream.issue"
-_SCALAR_STREAM_EFFECT = Effect(
-    EffectKind.BARRIER,
+_STREAM_EFFECT = Effect(
+    EffectKind.BARRIER, flags=(EffectFlag.PRESERVES_REGISTER_STATE,)
+)
+_SCALAR_STREAM_EFFECT = replace(
+    _STREAM_EFFECT,
     producer_event=_SCALAR_STREAM_ISSUE_EVENT,
     consumer_event=_SCALAR_STREAM_ISSUE_EVENT,
 )
@@ -116,6 +119,7 @@ def _cascade_descriptor_specs() -> tuple[_DescriptorSpec, ...]:
                 storage_overrides=(("dst", register_class),),
                 implicit_outputs=("dst",),
                 asm_mnemonic=f"set.{port}-enable",
+                flags=(DescriptorFlag.STATE_ASSIGNMENT,),
             )
         )
         for payload, suffix, mnemonic_suffix in (
@@ -137,7 +141,7 @@ def _cascade_descriptor_specs() -> tuple[_DescriptorSpec, ...]:
                     asm_mnemonic=f"vmov.{port}{mnemonic_suffix}",
                     # Each transfer consumes or produces a distinct stream
                     # value, even when its payload has no SSA consumer.
-                    effects=(Effect(EffectKind.BARRIER),),
+                    effects=(_STREAM_EFFECT,),
                     flags=(DescriptorFlag.BARRIER,),
                 )
             )
@@ -163,7 +167,7 @@ def _cascade_descriptor_specs() -> tuple[_DescriptorSpec, ...]:
                 key,
                 storage_overrides=(("dst", "mBMs"),),
                 asm_mnemonic=f"vmov.scd.expand.{suffix}",
-                effects=(Effect(EffectKind.BARRIER),),
+                effects=(_STREAM_EFFECT,),
                 flags=(DescriptorFlag.BARRIER,),
             )
         )
@@ -182,7 +186,7 @@ def _cascade_descriptor_specs() -> tuple[_DescriptorSpec, ...]:
                         key,
                         storage_overrides=(("dst", "mBMs"), ("acc1", "mBMs")),
                         asm_mnemonic=f"v{operation}.acc.{payload}.scd{suffix}",
-                        effects=(Effect(EffectKind.BARRIER),),
+                        effects=(_STREAM_EFFECT,),
                         flags=(DescriptorFlag.BARRIER,),
                     )
                 )
@@ -213,7 +217,7 @@ def _cascade_matrix_descriptor_specs(
                         entry for entry in spec.storage_overrides if entry[0] != "acc2"
                     ),
                     asm_mnemonic=f"{spec.asm_mnemonic}.scd{suffix}",
-                    effects=(*spec.effects, Effect(EffectKind.BARRIER)),
+                    effects=(*spec.effects, _STREAM_EFFECT),
                     flags=(*spec.flags, DescriptorFlag.BARRIER),
                 )
             )
