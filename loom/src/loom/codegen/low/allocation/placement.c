@@ -548,6 +548,10 @@ static void loom_low_placement_append_relation(
            : result_range->count++);
   IREE_ASSERT_LT(relation_index, state->relation_count);
   state->relations[relation_index] = *relation;
+  if (relation->cause == LOOM_LOW_PLACEMENT_CAUSE_LOW_BRANCH &&
+      result_range->count > 2) {
+    state->storage.flags |= LOOM_LOW_PLACEMENT_STORAGE_FLAG_MULTIWAY_JOIN;
+  }
 
   loom_low_placement_relation_range_t* source_range =
       &state->ranges_by_source_ordinal[source_ordinal];

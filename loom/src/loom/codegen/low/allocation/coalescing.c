@@ -1852,11 +1852,17 @@ static iree_status_t loom_low_allocation_coalescing_assign_edge_source_interval(
       const loom_low_placement_relation_range_t destination_range =
           loom_low_placement_relation_range_for_value_ordinal(
               context->placement, relation->result_ordinal);
-      for (uint32_t destination_index = 0;
-           destination_index < destination_range.count; ++destination_index) {
+      const loom_low_allocation_branch_sources_t* published =
+          destination_range.count > 2 ? context->branch_sources : NULL;
+      const uint32_t sibling_count =
+          published ? published->counts_by_result[relation->result_ordinal]
+                    : destination_range.count;
+      for (uint32_t i = 0; i < sibling_count; ++i) {
+        const uint32_t slot = destination_range.start + i;
         const loom_low_placement_relation_t* sibling_relation =
             &context->placement
-                 ->relations[destination_range.start + destination_index];
+                 ->relations[published ? published->relation_indices[slot]
+                                       : slot];
         if (sibling_relation == relation ||
             sibling_relation->cause != LOOM_LOW_PLACEMENT_CAUSE_LOW_BRANCH ||
             !loom_low_allocation_coalescing_exact_storage_alias_relation(
@@ -1868,10 +1874,17 @@ static iree_status_t loom_low_allocation_coalescing_assign_edge_source_interval(
             loom_low_allocation_assignment_map_assignment_for_value_ordinal(
                 context->assignment_map, sibling_relation->source_ordinal,
                 &sibling_assignment_index);
+        // Assignment indices increase as inputs are published. Locations
+        // can still change through relocation or spilling.
+        if (sibling_assignment_index > best_assignment_index) {
+          if (published) {
+            break;
+          }
+          continue;
+        }
         if (!sibling_assignment ||
             !loom_low_allocation_assignment_is_register_like(
-                sibling_assignment) ||
-            sibling_assignment_index > best_assignment_index) {
+                sibling_assignment)) {
           continue;
         }
         uint32_t location_base = UINT32_MAX;

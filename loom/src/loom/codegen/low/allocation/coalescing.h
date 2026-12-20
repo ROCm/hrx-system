@@ -52,6 +52,14 @@ typedef iree_status_t (*loom_low_allocation_coalescing_consumption_query_fn_t)(
     void* user_data, const loom_region_t* region,
     loom_consumption_region_query_t** out_query);
 
+// Published branch inputs of multiway joins during one allocation attempt.
+typedef struct loom_low_allocation_branch_sources_t {
+  // Assigned prefix length in each result ordinal's placement range.
+  uint32_t* counts_by_result;
+  // Incoming branch relation indices in assignment order within each range.
+  uint32_t* relation_indices;
+} loom_low_allocation_branch_sources_t;
+
 typedef struct loom_low_allocation_coalescing_context_t {
   // Arena used for temporary coalescing scratch.
   iree_arena_allocator_t* arena;
@@ -67,6 +75,8 @@ typedef struct loom_low_allocation_coalescing_context_t {
   loom_low_allocation_target_constraints_t* target_constraints;
   // Current assignment lookup table.
   const loom_low_allocation_assignment_map_t* assignment_map;
+  // Branch inputs in assignment order, or NULL for binary joins only.
+  const loom_low_allocation_branch_sources_t* branch_sources;
   // Concrete location search context at the current interval.
   loom_low_allocation_search_context_t* search_context;
   // Callback that commits one coalesced assignment.
