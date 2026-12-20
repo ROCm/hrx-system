@@ -14,7 +14,6 @@ from loom.gen.target.arch.amdgpu.lower.amdgpu_narrow_float_tables import (
     _Fp8EncodedOperandSchemaRequirementRow,
     _Fp8FormatRow,
     _Fp8NativeDescriptorRefRow,
-    _Fp8ScaledDescriptorRefRow,
 )
 from loom.ir import ScalarTypeKind
 
@@ -238,48 +237,8 @@ def test_fp8_native_descriptor_refs_reject_duplicate_type_pair() -> None:
         )
 
 
-def test_fp8_scaled_descriptor_refs_reject_missing_descriptor_ref() -> None:
-    with pytest.raises(
-        ValueError,
-        match=(
-            r"AMDGPU FP8 scaled conversion descriptor table requires missing "
-            r"descriptor refs: amdgpu\.missing"
-        ),
-    ):
-        amdgpu_narrow_float_tables._emit_fp8_scaled_descriptor_ref_rows(
-            rows=(
-                _Fp8ScaledDescriptorRefRow(
-                    "LOOM_VALUE_FACT_NUMERIC_FORMAT_F8_E4M3",
-                    ScalarTypeKind.BF16,
-                    "amdgpu.missing",
-                    "amdgpu.v_cvt_scale_pk8_bf16_fp8.ocp",
-                ),
-            ),
-            descriptor_ref_key_set={"amdgpu.v_cvt_scale_pk8_bf16_fp8.ocp"},
-        )
-
-
-def test_fp8_scaled_descriptor_refs_reject_duplicate_type_pair() -> None:
-    with pytest.raises(
-        ValueError,
-        match=(
-            r"AMDGPU FP8 scaled conversion descriptor table contains duplicate "
-            r"source/result rows: LOOM_VALUE_FACT_NUMERIC_FORMAT_F8_E4M3->BF16"
-        ),
-    ):
-        amdgpu_narrow_float_tables._emit_fp8_scaled_descriptor_ref_rows(
-            rows=(
-                _Fp8ScaledDescriptorRefRow(
-                    "LOOM_VALUE_FACT_NUMERIC_FORMAT_F8_E4M3",
-                    ScalarTypeKind.BF16,
-                    "amdgpu.v_cvt_scalef32_pk_bf16_fp8.ocp",
-                    "amdgpu.v_cvt_scale_pk8_bf16_fp8.ocp",
-                ),
-                _Fp8ScaledDescriptorRefRow(
-                    "LOOM_VALUE_FACT_NUMERIC_FORMAT_F8_E4M3",
-                    ScalarTypeKind.BF16,
-                    "amdgpu.v_cvt_scalef32_pk_bf16_fp8.ocp",
-                    "amdgpu.v_cvt_scale_pk8_bf16_fp8.ocp",
-                ),
-            ),
-        )
+def test_scaled_decode_requires_every_source_pair() -> None:
+    refs = set(amdgpu_narrow_float_tables.amdgpu_descriptor_ref_keys())
+    refs.remove("amdgpu.v_cvt_scalef32_pk_f32_fp4.ocp.byte2")
+    with pytest.raises(ValueError, match=r"requires missing descriptor refs: amdgpu\.v_cvt_scalef32_pk_f32_fp4\.ocp\.byte2"):
+        amdgpu_narrow_float_tables._scaled_decode_refs(refs)

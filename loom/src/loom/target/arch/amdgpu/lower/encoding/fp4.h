@@ -17,8 +17,8 @@ extern "C" {
 #endif
 
 // Selects the packed result of a direct E2M1 recipe, or NONE to use the
-// shared vector legalizer. An E4M3FN scale admits an exact F16 intermediate
-// when the consumer requests BF16 or F32.
+// shared vector legalizer. Exact intermediates are F16 for E4M3FN scales
+// and BF16 for E8M0 scales.
 loom_scalar_type_t loom_amdgpu_fp4_decode_carrier(
     const loom_module_t* module, const loom_value_fact_table_t* fact_table,
     const loom_low_descriptor_set_t* descriptor_set,

@@ -250,10 +250,6 @@ typedef enum loom_amdgpu_vector_16bit_float_conversion_kind_e {
 } loom_amdgpu_vector_16bit_float_conversion_kind_t;
 
 typedef struct loom_amdgpu_fp4_decode_recipe_t loom_amdgpu_fp4_decode_recipe_t;
-typedef struct loom_amdgpu_fp4_native_pair_decode_recipe_t
-    loom_amdgpu_fp4_native_pair_decode_recipe_t;
-typedef struct loom_amdgpu_fp4_native_pk8_decode_recipe_t
-    loom_amdgpu_fp4_native_pk8_decode_recipe_t;
 
 typedef enum loom_amdgpu_fp4_decode_kind_e {
   LOOM_AMDGPU_FP4_DECODE_KIND_NONE = 0,
@@ -265,12 +261,15 @@ typedef enum loom_amdgpu_fp4_decode_kind_e {
 typedef struct loom_amdgpu_fp4_decode_plan_t {
   // Packet strategy selected from the schema and target descriptor set.
   loom_amdgpu_fp4_decode_kind_t kind;
-  // Function-local portable lookup recipe when kind is PORTABLE_LOOKUP.
-  const loom_amdgpu_fp4_decode_recipe_t* portable_recipe;
-  // Function-local scaled-pair recipe when kind is NATIVE_SCALEF32_PAIR.
-  const loom_amdgpu_fp4_native_pair_decode_recipe_t* native_pair_recipe;
-  // Function-local eight-lane recipe when kind is NATIVE_E8M0_PK8.
-  const loom_amdgpu_fp4_native_pk8_decode_recipe_t* native_pk8_recipe;
+  // Recipe selected by kind. Native descriptors borrow immutable target rows.
+  union {
+    // Shared portable lookup recipe.
+    const loom_amdgpu_fp4_decode_recipe_t* portable;
+    // Pair conversions, indexed by source byte in one payload word.
+    loom_low_lower_resolved_descriptor_t pair[4];
+    // Eight-lane conversion of one payload word.
+    loom_low_lower_resolved_descriptor_t pk8;
+  } recipe;
 } loom_amdgpu_fp4_decode_plan_t;
 
 typedef uint8_t loom_amdgpu_vector_float_conversion_strategy_t;

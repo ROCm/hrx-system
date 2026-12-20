@@ -85,16 +85,6 @@ loom_amdgpu_vector_storage_numeric_format(
   return fallback_format;
 }
 
-static bool loom_amdgpu_direct_fp8_e8m0_pk8_descriptor_available(
-    const loom_low_descriptor_set_t* descriptor_set,
-    loom_value_fact_numeric_format_flags_t source_format,
-    loom_scalar_type_t result_element_type) {
-  loom_amdgpu_descriptor_ref_t descriptor_ref = LOOM_AMDGPU_DESCRIPTOR_REF_NONE;
-  return loom_amdgpu_fp8_e8m0_pk8_descriptor_ref(
-             source_format, result_element_type, &descriptor_ref) &&
-         loom_amdgpu_descriptor_set_has_ref(descriptor_set, descriptor_ref);
-}
-
 static bool loom_amdgpu_direct_fp8_e8m0_pk8_storage_matches(
     const loom_module_t* module, const loom_value_fact_table_t* fact_table,
     loom_value_id_t source, loom_scalar_type_t source_element_type,
@@ -314,9 +304,12 @@ static bool loom_amdgpu_vector_decode_can_lower_as_fp8_conversion(
               LOOM_AMDGPU_FP8_ENCODED_OPERAND_SCHEMA_KIND_SCALE_E8M0)) {
         return false;
       }
+      const loom_amdgpu_scaled_decode_refs_t* refs =
+          loom_amdgpu_scaled_decode_refs(descriptor_source_format,
+                                         result_element_type);
       const bool can_use_direct_pk8 =
-          loom_amdgpu_direct_fp8_e8m0_pk8_descriptor_available(
-              descriptor_set, descriptor_source_format, result_element_type) &&
+          refs &&
+          loom_amdgpu_descriptor_set_has_ref(descriptor_set, refs->pk8) &&
           loom_amdgpu_direct_fp8_e8m0_pk8_storage_matches(
               module, fact_table, source, source_element_type,
               source_lane_count);
@@ -709,16 +702,18 @@ loom_amdgpu_vector_16bit_float_conversion_plan_from_accepted_op(
         const bool is_origin_fp8 =
             origin_element_type == LOOM_SCALAR_TYPE_F8E4M3 ||
             origin_element_type == LOOM_SCALAR_TYPE_F8E5M2;
-        const loom_low_lower_resolved_descriptor_t* scale_descriptor = NULL;
+        const loom_amdgpu_scaled_decode_refs_t* scaled = NULL;
         if (is_origin_fp8) {
           const loom_value_fact_numeric_format_flags_t origin_format =
               loom_amdgpu_vector_storage_numeric_format(
                   fact_table, lane_origin.source_value_id,
                   loom_numeric_format_from_scalar_type(origin_element_type));
-          IREE_RETURN_IF_ERROR(loom_amdgpu_get_fp8_scalef32_descriptor(
-              context, origin_format, result_element_type, &scale_descriptor));
+          scaled = loom_amdgpu_scaled_decode_refs(origin_format,
+                                                  result_element_type);
         }
-        if (scale_descriptor != NULL &&
+        if (scaled &&
+            loom_amdgpu_descriptor_set_has_ref(descriptor_set,
+                                               scaled->pair[0]) &&
             loom_amdgpu_type_is_extf_packed_float_vector(
                 origin_source_type, origin_element_type, &origin_lane_count,
                 &origin_register_count) &&

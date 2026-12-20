@@ -206,11 +206,12 @@ static iree_status_t loom_amdgpu_emit_vector_fp8_e8m0_pk8(
     out_low_registers[i] = LOOM_VALUE_ID_INVALID;
   }
 
-  const loom_low_lower_resolved_descriptor_t* descriptor = NULL;
-  IREE_RETURN_IF_ERROR(loom_amdgpu_get_fp8_e8m0_pk8_descriptor(
-      context, plan->descriptor_source_format, plan->result_element_type,
-      &descriptor));
-  IREE_ASSERT(descriptor != NULL);
+  const loom_amdgpu_scaled_decode_refs_t* refs = loom_amdgpu_scaled_decode_refs(
+      plan->descriptor_source_format, plan->result_element_type);
+  const loom_low_lower_resolved_descriptor_t descriptor = {
+      .descriptor = loom_amdgpu_lookup_descriptor_ref(
+          loom_low_lower_context_descriptor_set(context), refs->pk8),
+  };
 
   loom_type_t source_pair_type = loom_type_none();
   IREE_RETURN_IF_ERROR(
@@ -254,7 +255,7 @@ static iree_status_t loom_amdgpu_emit_vector_fp8_e8m0_pk8(
     }
     loom_op_t* low_op = NULL;
     IREE_RETURN_IF_ERROR(loom_low_lower_emit_resolved_descriptor_op(
-        context, descriptor, operands, IREE_ARRAYSIZE(operands),
+        context, &descriptor, operands, IREE_ARRAYSIZE(operands),
         loom_make_named_attr_slice(attrs, attr_count), &result_octet_type, 1,
         /*tied_results=*/NULL, /*tied_result_count=*/0, source_op->location,
         &low_op));
@@ -740,17 +741,22 @@ static iree_status_t loom_amdgpu_vector_fp8_emit_scalef32_pair_action(
   loom_value_id_t low_f32_scale = LOOM_VALUE_ID_INVALID;
   IREE_RETURN_IF_ERROR(loom_amdgpu_vector_fp8_emit_state_ensure_f32_scale(
       state, lane_base, &low_f32_scale));
-  const loom_low_lower_resolved_descriptor_t* descriptor = NULL;
-  IREE_RETURN_IF_ERROR(loom_amdgpu_get_fp8_scalef32_descriptor(
-      state->context, state->plan->descriptor_source_format,
-      descriptor_result_element_type, &descriptor));
-  IREE_ASSERT(descriptor != NULL);
-  const loom_amdgpu_vector_fp8_pair_storage_t pair_storage =
+  const loom_amdgpu_scaled_decode_refs_t* refs = loom_amdgpu_scaled_decode_refs(
+      state->plan->descriptor_source_format, descriptor_result_element_type);
+  loom_amdgpu_vector_fp8_pair_storage_t pair_storage =
       loom_amdgpu_vector_fp8_selected_pair_storage(state->plan, lane_base);
+  // SCALEF32 selects an aligned pair. A pair starting at byte 1 still
+  // needs to shift down to the low halfword.
+  const loom_low_lower_resolved_descriptor_t descriptor = {
+      .descriptor = loom_amdgpu_lookup_descriptor_ref(
+          loom_low_lower_context_descriptor_set(state->context),
+          refs->pair[pair_storage.byte_offset / 2u]),
+  };
+  pair_storage.byte_offset &= 1u;
   if (descriptor_result_element_type != LOOM_SCALAR_TYPE_F32) {
     return loom_amdgpu_emit_vector_fp8_pair_descriptor(
         state->context, state->source_op, state->plan, &pair_storage,
-        descriptor, state->low_source, state->source_lane_type, &low_f32_scale,
+        &descriptor, state->low_source, state->source_lane_type, &low_f32_scale,
         /*extra_operand_count=*/1, state->result_lane_type,
         &out_low_registers[register_index]);
   }
@@ -759,7 +765,7 @@ static iree_status_t loom_amdgpu_vector_fp8_emit_scalef32_pair_action(
       loom_amdgpu_vector_fp8_emit_state_ensure_f32_pair_type(state));
   loom_value_id_t converted_pair = LOOM_VALUE_ID_INVALID;
   IREE_RETURN_IF_ERROR(loom_amdgpu_emit_vector_fp8_pair_descriptor(
-      state->context, state->source_op, state->plan, &pair_storage, descriptor,
+      state->context, state->source_op, state->plan, &pair_storage, &descriptor,
       state->low_source, state->source_lane_type, &low_f32_scale,
       /*extra_operand_count=*/1, state->f32_pair_type, &converted_pair));
   if (state->plan->result_element_type == LOOM_SCALAR_TYPE_F32 &&
