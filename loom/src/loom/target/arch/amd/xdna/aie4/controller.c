@@ -64,6 +64,8 @@ typedef struct loom_aie4_array_builder_t {
   uint32_t participants;
   // Remote barrier resource ordinal, alternating between zero and one.
   uint32_t barrier;
+  // Opening declaration of independent column sequences, or NULL.
+  const loom_op_t* column_begin;
   // Circuit planner reused after each group of transfers drains.
   loom_xdna_array_route_builder_t routes;
   // Switches with connected masters, indexed by physical tile.
@@ -433,9 +435,9 @@ static iree_status_t loom_aie4_transfer_window(
       IREE_RETURN_IF_ERROR(
           loom_aie4_issue_transfers(&job->controllers[i], &batches[i], window));
     }
-    // Local routes are drained by their issuing controller. Independent
-    // waves only need to rendezvous at a shared route or the window's end.
-    if (crosses_columns || !pending) {
+    // The issuing controller drains local routes before reuse. Remote
+    // dependencies join at the end of the window or the enclosing region.
+    if (crosses_columns || (!pending && !job->column_begin)) {
       IREE_RETURN_IF_ERROR(loom_aie4_synchronize(job));
     }
   }
@@ -1275,7 +1277,10 @@ static iree_status_t loom_aie4_run_workers(
   // circuits every consumer is already DONE when its sender is reset.
   crosses_columns |= east != 0;
   const uint32_t barriers =
-      job->participants ? 1 + (count > 1) + crosses_columns : 0;
+      job->participants && (!job->column_begin || crosses_columns)
+          ? 1 + (count > 1) + crosses_columns
+          : 0;
+  const bool join = barriers != 0;
   for (uint32_t c = 0; c < controllers; ++c) {
     const uint32_t bytes = core_bytes[c] + barriers * AIE4_REMOTE_BARRIER_BYTES;
     if (fifos.count) {
@@ -1286,7 +1291,7 @@ static iree_status_t loom_aie4_run_workers(
           loom_aie4_reserve(&job->controllers[c].page, bytes, 0));
     }
   }
-  if (count > 1) {
+  if (count > 1 && join) {
     IREE_RETURN_IF_ERROR(loom_aie4_synchronize(job));
   }
   for (uint32_t i = 0; i < count; ++i) {
@@ -1312,7 +1317,9 @@ static iree_status_t loom_aie4_run_workers(
     loom_aie4_reset_core(&job->controllers[placements[i].controller].page,
                          placements[i].base);
   }
-  IREE_RETURN_IF_ERROR(loom_aie4_synchronize(job));
+  if (join) {
+    IREE_RETURN_IF_ERROR(loom_aie4_synchronize(job));
+  }
   if (fifos.column_masks[1]) {
     return loom_aie4_column_transfers(request, job, first, &fifos, 1,
                                       out_valid);
@@ -1395,6 +1402,25 @@ iree_status_t loom_aie4_build_controller(
       return loom_aie4_reject(request, op,
                               IREE_SV("a finite AIE4 controller instruction"));
     }
+    if (loom_low_op_descriptor(op) ==
+        AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_COLUMN_BEGIN) {
+      if (job.column_begin) {
+        return loom_aie4_reject(request, op,
+                                IREE_SV("unnested column regions"));
+      }
+      job.column_begin = op;
+      continue;
+    }
+    if (loom_low_op_descriptor(op) ==
+        AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_COLUMN_END) {
+      if (!job.column_begin) {
+        return loom_aie4_reject(request, op,
+                                IREE_SV("a matching column.begin"));
+      }
+      job.column_begin = NULL;
+      IREE_RETURN_IF_ERROR(loom_aie4_synchronize(&job));
+      continue;
+    }
     if (loom_aie4_is_fifo(op)) {
       return loom_aie4_reject(request, op,
                               IREE_SV("a program.run to own each FIFO"));
@@ -1416,6 +1442,10 @@ iree_status_t loom_aie4_build_controller(
     if (!valid) {
       return iree_ok_status();
     }
+  }
+  if (job.column_begin) {
+    return loom_aie4_reject(request, job.column_begin,
+                            IREE_SV("a matching column.end"));
   }
   IREE_RETURN_IF_ERROR(loom_aie4_close_circuits(&job));
   for (uint32_t c = 0; c < controller_count; ++c) {

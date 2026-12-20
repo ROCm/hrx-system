@@ -31,11 +31,17 @@ typedef struct loom_aie4_binding_pattern_t {
   uint32_t fields[2 * LOOM_AIE4_SHIM_OUTER_AXES];
 } loom_aie4_binding_pattern_t;
 
+static_assert(LOOM_AIE4_TRANSFER_LIMIT <= UINT8_MAX &&
+                  LOOM_AIE4_CORE_LIMIT <= UINT8_MAX,
+              "action group sizes fit in a byte");
+
 typedef struct loom_aie4_action_t {
   // Selected native instruction.
   uint16_t descriptor;
   // Number of joined actions starting here, or zero for an interior action.
-  uint16_t group_size;
+  uint8_t group_size;
+  // Last action of independently advancing column sequences.
+  bool join_columns;
   // Source effect used for diagnostics on the resulting array instruction.
   loom_location_id_t location;
   // Worker, binding, or ordered core action for a local link.

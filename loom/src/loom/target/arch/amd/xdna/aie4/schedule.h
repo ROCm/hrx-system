@@ -17,6 +17,8 @@ extern "C" {
 typedef struct loom_aie4_scope_t {
   // Unfinished strands of an owner or unfinished children of a group.
   iree_host_size_t pending;
+  // Participating columns of this owner or its descendants.
+  uint32_t columns;
   union {
     // First child still eligible to run in a serial group.
     iree_host_size_t child;
@@ -38,6 +40,10 @@ typedef struct loom_aie4_schedule_t {
   iree_host_size_t count;
   // Whether a join changed the eligible set or its SRAM reservations.
   bool changed;
+  // All strand actions and their FIFO credits are local to one controller.
+  bool independent_columns;
+  // A remote ordered successor becomes eligible in the next sweep.
+  bool join_columns;
   // End of live construction storage below each core's private stack.
   uint32_t resident_bytes[LOOM_AIE4_TILE_LIMIT];
   // End of live construction storage below automatic column DMA buffers.
@@ -48,8 +54,8 @@ typedef struct loom_aie4_schedule_t {
 iree_status_t loom_aie4_schedule_initialize(
     const loom_pipeline_invocations_t* invocations,
     const loom_pipeline_realization_inventory_t* inventory,
-    const loom_xdna_array_family_t* family, iree_arena_allocator_t* arena,
-    loom_aie4_schedule_t* out_schedule);
+    const loom_xdna_array_family_t* family, bool column_programs,
+    iree_arena_allocator_t* arena, loom_aie4_schedule_t* out_schedule);
 
 static inline iree_host_size_t loom_aie4_scope_owner(
     const loom_aie4_schedule_t* schedule, iree_host_size_t worker) {
@@ -71,7 +77,7 @@ static inline iree_host_size_t loom_aie4_schedule_activation(
 
 // Includes one strand that advances independently of other workers.
 void loom_aie4_schedule_include(loom_aie4_schedule_t* schedule,
-                                iree_host_size_t worker);
+                                iree_host_size_t worker, uint32_t column);
 
 // Moves past completed children and admits concurrent siblings, preserving
 // the SRAM of a parent until all of its children have completed.

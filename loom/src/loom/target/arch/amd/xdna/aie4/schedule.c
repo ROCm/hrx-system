@@ -28,9 +28,10 @@ static void loom_aie4_reserve_sram(
 iree_status_t loom_aie4_schedule_initialize(
     const loom_pipeline_invocations_t* invocations,
     const loom_pipeline_realization_inventory_t* inventory,
-    const loom_xdna_array_family_t* family, iree_arena_allocator_t* arena,
-    loom_aie4_schedule_t* out_schedule) {
-  *out_schedule = (loom_aie4_schedule_t){.invocations = invocations};
+    const loom_xdna_array_family_t* family, bool column_programs,
+    iree_arena_allocator_t* arena, loom_aie4_schedule_t* out_schedule) {
+  *out_schedule = (loom_aie4_schedule_t){
+      .invocations = invocations, .independent_columns = column_programs};
   const loom_pipeline_lifetimes_t* lifetimes = &invocations->lifetimes;
   if (!lifetimes->has_serial) {
     out_schedule->count = invocations->worker_count;
@@ -67,11 +68,21 @@ iree_status_t loom_aie4_schedule_initialize(
 // Count a child only when its first independently progressing strand arrives.
 // Empty constructions and transfers owned by a core do not hold a join open.
 void loom_aie4_schedule_include(loom_aie4_schedule_t* schedule,
-                                iree_host_size_t worker) {
+                                iree_host_size_t worker, uint32_t column) {
   const loom_pipeline_lifetime_t* nodes =
       schedule->invocations->lifetimes.nodes;
-  for (iree_host_size_t i = loom_aie4_scope_owner(schedule, worker);
-       i != IREE_HOST_SIZE_MAX; i = nodes[i].parent) {
+  const iree_host_size_t owner = loom_aie4_scope_owner(schedule, worker);
+  if (schedule->independent_columns) {
+    // Each participating column propagates through a scope once.
+    const uint32_t bit = 1u << column;
+    for (iree_host_size_t i = owner;
+         i != IREE_HOST_SIZE_MAX && !(schedule->scopes[i].columns & bit);
+         i = nodes[i].parent) {
+      schedule->scopes[i].columns |= bit;
+    }
+  }
+  for (iree_host_size_t i = owner; i != IREE_HOST_SIZE_MAX;
+       i = nodes[i].parent) {
     if (schedule->scopes[i].pending++) {
       break;
     }
@@ -85,6 +96,10 @@ void loom_aie4_schedule_finish(loom_aie4_schedule_t* schedule,
   for (iree_host_size_t i = loom_aie4_scope_owner(schedule, worker);
        i != IREE_HOST_SIZE_MAX; i = nodes[i].parent) {
     if (--schedule->scopes[i].pending) {
+      if (nodes[i].kind == LOOM_PIPELINE_LIFETIME_SERIAL) {
+        const uint32_t columns = schedule->scopes[i].columns;
+        schedule->join_columns |= (columns & (columns - 1)) != 0;
+      }
       break;
     }
     schedule->changed = true;
@@ -111,6 +126,7 @@ void loom_aie4_schedule_advance(
     const loom_pipeline_realization_inventory_t* inventory,
     const loom_xdna_array_family_t* family) {
   schedule->changed = false;
+  schedule->join_columns = false;
   schedule->count = 0;
   memset(schedule->resident_bytes, 0, sizeof(schedule->resident_bytes));
   memset(schedule->column_bytes, 0, sizeof(schedule->column_bytes));

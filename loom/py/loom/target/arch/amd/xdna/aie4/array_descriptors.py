@@ -32,6 +32,12 @@ point after all required programs are installed. The group joins before the
 next instruction. Within an invocation, each tile retains its program until
 a run replaces it. Every invocation installs its first program on each tile.
 
+column.begin through column.end declares independent column sequences. Within
+the region, each controller finishes its own transfers and workers in order.
+A column may start its next group while another column is still running.
+Accesses ordered only by the region's closing join must be independent across
+columns. Shared circuits and cascades still synchronize their endpoints.
+
 fifo.load and fifo.store extend the immediately preceding run. Each connects
 its own shim engine to a ring on the worker's tile. Both endpoints execute
 concurrently with the core. A record is length bytes. The binding address
@@ -288,6 +294,8 @@ AIE4_ARRAY_DESCRIPTOR_SET = DescriptorSet(
         _operation("fifo.preload", _RECORD, _VIA_COLUMN),
         _operation("fifo.replay.indexed", _RECORD, _SELECTED),
         _operation("fifo.drain.indexed", _RECORD, _SELECTED),
+        _operation("column.begin", ()),
+        _operation("column.end", ()),
     ),
     requires_explicit_asm_surface=True,
 )
