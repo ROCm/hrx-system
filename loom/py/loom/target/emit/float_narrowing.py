@@ -45,7 +45,6 @@ class NarrowFloatSubnormalRounding(Enum):
 
     RNE_FLOAT_ADD = "rne_float_add"
     INTEGER = "integer"
-    INTEGER_SOURCE_SUBNORMALS = "integer_source_subnormals"
 
 
 @unique
@@ -763,17 +762,6 @@ def build_float_to_narrow_float_emits(
     )
 
 
-def _source_subnormals_round_to_zero(
-    source_format: BinaryFloatFormat, narrow_format: NarrowFloatFormat
-) -> bool:
-    # Source subnormals lie below 2**(1 - source_bias). Compare that bound
-    # with half the least destination subnormal.
-    return (
-        source_format.exponent_bias
-        >= narrow_format.exponent_bias + narrow_format.mantissa_bits + 1
-    )
-
-
 def build_integer_bits_to_narrow_float_emits(
     descriptors: IntegerNarrowingDescriptors,
     source_format: BinaryFloatFormat,
@@ -785,11 +773,6 @@ def build_integer_bits_to_narrow_float_emits(
 ) -> tuple[EmitDescriptorOp, ...]:
     """Rounds integer-carried source bits without materializing a wider float."""
 
-    subnormal_rounding = (
-        NarrowFloatSubnormalRounding.INTEGER
-        if _source_subnormals_round_to_zero(source_format, narrow_format)
-        else NarrowFloatSubnormalRounding.INTEGER_SOURCE_SUBNORMALS
-    )
     recipe = _DescriptorRecipe(descriptors)
     return build_float_bits_to_narrow_float_with_recipe(
         recipe,
@@ -797,10 +780,165 @@ def build_integer_bits_to_narrow_float_emits(
         narrow_format,
         input_bits_ref,
         result_ref,
-        subnormal_rounding=subnormal_rounding,
+        subnormal_rounding=NarrowFloatSubnormalRounding.INTEGER,
         preserve_nan=preserve_nan,
         float_descriptors=None,
     )
+
+
+def _round_even(
+    recipe: FloatNarrowingRecipe,
+    value: ValueRef,
+    distance: ValueRef,
+    bias: ValueRef,
+    one: ValueRef,
+) -> ValueRef:
+    """Add half a unit, less one when the retained integer is even."""
+    ops = recipe.descriptors
+    binary = recipe.integer_binary
+    upper = binary("upper", ops.integer_shift_right_logical, value, distance)
+    odd = binary("odd", ops.integer_bitwise_and, upper, one)
+    rounded = binary("biased", ops.integer_add, value, bias)
+    rounded = binary("rounded", ops.integer_add, rounded, odd)
+    return binary("nearest", ops.integer_shift_right_logical, rounded, distance)
+
+
+def _float_add_magnitude(
+    recipe: FloatNarrowingRecipe,
+    source: BinaryFloatFormat,
+    destination: NarrowFloatFormat,
+    magnitude: ValueRef,
+    maximum: int,
+    arithmetic: FloatNarrowingDescriptors,
+) -> ValueRef:
+    """Use guaranteed-RNE floating addition to avoid variable lane shifts."""
+    ops = recipe.descriptors
+    constant = recipe.integer_constant
+    binary = recipe.integer_binary
+    bias = source.exponent_bias - destination.exponent_bias
+    shift = source.mantissa_bits - destination.mantissa_bits
+
+    # One ULP at this power of two is the least destination subnormal.
+    # Subtracting the power's encoding exposes the rounded payload.
+    magic_bits = (bias + shift + 1) << source.mantissa_bits
+    magic = recipe.float_constant(
+        "subnormal_magic", magic_bits, arithmetic.float_constant
+    )
+    value = recipe.reinterpret_integer_as_float(
+        "magnitude", arithmetic.reinterpret_integer_as_float, magnitude
+    )
+    scaled = recipe.float_add("scaled", arithmetic.float_add, value, magic)
+    scaled_bits = recipe.reinterpret_float_as_integer(
+        "scaled_bits", arithmetic.reinterpret_float_as_integer, scaled
+    )
+    subnormal = binary(
+        "subnormal",
+        ops.integer_subtract,
+        scaled_bits,
+        constant("subnormal_magic_bits", magic_bits),
+    )
+
+    # Absorb the exponent rebias into the normal rounding constant.
+    normal = _round_even(
+        recipe,
+        magnitude,
+        constant("normal_shift", shift),
+        constant(
+            "normal_bias", (1 << (shift - 1)) - 1 - (bias << source.mantissa_bits)
+        ),
+        constant("one", 1),
+    )
+    tiny = binary(
+        "tiny",
+        ops.integer_less_than_nonnegative,
+        magnitude,
+        constant("first_normal", (bias + 1) << source.mantissa_bits),
+    )
+    finite = recipe.integer_select("finite", subnormal, normal, tiny)
+    limit = constant("limit", maximum)
+    above = binary("above", ops.integer_greater_than_equal_nonnegative, finite, limit)
+    return recipe.integer_select("bounded", limit, finite, above)
+
+
+def _integer_magnitude(
+    recipe: FloatNarrowingRecipe,
+    source: BinaryFloatFormat,
+    destination: NarrowFloatFormat,
+    magnitude: ValueRef,
+    maximum: int,
+) -> ValueRef:
+    """Rounds one scaled integer for both normal and subnormal results."""
+    ops = recipe.descriptors
+    constant = recipe.integer_constant
+    binary = recipe.integer_binary
+    p = source.mantissa_bits
+    k = destination.mantissa_bits
+    bias = source.exponent_bias - destination.exponent_bias
+    shift = p - k
+
+    # Map the last destination code back into the source. For IEEE overflow
+    # this is the power of two beyond the last binade. Clamping there preserves
+    # the rounding midpoint between the largest finite value and infinity.
+    high = (bias << p) + (maximum << shift)
+    infinity = ((1 << source.exponent_bits) - 1) << p
+    value = magnitude
+    if high < infinity:
+        ceiling = constant("ceiling", high)
+        above = binary("above", ops.integer_greater_than_nonnegative, value, ceiling)
+        value = recipe.integer_select("capped", ceiling, value, above)
+
+    # With the same exponent bias (F16 to E5M2), subnormals have the
+    # same spacing ratio as normals. Round the encoding directly.
+    one = constant("one", 1)
+    scale = None
+    if bias:
+        # Half the least destination subnormal rounds to even zero. Lower
+        # values share that answer and need no separate underflow path.
+        low = max(0, bias - k)
+        if low:
+            floor = constant("floor", low << p)
+            below = binary("below", ops.integer_less_than_nonnegative, value, floor)
+            value = recipe.integer_select("bounded", floor, value, below)
+            value = binary("relative", ops.integer_subtract, value, floor)
+
+        # From the lower bound to the first normal destination exponent, each
+        # exponent step doubles the significand's weight. For relative source
+        # encoding y and exponent s, y + (1 - s) * 2**p restores the hidden
+        # bit. Cap s at the first normal exponent and that same expression
+        # becomes the entire rebiased encoding, including higher exponents.
+        exponent_shift = constant("exponent_shift", p)
+        exponent = binary(
+            "exponent", ops.integer_shift_right_logical, value, exponent_shift
+        )
+        if not low:
+            # A source subnormal has effective exponent one and no hidden bit.
+            tiny = binary("tiny", ops.integer_less_than_nonnegative, exponent, one)
+            exponent = recipe.integer_select("effective_exponent", one, exponent, tiny)
+        first_normal = bias + 1 - low
+        limit = constant("first_normal", first_normal)
+        normal = binary("normal", ops.integer_greater_than_nonnegative, exponent, limit)
+        scale = recipe.integer_select("scale", limit, exponent, normal)
+        offset = binary("offset", ops.integer_shift_left, scale, exponent_shift)
+        value = binary("relative_fraction", ops.integer_subtract, value, offset)
+        hidden = constant("hidden", 1 << p)
+        value = binary("significand", ops.integer_add, value, hidden)
+        shift += first_normal
+
+        # The desired magnitude is value / 2**(shift - scale). If all
+        # destination bits fit above that point, only one shift is variable.
+        if destination.bit_width - 1 + shift <= ops.integer_bit_width:
+            value = binary("scaled", ops.integer_shift_left, value, scale)
+            scale = None
+
+    distance = constant("round_shift", shift)
+    if scale is None:
+        round_bias = constant("round_bias", (1 << (shift - 1)) - 1)
+    else:
+        distance = binary("distance", ops.integer_subtract, distance, scale)
+        halfway = constant("maximum_halfway", 1 << (shift - 1))
+        halfway = binary("halfway", ops.integer_shift_right_logical, halfway, scale)
+        round_bias = binary("round_bias", ops.integer_subtract, halfway, one)
+    return _round_even(recipe, value, distance, round_bias, one)
 
 
 def build_float_bits_to_narrow_float_with_recipe(
@@ -826,353 +964,84 @@ def build_float_bits_to_narrow_float_with_recipe(
         raise ValueError("float narrowing cannot increase the destination range")
     if source_format.bit_width > descriptors.integer_bit_width:
         raise ValueError("source format does not fit the integer carrier")
-    if (
-        subnormal_rounding is NarrowFloatSubnormalRounding.INTEGER
-        and not _source_subnormals_round_to_zero(source_format, narrow_format)
-    ):
-        raise ValueError(
-            "integer subnormal rounding requires every source subnormal to "
-            "round to destination zero"
-        )
 
-    sign_mask_value = 1 << (source_format.bit_width - 1)
-    sign_mask = recipe.integer_constant("sign_mask", sign_mask_value)
-    sign = recipe.integer_binary(
-        "sign", descriptors.integer_bitwise_and, input_bits, sign_mask
+    constant = recipe.integer_constant
+    binary = recipe.integer_binary
+    sign_mask = 1 << (source_format.bit_width - 1)
+    sign = binary(
+        "sign",
+        descriptors.integer_bitwise_and,
+        input_bits,
+        constant("sign_mask", sign_mask),
     )
-    sign_shift = recipe.integer_constant(
-        "sign_shift",
-        source_format.bit_width - narrow_format.bit_width,
-    )
-    sign = recipe.integer_binary(
+    sign = binary(
         "positioned_sign",
         descriptors.integer_shift_right_logical,
         sign,
-        sign_shift,
+        constant("sign_shift", source_format.bit_width - narrow_format.bit_width),
     )
-
-    nonsign_mask = recipe.integer_constant("nonsign_mask", sign_mask_value - 1)
-    magnitude = recipe.integer_binary(
+    magnitude = binary(
         "magnitude_bits",
         descriptors.integer_bitwise_and,
         input_bits,
-        nonsign_mask,
+        constant("nonsign_mask", sign_mask - 1),
     )
 
-    magic_exponent = (
-        source_format.exponent_bias
-        - narrow_format.exponent_bias
-        + (source_format.mantissa_bits - narrow_format.mantissa_bits)
-        + 1
+    infinity = ((1 << narrow_format.exponent_bits) - 1) << narrow_format.mantissa_bits
+    canonical_nan = (1 << (narrow_format.bit_width - 1)) - 1
+    limit = (
+        infinity
+        if narrow_format.overflow is NarrowFloatOverflow.INFINITY
+        else canonical_nan - 1
     )
     if subnormal_rounding is NarrowFloatSubnormalRounding.RNE_FLOAT_ADD:
         if float_descriptors is None:
             raise ValueError(
                 "floating-point subnormal rounding requires float descriptors"
             )
-        # The ULP of this power of two equals the destination minimum
-        # subnormal. A guaranteed-RNE same-width addition performs the complete
-        # rounding operation; subtracting the magic encoding exposes its
-        # narrow payload.
-        magic_bits_value = magic_exponent << source_format.mantissa_bits
-        magic = recipe.float_constant(
-            "subnormal_magic", magic_bits_value, float_descriptors.float_constant
-        )
-        magnitude_float = recipe.reinterpret_integer_as_float(
-            "magnitude",
-            float_descriptors.reinterpret_integer_as_float,
-            magnitude,
-        )
-        biased_subnormal = recipe.float_add(
-            "biased_subnormal",
-            float_descriptors.float_add,
-            magnitude_float,
-            magic,
-        )
-        biased_subnormal_bits = recipe.reinterpret_float_as_integer(
-            "biased_subnormal_bits",
-            float_descriptors.reinterpret_float_as_integer,
-            biased_subnormal,
-        )
-        magic_bits = recipe.integer_constant("subnormal_magic_bits", magic_bits_value)
-        subnormal = recipe.integer_binary(
-            "subnormal",
-            descriptors.integer_subtract,
-            biased_subnormal_bits,
-            magic_bits,
+        result = _float_add_magnitude(
+            recipe, source_format, narrow_format, magnitude, limit, float_descriptors
         )
     else:
-        # Compute the destination subnormal payload without inheriting a
-        # target's ambient floating-point rounding mode. The compact mode uses
-        # an implicit source leading bit because its precondition proves every
-        # source subnormal rounds to zero. The general mode selects the source
-        # subnormal significand and effective exponent explicitly.
-        fraction_mask = recipe.integer_constant(
-            "source_fraction_mask", (1 << source_format.mantissa_bits) - 1
+        result = _integer_magnitude(
+            recipe, source_format, narrow_format, magnitude, limit
         )
-        source_fraction = recipe.integer_binary(
-            "source_fraction",
-            descriptors.integer_bitwise_and,
-            magnitude,
-            fraction_mask,
-        )
-        hidden_bit = recipe.integer_constant(
-            "source_hidden_bit", 1 << source_format.mantissa_bits
-        )
-        normal_significand = recipe.integer_binary(
-            "source_normal_significand",
-            descriptors.integer_bitwise_or,
-            source_fraction,
-            hidden_bit,
-        )
-        exponent_shift = recipe.integer_constant(
-            "source_exponent_shift", source_format.mantissa_bits
-        )
-        source_exponent = recipe.integer_binary(
-            "source_exponent",
-            descriptors.integer_shift_right_logical,
-            magnitude,
-            exponent_shift,
-        )
-        if subnormal_rounding is NarrowFloatSubnormalRounding.INTEGER_SOURCE_SUBNORMALS:
-            source_exponent_one = recipe.integer_constant("source_exponent_one", 1)
-            source_is_subnormal = recipe.integer_binary(
-                "source_is_subnormal",
-                descriptors.integer_less_than_nonnegative,
-                source_exponent,
-                source_exponent_one,
-            )
-            significand = recipe.integer_select(
-                "source_significand",
-                source_fraction,
-                normal_significand,
-                source_is_subnormal,
-            )
-            effective_source_exponent = recipe.integer_select(
-                "effective_source_exponent",
-                source_exponent_one,
-                source_exponent,
-                source_is_subnormal,
-            )
-            maximum_subnormal_exponent_value = max(
-                source_format.exponent_bias - narrow_format.exponent_bias,
-                1,
-            )
-        else:
-            significand = normal_significand
-            effective_source_exponent = source_exponent
-            maximum_subnormal_exponent_value = (
-                source_format.exponent_bias - narrow_format.exponent_bias
-            )
-        maximum_subnormal_exponent = recipe.integer_constant(
-            "maximum_subnormal_exponent",
-            maximum_subnormal_exponent_value,
-        )
-        exponent_above_subnormal = recipe.integer_binary(
-            "exponent_above_subnormal",
-            descriptors.integer_greater_than_nonnegative,
-            effective_source_exponent,
-            maximum_subnormal_exponent,
-        )
-        bounded_exponent = recipe.integer_select(
-            "bounded_subnormal_exponent",
-            maximum_subnormal_exponent,
-            effective_source_exponent,
-            exponent_above_subnormal,
-        )
-        magic_exponent_value = recipe.integer_constant(
-            "subnormal_magic_exponent", magic_exponent
-        )
-        subnormal_shift = recipe.integer_binary(
-            "subnormal_shift",
-            descriptors.integer_subtract,
-            magic_exponent_value,
-            bounded_exponent,
-        )
-        maximum_shift = recipe.integer_constant(
-            "maximum_subnormal_shift", descriptors.integer_bit_width - 1
-        )
-        shift_too_large = recipe.integer_binary(
-            "subnormal_shift_too_large",
-            descriptors.integer_greater_than_nonnegative,
-            subnormal_shift,
-            maximum_shift,
-        )
-        safe_shift = recipe.integer_select(
-            "safe_subnormal_shift",
-            maximum_shift,
-            subnormal_shift,
-            shift_too_large,
-        )
-        subnormal_truncated = recipe.integer_binary(
-            "subnormal_truncated",
-            descriptors.integer_shift_right_logical,
-            significand,
-            safe_shift,
-        )
-        one = recipe.integer_constant("subnormal_one", 1)
-        rounding_shift = recipe.integer_binary(
-            "subnormal_rounding_shift",
-            descriptors.integer_subtract,
-            safe_shift,
-            one,
-        )
-        halfway = recipe.integer_binary(
-            "subnormal_halfway",
-            descriptors.integer_shift_left,
-            one,
-            rounding_shift,
-        )
-        rounding_bias = recipe.integer_binary(
-            "subnormal_rounding_bias",
-            descriptors.integer_subtract,
-            halfway,
-            one,
-        )
-        retained_lsb = recipe.integer_binary(
-            "subnormal_retained_lsb",
-            descriptors.integer_bitwise_and,
-            subnormal_truncated,
-            one,
-        )
-        rounded_significand = recipe.integer_binary(
-            "subnormal_biased",
-            descriptors.integer_add,
-            significand,
-            rounding_bias,
-        )
-        rounded_significand = recipe.integer_binary(
-            "subnormal_rounded_significand",
-            descriptors.integer_add,
-            rounded_significand,
-            retained_lsb,
-        )
-        subnormal = recipe.integer_binary(
-            "subnormal",
-            descriptors.integer_shift_right_logical,
-            rounded_significand,
-            safe_shift,
-        )
-
-    normal_shift_value = source_format.mantissa_bits - narrow_format.mantissa_bits
-    normal_shift = recipe.integer_constant("normal_shift", normal_shift_value)
-    normal_truncated = recipe.integer_binary(
-        "normal_truncated",
-        descriptors.integer_shift_right_logical,
-        magnitude,
-        normal_shift,
-    )
-    one = recipe.integer_constant("one", 1)
-    retained_lsb = recipe.integer_binary(
-        "normal_retained_lsb",
-        descriptors.integer_bitwise_and,
-        normal_truncated,
-        one,
-    )
-    rounding_bias = (1 << (normal_shift_value - 1)) - 1
-    exponent_rebias = (
-        narrow_format.exponent_bias - source_format.exponent_bias
-    ) << source_format.mantissa_bits
-    normal_bias = recipe.integer_constant(
-        "normal_bias", exponent_rebias + rounding_bias
-    )
-    normal_rounded = recipe.integer_binary(
-        "normal_biased", descriptors.integer_add, magnitude, normal_bias
-    )
-    normal_rounded = recipe.integer_binary(
-        "normal_rounded", descriptors.integer_add, normal_rounded, retained_lsb
-    )
-    normal = recipe.integer_binary(
-        "normal",
-        descriptors.integer_shift_right_logical,
-        normal_rounded,
-        normal_shift,
-    )
-
-    minimum_normal_bits = recipe.integer_constant(
-        "minimum_normal_bits",
-        (source_format.exponent_bias - narrow_format.exponent_bias + 1)
-        << source_format.mantissa_bits,
-    )
-    is_subnormal = recipe.integer_binary(
-        "is_subnormal",
-        descriptors.integer_less_than_nonnegative,
-        magnitude,
-        minimum_normal_bits,
-    )
-    finite = recipe.integer_select("finite_unclamped", subnormal, normal, is_subnormal)
-
-    special_payload_value = (
-        (1 << narrow_format.exponent_bits) - 1
-    ) << narrow_format.mantissa_bits
-    nan_payload_value = special_payload_value | ((1 << narrow_format.mantissa_bits) - 1)
-    special_payload = recipe.integer_constant("special_payload", special_payload_value)
-    if narrow_format.overflow is NarrowFloatOverflow.INFINITY:
-        needs_clamp = recipe.integer_binary(
-            "needs_clamp",
-            descriptors.integer_greater_than_equal_nonnegative,
-            finite,
-            special_payload,
-        )
-        finite = recipe.integer_select("finite", special_payload, finite, needs_clamp)
-    else:
-        nan_payload = recipe.integer_constant("nan_payload", nan_payload_value)
-        maximum_finite = recipe.integer_constant(
-            "maximum_finite", nan_payload_value - 1
-        )
-        needs_clamp = recipe.integer_binary(
-            "needs_clamp",
-            descriptors.integer_greater_than_equal_nonnegative,
-            finite,
-            nan_payload,
-        )
-        finite = recipe.integer_select("finite", maximum_finite, finite, needs_clamp)
-
-    if preserve_nan and narrow_format.nan is NarrowFloatNan.PRESERVE_PAYLOAD:
-        fraction_mask = recipe.integer_constant(
-            "fraction_mask", (1 << source_format.mantissa_bits) - 1
-        )
-        fraction = recipe.integer_binary(
-            "fraction", descriptors.integer_bitwise_and, magnitude, fraction_mask
-        )
-        nan_payload = recipe.integer_binary(
-            "source_nan_payload",
-            descriptors.integer_shift_right_logical,
-            fraction,
-            normal_shift,
-        )
-        nan = recipe.integer_binary(
-            "nan_payload",
-            descriptors.integer_bitwise_or,
-            special_payload,
-            nan_payload,
-        )
-        quiet_nan_bit = recipe.integer_constant(
-            "quiet_nan_bit", 1 << (narrow_format.mantissa_bits - 1)
-        )
-        nan = recipe.integer_binary(
-            "nan", descriptors.integer_bitwise_or, nan, quiet_nan_bit
-        )
-    elif preserve_nan:
-        nan = recipe.integer_constant("nan", nan_payload_value)
 
     if preserve_nan:
-        source_infinity_bits_value = (
+        if narrow_format.nan is NarrowFloatNan.PRESERVE_PAYLOAD:
+            upper = binary(
+                "source_nan_payload",
+                descriptors.integer_shift_right_logical,
+                magnitude,
+                constant(
+                    "nan_shift",
+                    source_format.mantissa_bits - narrow_format.mantissa_bits,
+                ),
+            )
+            quiet_bit = 1 << (narrow_format.mantissa_bits - 1)
+            fraction = binary(
+                "fraction",
+                descriptors.integer_bitwise_and,
+                upper,
+                constant("payload_mask", quiet_bit - 1),
+            )
+            nan = binary(
+                "nan",
+                descriptors.integer_bitwise_or,
+                fraction,
+                constant("quiet_nan", infinity | quiet_bit),
+            )
+        else:
+            nan = constant("nan", canonical_nan)
+        source_infinity = (
             (1 << source_format.exponent_bits) - 1
         ) << source_format.mantissa_bits
-        infinity_bits = recipe.integer_constant(
-            "source_infinity_bits", source_infinity_bits_value
-        )
-        is_nan = recipe.integer_binary(
+        is_nan = binary(
             "is_nan",
             descriptors.integer_greater_than_nonnegative,
             magnitude,
-            infinity_bits,
+            constant("source_infinity_bits", source_infinity),
         )
-        unsigned_result = recipe.integer_select("unsigned_result", nan, finite, is_nan)
-    else:
-        unsigned_result = finite
-    recipe.integer_binary_to(
-        result_ref, descriptors.integer_bitwise_or, sign, unsigned_result
-    )
+        result = recipe.integer_select("unsigned_result", nan, result, is_nan)
+    recipe.integer_binary_to(result_ref, descriptors.integer_bitwise_or, sign, result)
     return recipe.finish()

@@ -204,60 +204,48 @@ low.func.def target<x86.avx2.core> abi(object_function) abi_layout({signature = 
   %14 = shr.imm.gpr64 %13 {shift = 48}
   %15 = mov.imm64 9223372036854775807
   %16 = and.gpr64 %10, %15
-  %17 = mov.imm64 4503599627370495
-  %18 = copy %16 : reg<x86.gpr64> -> reg<x86.gpr64>
-  %19 = and.gpr64 %18, %17
-  %20 = mov.imm64 4503599627370496
-  %21 = or.gpr64 %19, %20
-  %22 = copy %16 : reg<x86.gpr64> -> reg<x86.gpr64>
-  %23 = shr.imm.gpr64 %22 {shift = 52}
-  %24 = mov.imm64 1008
-  %25 = cmp.sgt.imm.gpr64 %23, 1008
-  %26 = select.gpr64 %25, %24, %23
-  %27 = mov.imm64 1051
-  %28 = sub.gpr64 %27, %26
-  %29 = mov.imm64 63
-  %30 = cmp.sgt.imm.gpr64 %28, 63
-  %31 = select.gpr64 %30, %29, %28
-  %32 = copy %21 : reg<x86.gpr64> -> reg<x86.gpr64>
-  %33 = copy %31 : reg<x86.gpr64> -> reg<x86.rcx>
-  %34 = shr.cl.gpr64 %32, %33
-  %35 = mov.imm64 1
-  %36 = copy %31 : reg<x86.gpr64> -> reg<x86.gpr64>
-  %37 = sub.imm.gpr64 %36 {imm32 = 1}
-  %38 = copy %37 : reg<x86.gpr64> -> reg<x86.rcx>
-  %39 = shl.cl.gpr64 %35, %38
+  %17 = mov.imm64 4679240012837945344
+  %18 = cmp.sgt.gpr64 %16, %17
+  %19 = copy %16 : reg<x86.gpr64> -> reg<x86.gpr64>
+  %20 = select.gpr64 %18, %17, %19
+  %21 = mov.imm64 4494592428115755008
+  %22 = cmp.slt.gpr64 %20, %21
+  %23 = select.gpr64 %22, %21, %20
+  %24 = sub.gpr64 %23, %21
+  %25 = copy %24 : reg<x86.gpr64> -> reg<x86.gpr64>
+  %26 = shr.imm.gpr64 %25 {shift = 52}
+  %27 = mov.imm64 11
+  %28 = cmp.sgt.imm.gpr64 %26, 11
+  %29 = select.gpr64 %28, %27, %26
+  %30 = copy %29 : reg<x86.gpr64> -> reg<x86.gpr64>
+  %31 = shl.imm.gpr64 %30 {shift = 52}
+  %32 = sub.gpr64 %24, %31
+  %33 = mov.imm64 4503599627370496
+  %34 = add.gpr64 %32, %33
+  %35 = mov.imm64 53
+  %36 = sub.gpr64 %35, %29
+  %37 = mov.imm64 4503599627370496
+  %38 = copy %29 : reg<x86.gpr64> -> reg<x86.rcx>
+  %39 = shr.cl.gpr64 %37, %38
   %40 = sub.imm.gpr64 %39 {imm32 = 1}
-  %41 = and.imm.gpr64 %34 {imm32 = 1}
-  %42 = add.gpr64 %21, %40
-  %43 = add.gpr64 %42, %41
-  %44 = copy %31 : reg<x86.gpr64> -> reg<x86.rcx>
-  %45 = shr.cl.gpr64 %43, %44
-  %46 = copy %16 : reg<x86.gpr64> -> reg<x86.gpr64>
-  %47 = shr.imm.gpr64 %46 {shift = 42}
-  %48 = and.imm.gpr64 %47 {imm32 = 1}
-  %49 = mov.imm64 -4539626225366204417
-  %50 = copy %16 : reg<x86.gpr64> -> reg<x86.gpr64>
-  %51 = add.gpr64 %50, %49
-  %52 = add.gpr64 %51, %48
-  %53 = shr.imm.gpr64 %52 {shift = 42}
-  %54 = mov.imm64 4544132024016830464
-  %55 = cmp.slt.gpr64 %16, %54
-  %56 = select.gpr64 %55, %45, %53
-  %57 = mov.imm64 31744
-  %58 = cmp.sge.imm.gpr64 %56, 31744
-  %59 = select.gpr64 %58, %57, %56
-  %61 = copy %16 : reg<x86.gpr64> -> reg<x86.gpr64>
-  %62 = and.gpr64 %61, %17
-  %63 = shr.imm.gpr64 %62 {shift = 42}
-  %64 = or.imm.gpr64 %63 {imm32 = 31744}
-  %65 = or.imm.gpr64 %64 {imm32 = 512}
-  %66 = mov.imm64 9218868437227405312
-  %67 = cmp.sgt.gpr64 %16, %66
-  %68 = select.gpr64 %67, %65, %59
-  %69 = or.gpr64 %14, %68
-  %70 = mov.trunc.gpr32.gpr64 %69
-  %71 = vmovd.xmm.gpr32 %70
-  %result = vpbroadcastw.xmm %71
+  %41 = copy %34 : reg<x86.gpr64> -> reg<x86.gpr64>
+  %42 = copy %36 : reg<x86.gpr64> -> reg<x86.rcx>
+  %43 = shr.cl.gpr64 %41, %42
+  %44 = and.imm.gpr64 %43 {imm32 = 1}
+  %45 = add.gpr64 %34, %40
+  %46 = add.gpr64 %45, %44
+  %47 = copy %36 : reg<x86.gpr64> -> reg<x86.rcx>
+  %48 = shr.cl.gpr64 %46, %47
+  %49 = copy %16 : reg<x86.gpr64> -> reg<x86.gpr64>
+  %50 = shr.imm.gpr64 %49 {shift = 42}
+  %51 = and.imm.gpr64 %50 {imm32 = 511}
+  %52 = or.imm.gpr64 %51 {imm32 = 32256}
+  %53 = mov.imm64 9218868437227405312
+  %54 = cmp.sgt.gpr64 %16, %53
+  %55 = select.gpr64 %54, %52, %48
+  %56 = or.gpr64 %14, %55
+  %57 = mov.trunc.gpr32.gpr64 %56
+  %58 = vmovd.xmm.gpr32 %57
+  %result = vpbroadcastw.xmm %58
   return %result
 }
