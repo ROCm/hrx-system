@@ -17,6 +17,7 @@
 #include "loom/ir/module.h"
 #include "loom/ops/func_symbol_facts.h"
 #include "loom/ops/low/ops.h"
+#include "loom/ops/signature_flags.h"
 #include "loom/target/facts.h"
 #include "loom/target/function_contract.h"
 
@@ -148,6 +149,12 @@ iree_status_t loom_low_lower_source_call(
       interface ? interface->tied_results : loom_op_tied_results(source_op),
       interface ? interface->tied_result_count : source_op->tied_result_count,
       source_op->location, &low_call_op));
+  const iree_const_byte_span_t flags = loom_call_like_result_flags(call);
+  if (flags.data_length) {
+    IREE_RETURN_IF_ERROR(loom_low_func_call_set_result_flags(
+        module, low_call_op,
+        loom_attr_signature_flags(flags.data, (uint32_t)flags.data_length)));
+  }
 
   const loom_value_id_t* low_results = loom_op_const_results(low_call_op);
   for (uint16_t i = 0; i < source_results.count; ++i) {

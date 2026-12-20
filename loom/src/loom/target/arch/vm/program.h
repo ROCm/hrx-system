@@ -45,9 +45,13 @@ typedef struct loom_vm_program_plan_t {
   // Number of entries in |reference_entries|.
   uint32_t reference_count;
 
-  // Interned signature rows in callable ordinal order.
+  // Interned callable types in canonical signature and behavior order.
+  const iree_vm_bytecode_v0_callable_type_row_t* callable_types;
+  // Number of entries in |callable_types|.
+  uint32_t callable_type_count;
+  // Interned signature rows shared by callable types with identical fields.
   const iree_vm_bytecode_v0_signature_row_t* signatures;
-  // Number of entries in |signatures| and the implicit callable-type table.
+  // Number of entries in |signatures|.
   uint32_t signature_count;
   // Concatenated signature descriptors addressed by each signature row.
   const iree_vm_bytecode_v0_signature_descriptor_row_t* signature_descriptors;

@@ -229,6 +229,17 @@ def test_signature_flags_include_results(bytecode: bool) -> None:
     assert _roundtrip_partitioned(text, bytecode=bytecode) == text
 
 
+@pytest.mark.parametrize("bytecode", [False, True])
+def test_raised_result_follows_its_field(bytecode: bool) -> None:
+    text = """func.decl @read(%data: buffer {access = read}) -> (error, error {role = raised})
+
+func.def @forward(%input: buffer) -> (error {role = raised}, error) {
+  %note, %cause = func.call @read(%input) : (buffer) -> (error, error {role = raised})
+  func.return %cause, %note : error, error
+}"""
+    assert _roundtrip_partitioned(text, bytecode=bytecode) == text
+
+
 def test_signature_flags_require_parameter_syntax() -> None:
     with pytest.raises(ParseError, match="parameter access annotations"):
         _roundtrip_partitioned(

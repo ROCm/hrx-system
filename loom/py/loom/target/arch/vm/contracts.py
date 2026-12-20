@@ -25,6 +25,7 @@ from iree.vm.bytecode.spec.isa.core.buffer import (
     BUFFER_STORE,
 )
 from iree.vm.bytecode.spec.isa.core.constant import CONSTANT_I64
+from iree.vm.bytecode.spec.isa.core.error import ERROR_CODE, ERROR_JOIN, ERROR_REQUIRE
 from iree.vm.bytecode.spec.isa.core.float import (
     FLOAT_CLAMP_SELECTOR,
     FLOAT_COMPARE_SELECTOR,
@@ -76,6 +77,7 @@ from iree.vm.bytecode.spec.specification import SPECIFICATION
 
 from loom.dialect import buffer, view
 from loom.dialect.atomic import AtomicKind, AtomicOrdering, AtomicScope
+from loom.dialect.error import defs as error
 from loom.dialect.globals import ALL_GLOBAL_OPS
 from loom.dialect.globals.defs import global_load
 from loom.dialect.index import ALL_INDEX_OPS, IndexPredicate
@@ -358,6 +360,7 @@ assert _CMPXCHG_ATTR_NAMES[
 
 VM_CORE_CONTRACT_DIALECT_OPS = {
     "buffer": buffer.ALL_BUFFER_OPS,
+    "error": error.ALL_ERROR_OPS,
     "global": ALL_GLOBAL_OPS,
     "scalar": ALL_SCALAR_OPS,
     "index": ALL_INDEX_OPS,
@@ -1364,6 +1367,34 @@ def _buffer_cases():
         )
 
 
+def _error_cases():
+    yield RecipeRule(source_op=error.error_constant)
+    yield RecipeRule(source_op=error.error_poison)
+    for source_op, instruction, result, sources in (
+        (error.error_code, ERROR_CODE, "destination_v8", {"source_r8": "cause"}),
+        (error.error_require, ERROR_REQUIRE, "destination_r8", {"source_r8": "cause"}),
+        (
+            error.error_join,
+            ERROR_JOIN,
+            "destination_r8",
+            {"first_r8": "first", "second_r8": "second"},
+        ),
+    ):
+        yield DescriptorRule(
+            source_op=source_op,
+            emit=(
+                EmitDescriptorOp(
+                    descriptor=_DESCRIPTORS[instruction.opcode],
+                    form=DescriptorEmitForm.OP,
+                    operands={
+                        key: ValueRef.operand(value) for key, value in sources.items()
+                    },
+                    results={result: ValueRef.result("result")},
+                ),
+            ),
+        )
+
+
 VM_CORE_CONTRACT_FRAGMENT = ContractFragment(
     name="vm.core",
     descriptor_set=VM_CORE_DESCRIPTOR_SET,
@@ -1375,6 +1406,7 @@ VM_CORE_CONTRACT_FRAGMENT = ContractFragment(
     + tuple(_exponent_cases())
     + tuple(_address_cases())
     + tuple(_buffer_cases())
+    + tuple(_error_cases())
     + (RecipeRule(source_op=global_load),)
     + tuple(_view_cases())
     + tuple(
@@ -1388,7 +1420,7 @@ VM_CORE_CONTRACT_FRAGMENT = ContractFragment(
                 ),
             ),
         )
-        for source_op in (ref.ref_null, buffer.buffer_null)
+        for source_op in (ref.ref_null, buffer.buffer_null, error.error_none)
     )
     + tuple(
         DescriptorRule(
@@ -1405,6 +1437,7 @@ VM_CORE_CONTRACT_FRAGMENT = ContractFragment(
         for source_op, operand in (
             (ref.ref_compare_null, "value"),
             (buffer.buffer_compare_null, "buffer"),
+            (error.error_compare_none, "cause"),
         )
     )
     + (

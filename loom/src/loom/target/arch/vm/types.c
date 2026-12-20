@@ -19,9 +19,12 @@ bool loom_vm_type_reference_key(const loom_module_t* module, loom_type_t type,
     };
     return true;
   }
-  if (loom_type_is_buffer(type)) {
-    *out_key = (loom_type_reference_key_t){.namespace_name = IREE_SVL("vm"),
-                                           .type_name = IREE_SVL("buffer")};
+  if (loom_type_is_buffer(type) || loom_type_is_error(type)) {
+    *out_key = (loom_type_reference_key_t){
+        .namespace_name = IREE_SVL("vm"),
+        .type_name =
+            loom_type_is_buffer(type) ? IREE_SV("buffer") : IREE_SV("error"),
+    };
     return true;
   }
   if (!loom_type_is_dialect(type) || loom_type_dialect_param_count(type) != 0) {

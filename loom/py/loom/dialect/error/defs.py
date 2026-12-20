@@ -6,15 +6,19 @@
 
 """Immutable diagnostics carried as ordinary program values."""
 
-from loom.assembly import ARROW, COLON, COMMA, Attr, OptionalGroup, Ref, TemplateParam, TypeOf
+from loom.assembly import ARROW, COLON, COMMA, Attr, OptionalGroup, Ref, ResultTypeList, TemplateParam, TypeOf
 from loom.dsl import (
+    ANY,
     ATTR_TYPE_ENUM,
     ATTR_TYPE_STRING,
     CONSTANT_LIKE,
     CONTEXTUAL,
     ERROR,
+    I1,
     I32,
+    OBSERVABLE_EFFECT,
     PURE,
+    REFINABLE_RESULT_TYPE_REFS,
     SAFE_TO_SPECULATE,
     AttrDef,
     Dialect,
@@ -113,4 +117,54 @@ error_join = Op(
     examples=["%joined = error.join %work, %cleanup : error"],
 )
 
-ALL_ERROR_OPS: tuple[Op, ...] = (error_none, error_constant, error_code, error_join)
+error_poison = Op(
+    "error.poison",
+    group=error_ops,
+    doc=(
+        "Supply the inactive fields of a full return or branch tuple after a deliberate raise. "
+        "The cause must be provably nonempty. Fields can refer to sibling results in their types. "
+        "They travel with that cause and cannot be observed. They contribute no normal result facts."
+    ),
+    operands=[Operand("cause", ERROR)],
+    results=[Result("results", ANY, variadic=True)],
+    traits=[PURE, REFINABLE_RESULT_TYPE_REFS],
+    canonicalize="loom_error_poison_canonicalize",
+    canonicalize_without_facts=True,
+    format=[Ref("cause"), COLON, TypeOf("cause"), ARROW, ResultTypeList("results")],
+    examples=["%n, %window = error.poison %cause : error -> (index, view<[%n]xi32>)"],
+)
+
+error_require = Op(
+    "error.require",
+    group=error_ops,
+    doc=("Require a nonempty error and return the same diagnostic. An empty input terminates execution even if the result is unused."),
+    operands=[Operand("cause", ERROR)],
+    results=[Result("result", ERROR)],
+    traits=[OBSERVABLE_EFFECT],
+    format=[Ref("cause"), COLON, TypeOf("result")],
+    examples=["%checked = error.require %cause : error"],
+)
+
+error_compare_none = Op(
+    "error.compare.none",
+    group=error_ops,
+    builder_name="compare_none",
+    doc="Return true if the error is empty. The test leaves the diagnostic available without reading its code.",
+    operands=[Operand("cause", ERROR)],
+    results=[Result("result", I1)],
+    traits=[PURE, SAFE_TO_SPECULATE],
+    eager_execution_cost=1,
+    facts="loom_error_compare_none_facts",
+    format=[Ref("cause"), COLON, TypeOf("cause")],
+    examples=["%ok = error.compare.none %cause : error"],
+)
+
+ALL_ERROR_OPS: tuple[Op, ...] = (
+    error_none,
+    error_constant,
+    error_code,
+    error_join,
+    error_poison,
+    error_require,
+    error_compare_none,
+)

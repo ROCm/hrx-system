@@ -11,6 +11,7 @@
 
 #include "loom/ops/op_defs.h"
 #include "loom/ops/special_values.h"
+#include "loom/transforms/cfg/dead_state.h"
 #include "loom/util/walk.h"
 
 typedef struct loom_refine_boundaries_prune_plan_t {
@@ -141,9 +142,12 @@ static iree_status_t loom_refine_boundaries_build_prune_plans(
       memset(plan->prune_results, 0,
              function_info->result_count * sizeof(*plan->prune_results));
 
+      // Ordinary liveness cannot establish that a raise never escapes.
+      const uint16_t raised =
+          loom_func_like_raised_result(function_info->function);
       for (uint16_t i = 0; i < function_info->result_count; ++i) {
-        if (!loom_refine_boundaries_result_is_prunable(
-                module, function_info->function.op, i)) {
+        if (i == raised || !loom_refine_boundaries_result_is_prunable(
+                               module, function_info->function.op, i)) {
           continue;
         }
         plan->prune_results[i] = true;
@@ -397,6 +401,8 @@ static iree_status_t loom_refine_boundaries_build_pruned_call(
     memcpy(loom_op_attrs(*out_new_op), loom_op_const_attrs(op),
            (iree_host_size_t)op->attribute_count * sizeof(loom_attribute_t));
   }
+  IREE_RETURN_IF_ERROR(loom_call_like_remap_result_flags(
+      module, call, *out_new_op, old_to_new_result_indices));
   return loom_builder_finalize_op(&builder, *out_new_op);
 }
 
@@ -703,6 +709,26 @@ iree_status_t loom_refine_boundaries_prune_internal_boundaries(
       module, graph, plans, arena, scratch_arena));
   IREE_RETURN_IF_ERROR(loom_refine_boundaries_remove_pruned_results(
       module, graph, plans, arena, out_pruned_result_count));
-  return loom_refine_boundaries_remove_pruned_arguments(
-      module, graph, plans, out_pruned_argument_count);
+  IREE_RETURN_IF_ERROR(loom_refine_boundaries_remove_pruned_arguments(
+      module, graph, plans, out_pruned_argument_count));
+
+  // A removed return field can be the last observer of a block argument.
+  // Remove its closed incoming state before the next boundary iteration so
+  // arguments used only to produce that field can also disappear.
+  for (iree_host_size_t node = 0; node < graph->function_count; ++node) {
+    if (!plans[node].has_prunable_results) {
+      continue;
+    }
+    loom_region_t* body = loom_func_like_body(graph->functions[node].function);
+    if (!body || body->block_count < 2) {
+      continue;
+    }
+    iree_arena_reset(scratch_arena);
+    iree_host_size_t removed_arguments = 0;
+    iree_host_size_t removed_operations = 0;
+    IREE_RETURN_IF_ERROR(loom_cfg_eliminate_dead_region_state(
+        module, body, scratch_arena, loom_dead_state_classify_op, NULL,
+        &removed_arguments, &removed_operations));
+  }
+  return iree_ok_status();
 }

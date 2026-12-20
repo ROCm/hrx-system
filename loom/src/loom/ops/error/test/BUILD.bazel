@@ -10,6 +10,8 @@ loom_check_test_suite(
     srcs = [
         "diagnostics.loom-test",
         "lower_codes.loom-test",
+        "optimizer.loom-test",
+        "poison.loom-test",
         "values.loom-test",
     ],
 )

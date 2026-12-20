@@ -62,3 +62,11 @@ func.decl @access_none(%input: buffer {access = none}, %output: buffer)
 func.decl @access_write(%input: buffer {access = write}, %output: buffer)
 
 func.decl @access_read_write(%input: buffer {access = read_write}, %output: buffer)
+
+func.decl @raise_first(%input: buffer) -> (error {role = raised}, error)
+
+func.decl @raise_read(%input: buffer {access = read}) -> (error {role = raised}, error)
+
+func.decl @raise_second(%input: buffer) -> (error, error {role = raised})
+
+func.decl @ordinary_errors(%input: buffer) -> (error, error)

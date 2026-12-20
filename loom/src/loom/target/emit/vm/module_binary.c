@@ -125,30 +125,14 @@ static iree_status_t loom_vm_program_write_signatures(
   IREE_RETURN_IF_ERROR(loom_vm_section_begin(
       stream, 0, IREE_VM_BYTECODE_SECTION_CALLABLE_TYPES, &rows[1], &start));
   const iree_vm_bytecode_v0_callable_types_header_t callables_header = {
-      plan->signature_count};
+      plan->callable_type_count};
   IREE_RETURN_IF_ERROR(iree_io_stream_write(stream, sizeof(callables_header),
                                             &callables_header));
-  iree_status_t status = iree_ok_status();
-  iree_vm_bytecode_v0_callable_type_row_t
-      callables[LOOM_VM_METADATA_BATCH_BYTES /
-                sizeof(iree_vm_bytecode_v0_callable_type_row_t)];
-  for (uint32_t i = 0;
-       i < plan->signature_count && iree_status_is_ok(status);) {
-    const uint32_t count = iree_min(plan->signature_count - i,
-                                    (uint32_t)IREE_ARRAYSIZE(callables));
-    for (uint32_t j = 0; j < count; ++j) {
-      callables[j] = (iree_vm_bytecode_v0_callable_type_row_t){
-          .signature_ordinal_u16 = (uint16_t)(i + j),
-      };
-    }
-    status =
-        iree_io_stream_write(stream, count * sizeof(callables[0]), callables);
-    i += count;
-  }
-  if (iree_status_is_ok(status)) {
-    rows[1].byte_length_u64 = iree_io_stream_offset(stream) - start;
-  }
-  return status;
+  IREE_RETURN_IF_ERROR(iree_io_stream_write(
+      stream, plan->callable_type_count * sizeof(plan->callable_types[0]),
+      plan->callable_types));
+  rows[1].byte_length_u64 = iree_io_stream_offset(stream) - start;
+  return iree_ok_status();
 }
 
 static iree_status_t loom_vm_program_write_imports(

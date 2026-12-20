@@ -184,11 +184,10 @@ func.def public throws @first(%valid: i1, %data: buffer) -> (i32) {
 
 // ----
 func.def throws noinline @lookup(%valid: i1, %data: buffer) -> (view<4xi32>) {
-  %size, %item = scf.if %valid -> (index, view<4xi32>) {
-    %count = index.constant 4 : index
+  %item = scf.if %valid -> (view<4xi32>) {
     %base = index.constant 0 : offset
     %window = buffer.view %data[%base] : buffer -> view<4xi32>
-    scf.yield %count, %window : index, view<4xi32>
+    scf.yield %window : view<4xi32>
   } else {
     %cause = error.constant<out_of_range> : error
     scf.throw %cause : error
@@ -299,10 +298,8 @@ func.def noinline @recover(%request: i64) -> (i32) {
 
 func.def noinline @return_early(%request: i64) -> (i32) {
   %c1 = scalar.constant 1 : i32
-  %c2 = scalar.constant 2 : i32
-  %n = scf.try -> (i32) {
+  scf.try {
     func.call @validate(%request) : (i64)
-    scf.yield %c2 : i32
   } catch(%cause: error) {
     func.return %c1 : i32
   } finally {
@@ -313,10 +310,8 @@ func.def noinline @return_early(%request: i64) -> (i32) {
 }
 
 func.def throws noinline @rethrow(%request: i64) {
-  %c2 = scalar.constant 2 : i32
-  %n = scf.try -> (i32) {
+  scf.try {
     func.call @validate(%request) : (i64)
-    scf.yield %c2 : i32
   } catch(%cause: error) {
     scf.throw %cause : error
   } finally {

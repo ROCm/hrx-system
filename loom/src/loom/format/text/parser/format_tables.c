@@ -111,6 +111,8 @@ static bool loom_parse_format_element_covers_attr(
       return element->data == attr_index;
     case LOOM_FORMAT_KIND_ALIGNED_REFS:
       return element->data == attr_index;
+    case LOOM_FORMAT_KIND_RESULT_TYPE_LIST:
+      return loom_signature_flags_attr_index(vtable) == attr_index;
     case LOOM_FORMAT_KIND_FUNC_ARGS:
       return (vtable->func_like &&
               vtable->func_like->signature_flags_attr_index == attr_index) ||
@@ -783,12 +785,11 @@ iree_status_t loom_parse_format_inline_attr_dict(loom_parser_t* parser,
           loom_parse_format_emit_unknown_attr_name(parser, key_token));
       return iree_ok_status();
     }
-    // FuncArgs owns the complete signature payload; its physical bytes are
-    // not an alternate source spelling in an inline attribute dictionary.
-    if (vtable->func_like &&
-        attr_index == vtable->func_like->signature_flags_attr_index) {
+    // Parameter and result syntax owns the signature payload.
+    if (attr_index == loom_signature_flags_attr_index(vtable)) {
       return loom_parser_emit_unexpected_token(
-          parser, key_token, IREE_SV("parameter access annotations"));
+          parser, key_token,
+          IREE_SV("parameter access annotations or result roles"));
     }
     if (loom_parse_format_parsed_attr_present(parsed, attr_index)) {
       IREE_RETURN_IF_ERROR(

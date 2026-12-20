@@ -450,6 +450,7 @@ loom_cc_library(
         "//loom/src/loom/ir:facts",
         "//loom/src/loom/ops:op_defs",
         "//loom/src/loom/ops/cfg:op_defs",
+        "//loom/src/loom/ops/error:op_defs",
         "//loom/src/loom/ops/index:comparison",
         "//loom/src/loom/ops/index:op_defs",
         "//loom/src/loom/ops/scalar:op_defs",

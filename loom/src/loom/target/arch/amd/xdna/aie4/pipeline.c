@@ -1887,7 +1887,8 @@ static iree_status_t loom_aie4_entry(
       contract, target, LOOM_TARGET_ABI_ARRAY_PROGRAM,
       loom_named_attr_slice_empty(), loom_attr_as_dict(layout),
       LOOM_STRING_ID_INVALID, loom_named_attr_slice_empty(), symbol, NULL, 0,
-      NULL, 0, NULL, 0, requirements, NULL, 0, location, &entry));
+      /*signature_flags=*/iree_const_byte_span_empty(), NULL, 0, NULL, 0,
+      requirements, NULL, 0, location, &entry));
   loom_builder_enter_region(&builder, entry, loom_low_func_def_body(entry));
   IREE_RETURN_IF_ERROR(loom_aie4_emit_array_body(
       &builder, source, pipeline->workers, pipeline->task_programs,

@@ -40,6 +40,7 @@ from iree.vm.bytecode.spec.isa.core.conversion import (
     INTEGER_CONVERT_SELECTOR,
     INTEGER_TO_FLOAT_SELECTOR,
 )
+from iree.vm.bytecode.spec.isa.core.error import ERROR_CODE, ERROR_INSTRUCTIONS
 from iree.vm.bytecode.spec.isa.core.float import (
     FloatBinarySemantics,
     FloatClampSemantics,
@@ -209,6 +210,7 @@ _SELECTORS = {
         *_BUFFER_INSTRUCTIONS,
         *_STACK_INSTRUCTIONS,
         *SPAN_INSTRUCTIONS,
+        *ERROR_INSTRUCTIONS,
     )
     for field in instruction.fields
     if field.rule.kind is FieldRule.SELECTOR
@@ -605,6 +607,10 @@ VM_CORE_DESCRIPTOR_SET = DescriptorSet(
                 op, (ScalarTypeKind.I64,) if op in (SPAN_LOAD, SPAN_FROM_BUFFER) else ()
             )
             for op in SPAN_INSTRUCTIONS
+        ),
+        *(
+            _descriptor(op, (ScalarTypeKind.I32,) if op is ERROR_CODE else ())
+            for op in ERROR_INSTRUCTIONS
         ),
     ),
 )

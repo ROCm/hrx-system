@@ -313,24 +313,24 @@ unsigned decision(unsigned count) {
 func.def public @decision(%count$0: i32) -> (i32) {
   %total$3 = scalar.constant 0 : i32
   %checks$46 = scalar.constant 1 : i32
-  %50 = scalar.constant -1 : i32
-  %count$51 = scalar.addi %count$0, %50 : i32
-  %checks$55, %count$56, %total$57, %54 = scf.while(%checks = %checks$46 : i32, %count = %count$51 : i32, %total = %total$3 : i32, %52 = %count$0 : i32) -> (i32, i32, i32, i32) {
-    %23 = scalar.cmpi ne, %52, %total$3 : i32
-    scf.condition %23, %checks, %count, %total, %52 : i1, i32, i32, i32, i32
-  } do(%checks$61: i32, %count$62: i32, %total$63: i32, %53: i32) {
-    %45 = scalar.addi %53, %checks$46 : i32
+  %49 = scalar.constant -1 : i32
+  %count$50 = scalar.addi %count$0, %49 : i32
+  %checks$54, %count$55, %total$56, %53 = scf.while(%checks = %checks$46 : i32, %count = %count$50 : i32, %total = %total$3 : i32, %51 = %count$0 : i32) -> (i32, i32, i32, i32) {
+    %23 = scalar.cmpi ne, %51, %total$3 : i32
+    scf.condition %23, %checks, %count, %total, %51 : i1, i32, i32, i32, i32
+  } do(%checks$60: i32, %count$61: i32, %total$62: i32, %52: i32) {
+    %45 = scalar.addi %52, %checks$46 : i32
     %25 = scalar.constant 3 : i32
     %26 = scalar.cmpi eq, %45, %25 : i32
-    %total$31 = scalar.addi %total$63, %45 : i32
-    %total$65 = scf.select %26, %total$63, %total$31 : i32
-    %checks$34 = scalar.addi %checks$61, %checks$46 : i32
-    %count$48 = scalar.addi %count$62, %50 : i32
-    scf.yield %checks$34, %count$48, %total$65, %count$62 : i32, i32, i32, i32
+    %total$31 = scalar.addi %total$62, %45 : i32
+    %total$64 = scf.select %26, %total$62, %total$31 : i32
+    %checks$34 = scalar.addi %checks$60, %checks$46 : i32
+    %count$48 = scalar.addi %count$61, %49 : i32
+    scf.yield %checks$34, %count$48, %total$64, %count$61 : i32, i32, i32, i32
   }
   %37 = scalar.constant 100 : i32
-  %38 = scalar.muli %37, %checks$55 : i32
-  %39 = scalar.addi %total$57, %38 : i32
+  %38 = scalar.muli %37, %checks$54 : i32
+  %39 = scalar.addi %total$56, %38 : i32
   func.return %39 : i32
 }
 

@@ -29,6 +29,48 @@
 #include "loom/target/reporting/low.h"
 #include "loom/transforms/func/errors.h"
 
+static const loom_pass_info_t loom_project_errors_info = {
+    .name = IREE_SVL("project-errors"),
+    .description = IREE_SVL("Keep direct error carriers or project codes."),
+    .kind = LOOM_PASS_MODULE,
+};
+
+const loom_pass_info_t* loom_project_errors_pass_info(void) {
+  return &loom_project_errors_info;
+}
+
+iree_status_t loom_project_errors_run(loom_pass_t* pass,
+                                      loom_module_t* module) {
+  const bool has_error = loom_module_contains_error_type(module);
+  if (!has_error && !module->may_have_ordered_regions) {
+    return iree_ok_status();
+  }
+  bool* direct = NULL;
+  if (has_error) {
+    const loom_function_version_list_t* versions =
+        loom_target_pass_capability_function_versions(
+            loom_target_pass_capability_from_pass(pass));
+    const loom_low_pass_capability_t* low =
+        loom_low_pass_capability_from_pass(pass);
+    for (iree_host_size_t i = 0; i < versions->count; ++i) {
+      const loom_function_version_t* version = versions->values[i];
+      if (!loom_low_pass_capability_source_type_supported(
+              low, loom_target_function_version_target_facts(version), module,
+              loom_type_error())) {
+        continue;
+      }
+      if (!direct) {
+        const iree_host_size_t size = module->symbols.count * sizeof(*direct);
+        IREE_RETURN_IF_ERROR(
+            iree_arena_allocate(pass->arena, size, (void**)&direct));
+        memset(direct, 0, size);
+      }
+      direct[loom_func_like_callee(version->function).symbol_id] = true;
+    }
+  }
+  return loom_project_error_values(pass, module, direct);
+}
+
 typedef struct loom_low_source_to_low_pass_state_t {
   // Control-flow shape expected by source-to-low.
   loom_low_control_flow_lowering_t control_flow_lowering;

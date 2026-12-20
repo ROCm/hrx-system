@@ -295,6 +295,7 @@ loom_cc_library(
     deps = [
         ":op_defs",
         "//loom/src/loom/ir",
+        "//loom/src/loom/ops/error:op_defs",
         "//loom/src/loom/ops/scf:op_defs",
         "//loom/src/loom/ops/template:op_defs",
         "//runtime/src/iree/base",

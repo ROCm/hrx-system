@@ -25,6 +25,7 @@ loom_check_test_suite(
         "location_cse.loom-test",
         "location_materialize.loom-test",
         "location_verify.loom-test",
+        "raised.loom-test",
         "roundtrip.loom-test",
         "throws.loom-test",
         "verify.loom-test",

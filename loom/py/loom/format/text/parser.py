@@ -73,7 +73,14 @@ from loom.dsl import (
     TypeConstraint,
     TypeDef,
 )
-from loom.fields import FieldKind, FieldLayout, compute_layout, set_region
+from loom.fields import (
+    SIGNATURE_FLAG_RAISED,
+    FieldKind,
+    FieldLayout,
+    compute_layout,
+    set_region,
+    signature_flags_field,
+)
 from loom.format.text.blocks import BlockScope
 from loom.format.text.tokenizer import (
     ParseError,
@@ -2058,6 +2065,7 @@ class ParsedFields:
         "operand_ids",
         "result_ids",
         "result_types",
+        "raised_results",
         "attributes",
         "regions",
         "tied_results",
@@ -2073,6 +2081,7 @@ class ParsedFields:
         self.operand_ids: list[int] = []
         self.result_ids: list[int | None] = []
         self.result_types: list[Type] = []
+        self.raised_results: list[int] = []
         self.attributes: dict[str, Any] = {}
         self.regions: list[Region] = []
         self.tied_results: list[IRTiedResult] = []
@@ -2796,13 +2805,15 @@ class Parser:
                 )
             result_ids.append(rid)
 
-        for interface in op_decl.interfaces:
-            if isinstance(interface, FuncLikeInterface) and interface.signature_flags:
-                flags = parsed.attributes.get(interface.signature_flags)
-                if flags is not None:
-                    parsed.attributes[interface.signature_flags] = flags + bytes(
-                        len(result_ids)
-                    )
+        flags_field = signature_flags_field(op_decl)
+        if flags_field and (flags_field in parsed.attributes or parsed.raised_results):
+            arguments = parsed.attributes.get(
+                flags_field, bytes(len(parsed.func_arg_ids))
+            )
+            results = bytearray(len(result_ids))
+            for index in parsed.raised_results:
+                results[index] = SIGNATURE_FLAG_RAISED
+            parsed.attributes[flags_field] = arguments + bytes(results)
 
         op = Operation(
             name=op_name,
@@ -3747,16 +3758,25 @@ class Parser:
             )
         result_type_start = len(parsed.result_types)
         if has_entry:
-            self._parse_one_result_type(parsed)
             if uniform:
+                self._parse_one_result_type(parsed)
                 result_count = len(self._reserved_result_ids)
                 if result_count > 1:
                     result_type = parsed.result_types[result_type_start]
                     for _ in range(1, result_count):
                         parsed.result_types.append(result_type)
             else:
-                while tok.try_consume(TokenKind.COMMA):
+                flags_field = signature_flags_field(op_decl)
+                while True:
                     self._parse_one_result_type(parsed)
+                    if flags_field and tok.try_consume(TokenKind.LBRACE):
+                        _expect_keyword(tok, "role")
+                        tok.expect(TokenKind.EQUALS)
+                        _expect_keyword(tok, "raised")
+                        tok.expect(TokenKind.RBRACE)
+                        parsed.raised_results.append(len(parsed.result_types) - 1)
+                    if not tok.try_consume(TokenKind.COMMA):
+                        break
         if parens:
             tok.expect(TokenKind.RPAREN)
         self._scope = saved_scope
@@ -4562,14 +4582,10 @@ class Parser:
             if (
                 not field
                 and op_decl is not None
-                and any(
-                    isinstance(interface, FuncLikeInterface)
-                    and interface.signature_flags == key
-                    for interface in op_decl.interfaces
-                )
+                and signature_flags_field(op_decl) == key
             ):
                 raise ParseError(
-                    "signature flags use parameter access annotations",
+                    "signature flags use parameter access annotations or result roles",
                     key_tok.location,
                     tok._filename,
                 )

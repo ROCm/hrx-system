@@ -524,17 +524,20 @@ gives code 3. An earlier failure keeps its code.
 [`error.join`](../reference/dialects/error/ops/join.md) preserves operand
 order and treats an empty error as the identity.
 [`error.code`](../reference/dialects/error/ops/code.md) leaves the error
-available for other uses. None of these operations raises.
+available for other uses. To check for success without reading the code,
+[`error.compare.none`](../reference/dialects/error/ops/compare-none.md)
+returns an `i1` that is true for an empty error. None of these operations raises.
 
-Save the example as `rows.loom` and inspect its executable representation.
+Save the example as `rows.loom` and inspect its code-only representation.
 
 ```sh
 loom-opt rows.loom --pass=lower-error-codes
 ```
 
-The current target pipelines represent an error as its primary `i32` code.
-Both results in this example become the same integer. Literal messages,
-source locations, and secondary diagnostics are absent from that representation.
+Code-only targets represent an error by its primary `i32` code. Both
+results here become the same integer. The VM can preserve literal messages,
+source locations, and secondary diagnostics. In that representation, the
+first result is an integer and the second is an owning error.
 
 ## Handle a deliberate raise
 
@@ -578,6 +581,53 @@ and sequences cleanup after a body when no raise or early return can bypass
 it. Code-only lowering includes this simplification and reports `LOWERING/076`
 at any remaining scope or throw. Source-to-Low also rejects a selected
 `throws` boundary, even when the implementation always succeeds.
+
+### Explicit raised results on the VM
+
+An explicit signature can mark one error result in **any position**. It
+cannot also declare `throws`. The call must mark the same position.
+Execution continues after the call. An empty cause
+makes the other results available. A nonempty cause means the caller can
+handle the raise or forward it.
+
+In this example, `%data` holds at least four `i32` elements when `%valid`
+is true. The view's type uses the length returned by the same call.
+
+```loom
+func.def @window(%valid: i1, %data: buffer) -> (%n: index, error {role = raised}, view<[%n]xi32>) {
+  cfg.cond_br %valid, ^found, ^missing
+^found:
+  %size = index.constant 4 : index
+  %base = index.constant 0 : offset
+  %items = buffer.view %data[%base] : buffer -> view<[%size]xi32>
+  %ok = error.none : error
+  func.return %size, %ok, %items : index, error, view<[%size]xi32>
+^missing:
+  %cause = error.constant<not_found> : error
+  %unused_n, %unused_items = error.poison %cause : error -> (index, view<[%unused_n]xi32>)
+  func.return %unused_n, %cause, %unused_items : index, error, view<[%unused_n]xi32>
+}
+
+func.def @first(%valid: i1, %data: buffer) -> (i32, error) {
+  %n, %cause, %items = func.call @window(%valid, %data) : (i1, buffer) -> (index, error {role = raised}, view<[%n]xi32>)
+  %ok = error.compare.none %cause : error
+  cfg.cond_br %ok, ^read, ^report
+^read:
+  %value = view.load %items[0] : view<[%n]xi32> -> i32
+  func.return %value, %cause : i32, error
+^report:
+  %c0 = scalar.constant 0 : i32
+  func.return %c0, %cause : i32, error
+}
+```
+
+Every return supplies the full signature.
+[`error.poison`](../reference/dialects/error/ops/poison.md) supplies
+unavailable fields for a proven nonempty cause. They contribute no values
+when the optimizer computes the range of successful lengths. Moving the
+load above the branch fails verification. A helper can forward the fields
+with the same cause through block arguments or a marked return without
+testing the cause first.
 
 ## Counted loops carry state explicitly
 

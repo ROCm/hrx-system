@@ -777,6 +777,8 @@ scf_try = Op(
     ],
     traits=[ImplicitTerminator("scf.yield"), OBSERVABLE_EFFECT],
     verify="loom_scf_try_verify",
+    canonicalize="loom_scf_try_canonicalize",
+    canonicalize_without_facts=True,
     format=[
         OptionalGroup([ARROW, ResultTypeList("results")], anchor="results"),
         Region("body"),

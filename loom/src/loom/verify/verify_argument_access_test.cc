@@ -56,7 +56,7 @@ class SignatureFlagsTest : public ::testing::TestWithParam<SignatureFlagsCase> {
     const std::vector<loom_type_t> arguments(test.argument_count,
                                              loom_type_buffer());
     const std::vector<loom_type_t> results(test.result_count,
-                                           loom_type_buffer());
+                                           loom_type_error());
     loom_op_t* declaration;
     IREE_ASSERT_OK(loom_func_decl_build(
         &builder, LOOM_FUNC_DECL_BUILD_FLAG_HAS_SIGNATURE_FLAGS, 0, 0,
@@ -144,12 +144,21 @@ INSTANTIATE_TEST_SUITE_P(
         SignatureFlagsCase{1, 1, {LOOM_ARGUMENT_ACCESS_READ, 0}, 0},
         SignatureFlagsCase{1, 1, {0x80, 0}, 71},
         SignatureFlagsCase{1, 1, {5, 0}, 71},
+        SignatureFlagsCase{1, 1, {LOOM_SIGNATURE_FLAG_RAISED, 0}, 71},
+        SignatureFlagsCase{
+            1, 1, {LOOM_ARGUMENT_ACCESS_READ, LOOM_SIGNATURE_FLAG_RAISED}, 0},
+        SignatureFlagsCase{
+            1,
+            2,
+            {0, LOOM_SIGNATURE_FLAG_RAISED, LOOM_SIGNATURE_FLAG_RAISED},
+            72},
         SignatureFlagsCase{1, 1, {0, LOOM_ARGUMENT_ACCESS_READ}, 71},
         SignatureFlagsCase{32768, 32768,
                            [] {
                              std::vector<uint8_t> flags(65536, 0);
                              flags.front() = LOOM_ARGUMENT_ACCESS_READ;
                              flags[32767] = LOOM_ARGUMENT_ACCESS_WRITE;
+                             flags.back() = LOOM_SIGNATURE_FLAG_RAISED;
                              return flags;
                            }(),
                            0}));

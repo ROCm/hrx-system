@@ -377,6 +377,7 @@ loom_cc_library(
         "//loom/src/loom/rewrite:rewriter",
         "//loom/src/loom/rewrite:type_propagation",
         "//loom/src/loom/target:pass_environment",
+        "//loom/src/loom/transforms/cfg:dead_state",
         "//loom/src/loom/transforms/cleanup:canonicalizer",
         "//loom/src/loom/transforms/cleanup:expression_scope",
         "//loom/src/loom/transforms/cleanup:pass_environment",

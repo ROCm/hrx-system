@@ -34,7 +34,8 @@ typedef struct loom_runtime_program_binding_t {
   iree_string_view_t name;
   // Source-ordered argument types supplied by the host caller.
   iree_vm_signature_type_span_t arguments;
-  // Source-ordered result types consumed by the host caller.
+  // Ordinary results in source order. The VM delivers any raised error to
+  // a separate receiver. An error returned as data stays in this span.
   iree_vm_signature_type_span_t results;
   // Borrowed destination for the process-bound function on successful binding.
   iree_vm_function_t* function;
@@ -126,6 +127,11 @@ iree_status_t loom_runtime_program_service_signature(
 iree_status_t loom_runtime_program_lookup_service_signature(
     loom_runtime_program_t* program, iree_string_view_t role,
     iree_vm_module_signature_t* out_signature);
+
+// Number of results the host binds and receives. The module signature also
+// includes any designated raise, which has its own receiver.
+iree_host_size_t loom_runtime_program_host_result_count(
+    iree_vm_module_signature_t signature);
 
 // Resolves an exact authored export without invoking it.
 iree_status_t loom_runtime_program_lookup(loom_runtime_program_t* program,

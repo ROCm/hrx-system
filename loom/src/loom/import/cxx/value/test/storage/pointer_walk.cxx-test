@@ -22,7 +22,7 @@ void selected_access(const int* input, int* output, unsigned lane,
 func.def public linkonce device inline @advance(%pointer: buffer, %pointer_byte_offset: index, %count: i64) -> (buffer, index) {
   %110 = scalar.constant 0 : i64
   %7 = scalar.cmpi eq, %count, %110 : i64
-  %112 = scf.if %7 -> (index) {
+  %9 = scf.if %7 -> (index) {
     scf.yield %pointer_byte_offset : index
   } else {
     %108 = scalar.assume %count [ne(%count, 0)] : i64
@@ -32,64 +32,64 @@ func.def public linkonce device inline @advance(%pointer: buffer, %pointer_byte_
     %111 = index.madd %109, %11, %pointer_byte_offset : index
     scf.yield %111 : index
   }
-  func.return %pointer, %112 : buffer, index
+  func.return %pointer, %9 : buffer, index
 }
 
 func.def public @selected_access(%input: buffer, %input_byte_offset: index, %output: buffer, %output_byte_offset: index, %lane: i32, %start: i64, %displacement: i64) {
   %21 = scalar.extui %lane : i32 to i64
-  %139 = scalar.constant 6 : i64
-  %140 = scalar.shli %21, %139 : i64
-  %25 = scalar.addi %start, %140 : i64
-  %126 = scalar.constant 0 : i64
-  %101 = scalar.cmpi eq, %25, %126 : i64
+  %134 = scalar.constant 6 : i64
+  %135 = scalar.shli %21, %134 : i64
+  %25 = scalar.addi %start, %135 : i64
+  %125 = scalar.constant 0 : i64
+  %101 = scalar.cmpi eq, %25, %125 : i64
   %base_byte_offset = scf.if %101 -> (index) {
     scf.yield %input_byte_offset : index
   } else {
-    %113 = scalar.assume %25 [ne(%25, 0)] : i64
-    %104 = index.cast %113 : i64 to index
-    %114 = index.assume %104 [ne(%104, 0)] : index
+    %112 = scalar.assume %25 [ne(%25, 0)] : i64
+    %104 = index.cast %112 : i64 to index
+    %113 = index.assume %104 [ne(%104, 0)] : index
     %105 = index.constant 4 : index
-    %128 = index.madd %114, %105, %input_byte_offset : index
-    scf.yield %128 : index
+    %127 = index.madd %113, %105, %input_byte_offset : index
+    scf.yield %127 : index
   }
   %28 = scalar.constant 1 : i32
   %29 = scalar.andi %lane, %28 : i32
   %30 = scalar.constant 0 : i32
   %31 = scalar.cmpi ne, %29, %30 : i32
-  %125 = index.constant 8 : index
-  %124 = index.constant 16 : index
-  %137 = scf.select %31, %125, %124 : index
-  %selected_byte_offset = index.add %base_byte_offset, %137 : index
-  %123 = scalar.constant 10 : i64
-  %47 = scalar.muli %21, %123 : i64
+  %124 = index.constant 8 : index
+  %123 = index.constant 16 : index
+  %133 = scf.select %31, %124, %123 : index
+  %selected_byte_offset = index.add %base_byte_offset, %133 : index
+  %122 = scalar.constant 10 : i64
+  %47 = scalar.muli %21, %122 : i64
   %48 = index.cast %47 : i64 to index
   %49 = index.constant 4 : index
   %result_byte_offset = index.madd %48, %49, %output_byte_offset : index
-  %122 = index.constant -4 : index
-  %58 = index.add %selected_byte_offset, %122 : index
+  %121 = index.constant -4 : index
+  %58 = index.add %selected_byte_offset, %121 : index
   %59 = buffer.view %input[%58] : buffer -> view<1xi32>
   %60 = view.load<root_in_bounds|type_disjoint> %59[0] : view<1xi32> -> i32
   %66 = buffer.view %output[%result_byte_offset] : buffer -> view<1xi32>
   view.store<root_in_bounds|type_disjoint> %60, %66[0] : i32, view<1xi32>
-  %92 = scalar.cmpi eq, %displacement, %126 : i64
-  %130 = scf.if %92 -> (index) {
+  %92 = scalar.cmpi eq, %displacement, %125 : i64
+  %94 = scf.if %92 -> (index) {
     scf.yield %selected_byte_offset : index
   } else {
-    %115 = scalar.assume %displacement [ne(%displacement, 0)] : i64
-    %95 = index.cast %115 : i64 to index
-    %116 = index.assume %95 [ne(%95, 0)] : index
-    %129 = index.madd %116, %49, %selected_byte_offset : index
-    scf.yield %129 : index
+    %114 = scalar.assume %displacement [ne(%displacement, 0)] : i64
+    %95 = index.cast %114 : i64 to index
+    %115 = index.assume %95 [ne(%95, 0)] : index
+    %128 = index.madd %115, %49, %selected_byte_offset : index
+    scf.yield %128 : index
   }
-  %69 = buffer.view %input[%130] : buffer -> view<1xi32>
+  %69 = buffer.view %input[%94] : buffer -> view<1xi32>
   %70 = view.load<root_in_bounds|type_disjoint> %69[0] : view<1xi32> -> i32
   %75 = index.add %result_byte_offset, %49 : index
   %76 = buffer.view %output[%75] : buffer -> view<1xi32>
   view.store<root_in_bounds|type_disjoint> %70, %76[0] : i32, view<1xi32>
-  %81 = index.add %base_byte_offset, %125 : index
+  %81 = index.add %base_byte_offset, %124 : index
   %82 = buffer.view %input[%81] : buffer -> view<1xi32>
   %83 = view.load<root_in_bounds|type_disjoint> %82[0] : view<1xi32> -> i32
-  %88 = index.add %result_byte_offset, %125 : index
+  %88 = index.add %result_byte_offset, %124 : index
   %89 = buffer.view %output[%88] : buffer -> view<1xi32>
   view.store<root_in_bounds|type_disjoint> %83, %89[0] : i32, view<1xi32>
   func.return
@@ -140,7 +140,7 @@ void cursor_loops(const int* base, int* result, unsigned count) {
 func.def public linkonce device inline @advance(%pointer: buffer, %pointer_byte_offset: index, %count: i64) -> (buffer, index) {
   %159 = scalar.constant 0 : i64
   %7 = scalar.cmpi eq, %count, %159 : i64
-  %161 = scf.if %7 -> (index) {
+  %9 = scf.if %7 -> (index) {
     scf.yield %pointer_byte_offset : index
   } else {
     %157 = scalar.assume %count [ne(%count, 0)] : i64
@@ -150,52 +150,52 @@ func.def public linkonce device inline @advance(%pointer: buffer, %pointer_byte_
     %160 = index.madd %158, %11, %pointer_byte_offset : index
     scf.yield %160 : index
   }
-  func.return %pointer, %161 : buffer, index
+  func.return %pointer, %9 : buffer, index
 }
 
 func.def public @cursor_loops(%base: buffer, %base_byte_offset: index, %result: buffer, %result_byte_offset: index, %count: i32) {
   %total$19 = scalar.constant 0 : i32
-  %177 = index.constant 0 : offset
+  %176 = index.constant 0 : offset
   %22 = index.cast %count : i32 to offset
   %23 = index.constant 1 : offset
-  %total$183, %cursor_byte_offset$184 = scf.for %index = [%177 to %22 step %23](%total$181 = %total$19 : i32, %cursor_byte_offset$182 = %base_byte_offset : index) -> (i32, index) {
+  %total$181, %cursor_byte_offset$182 = scf.for %index = [%176 to %22 step %23](%total$179 = %total$19 : i32, %cursor_byte_offset$180 = %base_byte_offset : index) -> (i32, index) {
     %31 = index.cast %index : offset to i32
     %32 = scalar.extui %31 : i32 to i64
-    %176 = scalar.constant 0 : i64
-    %150 = scalar.cmpi eq, %32, %176 : i64
-    %179 = scf.if %150 -> (index) {
+    %175 = scalar.constant 0 : i64
+    %150 = scalar.cmpi eq, %32, %175 : i64
+    %152 = scf.if %150 -> (index) {
       scf.yield %base_byte_offset : index
     } else {
-      %162 = scalar.assume %32 [ne(%32, 0)] : i64
-      %153 = index.cast %162 : i64 to index
-      %163 = index.assume %153 [ne(%153, 0)] : index
+      %161 = scalar.assume %32 [ne(%32, 0)] : i64
+      %153 = index.cast %161 : i64 to index
+      %162 = index.assume %153 [ne(%153, 0)] : index
       %154 = index.constant 4 : index
-      %178 = index.madd %163, %154, %base_byte_offset : index
-      scf.yield %178 : index
+      %177 = index.madd %162, %154, %base_byte_offset : index
+      scf.yield %177 : index
     }
-    %35 = buffer.view %base[%179] : buffer -> view<1xi32>
+    %35 = buffer.view %base[%152] : buffer -> view<1xi32>
     %36 = view.load<root_in_bounds|type_disjoint> %35[0] : view<1xi32> -> i32
-    %total$37 = scalar.addi %total$181, %36 : i32
-    %175 = index.constant 4 : index
-    %cursor_byte_offset$42 = index.add %cursor_byte_offset$182, %175 : index
+    %total$37 = scalar.addi %total$179, %36 : i32
+    %174 = index.constant 4 : index
+    %cursor_byte_offset$42 = index.add %cursor_byte_offset$180, %174 : index
     scf.yield %total$37, %cursor_byte_offset$42 : i32, index
   }
-  %174 = index.constant 12 : index
-  %47 = index.add %result_byte_offset, %174 : index
+  %173 = index.constant 12 : index
+  %47 = index.add %result_byte_offset, %173 : index
   %48 = buffer.view %result[%47] : buffer -> view<1xi32>
-  view.store<root_in_bounds|type_disjoint> %total$183, %48[0] : i32, view<1xi32>
-  %49 = buffer.view %base[%cursor_byte_offset$184] : buffer -> view<1xi32>
+  view.store<root_in_bounds|type_disjoint> %total$181, %48[0] : i32, view<1xi32>
+  %49 = buffer.view %base[%cursor_byte_offset$182] : buffer -> view<1xi32>
   %50 = view.load<root_in_bounds|type_disjoint> %49[0] : view<1xi32> -> i32
-  %173 = index.constant 16 : index
-  %55 = index.add %result_byte_offset, %173 : index
+  %172 = index.constant 16 : index
+  %55 = index.add %result_byte_offset, %172 : index
   %56 = buffer.view %result[%55] : buffer -> view<1xi32>
   view.store<root_in_bounds|type_disjoint> %50, %56[0] : i32, view<1xi32>
-  %cursor$67, %cursor_byte_offset$68, %total$69, %index$70 = scf.while(%cursor = %base : buffer, %cursor_byte_offset = %cursor_byte_offset$184 : index, %total = %total$19 : i32, %index = %total$19 : i32) -> (buffer, index, i32, i32) {
+  %cursor$67, %cursor_byte_offset$68, %total$69, %index$70 = scf.while(%cursor = %base : buffer, %cursor_byte_offset = %cursor_byte_offset$182 : index, %total = %total$19 : i32, %index = %total$19 : i32) -> (buffer, index, i32, i32) {
     %71 = scalar.cmpi ult, %index, %count : i32
     scf.condition %71, %cursor, %cursor_byte_offset, %total, %index : i1, buffer, index, i32, i32
   } do(%cursor: buffer, %cursor_byte_offset$64: index, %total$65: i32, %index$66: i32) {
-    %172 = index.constant 4 : index
-    %cursor_byte_offset$76 = index.sub %cursor_byte_offset$64, %172 : index
+    %171 = index.constant 4 : index
+    %cursor_byte_offset$76 = index.sub %cursor_byte_offset$64, %171 : index
     %77 = buffer.view %cursor[%cursor_byte_offset$76] : buffer -> view<1xi32>
     %78 = view.load<root_in_bounds|type_disjoint> %77[0] : view<1xi32> -> i32
     %total$79 = scalar.addi %total$65, %78 : i32
@@ -203,19 +203,19 @@ func.def public @cursor_loops(%base: buffer, %base_byte_offset: index, %result: 
     %index$81 = scalar.addi %index$66, %80 : i32
     scf.yield %cursor, %cursor_byte_offset$76, %total$79, %index$81 : buffer, index, i32, i32
   }
-  %171 = index.constant 20 : index
-  %86 = index.add %result_byte_offset, %171 : index
+  %170 = index.constant 20 : index
+  %86 = index.add %result_byte_offset, %170 : index
   %87 = buffer.view %result[%86] : buffer -> view<1xi32>
   view.store<root_in_bounds|type_disjoint> %total$69, %87[0] : i32, view<1xi32>
   %88 = buffer.view %cursor$67[%cursor_byte_offset$68] : buffer -> view<1xi32>
   %89 = view.load<root_in_bounds|type_disjoint> %88[0] : view<1xi32> -> i32
-  %170 = index.constant 24 : index
-  %94 = index.add %result_byte_offset, %170 : index
+  %169 = index.constant 24 : index
+  %94 = index.add %result_byte_offset, %169 : index
   %95 = buffer.view %result[%94] : buffer -> view<1xi32>
   view.store<root_in_bounds|type_disjoint> %89, %95[0] : i32, view<1xi32>
   %cursor$103, %cursor_byte_offset$104, %index$105 = scf.while(%cursor = %cursor$67 : buffer, %cursor_byte_offset$98 = %cursor_byte_offset$68 : index, %index$99 = %total$19 : i32) -> (buffer, index, i32) {
-    %169 = index.constant 4 : index
-    %cursor_byte_offset$110 = index.add %cursor_byte_offset$98, %169 : index
+    %168 = index.constant 4 : index
+    %cursor_byte_offset$110 = index.add %cursor_byte_offset$98, %168 : index
     %111 = scalar.constant 1 : i32
     %index$112 = scalar.addi %index$99, %111 : i32
     %113 = scalar.cmpi ult, %index$112, %count : i32
@@ -225,23 +225,23 @@ func.def public @cursor_loops(%base: buffer, %base_byte_offset: index, %result: 
   }
   %114 = buffer.view %cursor$103[%cursor_byte_offset$104] : buffer -> view<1xi32>
   %115 = view.load<root_in_bounds|type_disjoint> %114[0] : view<1xi32> -> i32
-  %168 = index.constant 28 : index
-  %120 = index.add %result_byte_offset, %168 : index
+  %167 = index.constant 28 : index
+  %120 = index.add %result_byte_offset, %167 : index
   %121 = buffer.view %result[%120] : buffer -> view<1xi32>
   view.store<root_in_bounds|type_disjoint> %115, %121[0] : i32, view<1xi32>
-  %167 = index.constant 4 : index
-  %cursor_byte_offset$126 = index.sub %cursor_byte_offset$104, %167 : index
+  %166 = index.constant 4 : index
+  %cursor_byte_offset$126 = index.sub %cursor_byte_offset$104, %166 : index
   %127 = buffer.view %cursor$103[%cursor_byte_offset$126] : buffer -> view<1xi32>
   %128 = view.load<root_in_bounds|type_disjoint> %127[0] : view<1xi32> -> i32
-  %166 = index.constant 32 : index
-  %133 = index.add %result_byte_offset, %166 : index
+  %165 = index.constant 32 : index
+  %133 = index.add %result_byte_offset, %165 : index
   %134 = buffer.view %result[%133] : buffer -> view<1xi32>
   view.store<root_in_bounds|type_disjoint> %128, %134[0] : i32, view<1xi32>
-  %139 = index.sub %cursor_byte_offset$126, %167 : index
+  %139 = index.sub %cursor_byte_offset$126, %166 : index
   %140 = buffer.view %cursor$103[%139] : buffer -> view<1xi32>
   %141 = view.load<root_in_bounds|type_disjoint> %140[0] : view<1xi32> -> i32
-  %164 = index.constant 36 : index
-  %146 = index.add %result_byte_offset, %164 : index
+  %163 = index.constant 36 : index
+  %146 = index.add %result_byte_offset, %163 : index
   %147 = buffer.view %result[%146] : buffer -> view<1xi32>
   view.store<root_in_bounds|type_disjoint> %141, %147[0] : i32, view<1xi32>
   func.return

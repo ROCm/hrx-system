@@ -24,7 +24,10 @@ enum {
   LOOM_OP_ERROR_CONSTANT = LOOM_OP_KIND(LOOM_DIALECT_ERROR, 1),
   LOOM_OP_ERROR_CODE = LOOM_OP_KIND(LOOM_DIALECT_ERROR, 2),
   LOOM_OP_ERROR_JOIN = LOOM_OP_KIND(LOOM_DIALECT_ERROR, 3),
-  LOOM_OP_ERROR_COUNT_ = 4,
+  LOOM_OP_ERROR_POISON = LOOM_OP_KIND(LOOM_DIALECT_ERROR, 4),
+  LOOM_OP_ERROR_REQUIRE = LOOM_OP_KIND(LOOM_DIALECT_ERROR, 5),
+  LOOM_OP_ERROR_COMPARE_NONE = LOOM_OP_KIND(LOOM_DIALECT_ERROR, 6),
+  LOOM_OP_ERROR_COUNT_ = 7,
 };
 
 // LOOM_OP_ERROR_NONE: Produce the empty error. It has code zero and carries no diagnostic.
@@ -83,6 +86,49 @@ iree_status_t loom_error_join_build(
     loom_location_id_t location,
     loom_op_t** out_op);
 iree_status_t loom_error_join_canonicalize(loom_op_t* op, loom_rewriter_t* rewriter);
+
+// LOOM_OP_ERROR_POISON: Supply the inactive fields of a full return or branch tuple after a deliberate raise. The cause must be provably nonempty. Fields can refer to sibling results in their types. They travel with that cause and cannot be observed. They contribute no normal result facts.
+// %n, %window = error.poison %cause : error -> (index, view<[%n]xi32>)
+LOOM_DEFINE_ISA(loom_error_poison_isa, LOOM_OP_ERROR_POISON)
+LOOM_DEFINE_OPERAND(loom_error_poison_cause, 0)
+LOOM_DEFINE_VARIADIC_RESULTS(loom_error_poison_results, 0)
+iree_status_t loom_error_poison_build(
+    loom_builder_t* builder,
+    loom_may_consume loom_value_id_t cause,
+    const loom_type_t* result_types,
+    iree_host_size_t result_count,
+    const loom_tied_result_t* tied_results,
+    iree_host_size_t tied_result_count,
+    loom_location_id_t location,
+    loom_op_t** out_op);
+iree_status_t loom_error_poison_canonicalize(loom_op_t* op, loom_rewriter_t* rewriter);
+
+// LOOM_OP_ERROR_REQUIRE: Require a nonempty error and return the same diagnostic. An empty input terminates execution even if the result is unused.
+// %checked = error.require %cause : error
+LOOM_DEFINE_ISA(loom_error_require_isa, LOOM_OP_ERROR_REQUIRE)
+LOOM_DEFINE_OPERAND(loom_error_require_cause, 0)
+LOOM_DEFINE_RESULT(loom_error_require_result, 0)
+iree_status_t loom_error_require_build(
+    loom_builder_t* builder,
+    loom_value_id_t cause,
+    loom_location_id_t location,
+    loom_op_t** out_op);
+
+// LOOM_OP_ERROR_COMPARE_NONE: Return true if the error is empty. The test leaves the diagnostic available without reading its code.
+// %ok = error.compare.none %cause : error
+LOOM_DEFINE_ISA(loom_error_compare_none_isa, LOOM_OP_ERROR_COMPARE_NONE)
+LOOM_DEFINE_OPERAND(loom_error_compare_none_cause, 0)
+LOOM_DEFINE_RESULT(loom_error_compare_none_result, 0)
+iree_status_t loom_error_compare_none_build(
+    loom_builder_t* builder,
+    loom_value_id_t cause,
+    loom_location_id_t location,
+    loom_op_t** out_op);
+iree_status_t loom_error_compare_none_facts(
+    loom_fact_context_t* context,
+    const loom_module_t* module, const loom_op_t* op,
+    const loom_value_facts_t* operand_facts,
+    loom_value_facts_t* result_facts);
 
 // Returns the vtable array for the error dialect.
 const loom_op_vtable_t* const* loom_error_dialect_vtables(

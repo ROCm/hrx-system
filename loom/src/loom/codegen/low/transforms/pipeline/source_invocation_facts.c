@@ -11,6 +11,7 @@
 #include "iree/base/internal/math.h"
 #include "loom/analysis/conditioned_value_facts.h"
 #include "loom/ir/module.h"
+#include "loom/ops/callable_effects.h"
 #include "loom/ops/op_defs.h"
 #include "loom/ops/type_registry.h"
 #include "loom/pass/value_facts.h"
@@ -57,6 +58,8 @@ typedef struct loom_low_source_invocation_call_t {
 typedef struct loom_low_source_invocation_return_t {
   // One verified callable return and its complete result tuple.
   const loom_op_t* source;
+  // Single active result on a raise-only path, or UINT16_MAX otherwise.
+  uint16_t raised;
   // Next exit of the same function.
   struct loom_low_source_invocation_return_t* next;
 } loom_low_source_invocation_return_t;
@@ -277,8 +280,11 @@ static iree_status_t loom_low_source_invocation_collect_operation(
   loom_low_source_invocation_return_t* exit = NULL;
   IREE_RETURN_IF_ERROR(
       iree_arena_allocate(work->arena, sizeof(*exit), (void**)&exit));
-  *exit = (loom_low_source_invocation_return_t){.source = op,
-                                                .next = function->returns};
+  *exit = (loom_low_source_invocation_return_t){
+      .source = op,
+      .raised =
+          loom_callable_return_only_raised(work->module, function->source, op),
+      .next = function->returns};
   function->returns = exit;
   return iree_ok_status();
 }
@@ -449,8 +455,12 @@ static iree_status_t loom_low_source_invocation_publish_results(
   bool changed = false;
   for (uint16_t i = 0; i < count; ++i) {
     loom_value_facts_t joined = loom_value_facts_unknown();
+    bool contributed = false;
     for (loom_low_source_invocation_return_t* exit = function->returns; exit;
          exit = exit->next) {
+      if (exit->raised != UINT16_MAX && i != exit->raised) {
+        continue;
+      }
       loom_value_facts_t incoming = loom_value_facts_unknown();
       IREE_RETURN_IF_ERROR(loom_low_source_invocation_rebase(
           facts, local, work->module, results[i],
@@ -458,7 +468,8 @@ static iree_status_t loom_low_source_invocation_publish_results(
           loom_value_fact_table_lookup(local,
                                        loom_op_const_operands(exit->source)[i]),
           &incoming));
-      if (exit == function->returns) {
+      if (!contributed) {
+        contributed = true;
         joined = incoming;
       } else {
         IREE_RETURN_IF_ERROR(loom_value_fact_table_meet_for_type(

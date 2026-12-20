@@ -507,3 +507,25 @@ iree_status_t loom_cfg_eliminate_dead_state(
   iree_arena_deinitialize(&arena);
   return status;
 }
+
+iree_status_t loom_cfg_eliminate_dead_region_state(
+    loom_module_t* module, loom_region_t* region, iree_arena_allocator_t* arena,
+    loom_dead_state_classify_fn_t classify, void* user_data,
+    iree_host_size_t* out_removed_arguments,
+    iree_host_size_t* out_removed_operations) {
+  loom_local_value_domain_t domain = {0};
+  IREE_RETURN_IF_ERROR(loom_local_value_domain_acquire_for_region(
+      module, region, arena, &domain));
+  loom_cfg_graph_t graph = {0};
+  iree_status_t status = loom_cfg_graph_build(module, region, arena, &graph);
+  if (iree_status_is_ok(status)) {
+    loom_rewriter_t rewriter;
+    loom_rewriter_initialize(&rewriter, module, arena);
+    status = loom_cfg_eliminate_dead_state(&rewriter, &graph, &domain, classify,
+                                           user_data, out_removed_arguments,
+                                           out_removed_operations);
+    loom_rewriter_deinitialize(&rewriter);
+  }
+  loom_local_value_domain_release(&domain);
+  return status;
+}

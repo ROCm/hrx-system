@@ -1159,7 +1159,7 @@ ERR_STRUCTURE_070 = ErrorDef(
     ),
 )
 
-# ERR_STRUCTURE_071: Reserved flag bits and result contracts are not admitted.
+# ERR_STRUCTURE_071: Reserved bits and misplaced flag values are not admitted.
 ERR_STRUCTURE_071 = ErrorDef(
     domain=ErrorDomain.STRUCTURE,
     code=71,

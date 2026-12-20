@@ -710,7 +710,7 @@ static bool loom_cfg_simplify_op_is_alpha_mergeable(
   if (loom_traits_may_read(traits) || loom_traits_may_write(traits) ||
       loom_traits_has_unique_identity(traits) ||
       loom_traits_are_convergent(traits) ||
-      iree_any_bit_set(traits, LOOM_TRAIT_HINT)) {
+      iree_any_bit_set(traits, LOOM_TRAIT_HINT | LOOM_TRAIT_CONTEXTUAL)) {
     return false;
   }
   return true;

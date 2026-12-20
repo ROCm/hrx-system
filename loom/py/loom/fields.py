@@ -50,7 +50,7 @@ from loom.assembly import (
     Scope,
 )
 from loom.assembly import Region as RegionFormat
-from loom.dsl import FuncLikeInterface, Op
+from loom.dsl import CallLikeInterface, FuncLikeInterface, Op
 from loom.ir import (
     Block,
     Module,
@@ -410,6 +410,20 @@ def compute_layout(op_decl: Op) -> FieldLayout:
         func_args_fields=func_args_fields,
         entry_args_declared_by_parent=entry_args_declared_by_parent,
     )
+
+
+# The low three bits of a signature byte encode argument access.
+SIGNATURE_FLAG_RAISED = 1 << 3
+
+
+def signature_flags_field(op_decl: Op) -> str | None:
+    """Return the field whose suffix holds the callable's explicit result roles."""
+    for interface in op_decl.interfaces:
+        if isinstance(interface, FuncLikeInterface):
+            return interface.signature_flags
+        if isinstance(interface, CallLikeInterface):
+            return interface.result_flags
+    return None
 
 
 def _func_body(op_decl: Op) -> tuple[int | None, str | None]:

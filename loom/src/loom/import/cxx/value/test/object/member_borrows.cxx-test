@@ -128,24 +128,24 @@ func.def public @nested() -> (i32) {
   %148 = buffer.alloca<private> align(16) %147 : buffer
   %149 = index.constant 0 : index
   %202 = vector.constanti [7, 8, 0, 10] : vector<4xi32>
-  %1027 = scalar.constant 11 : i32
-  %205 = vector.insert %1027 into %202[2] : i32, vector<4xi32>
+  %1025 = scalar.constant 11 : i32
+  %205 = vector.insert %1025 into %202[2] : i32, vector<4xi32>
   %207 = buffer.view %148[%149] : buffer -> view<4xi32>
   vector.store %205, %207[0] : vector<4xi32>, view<4xi32>
-  %1032 = scalar.constant 17 : i32
-  %1023 = view.load<root_in_bounds> %207[2] : view<4xi32> -> i32
-  %1031 = scalar.addi %1023, %1032 : i32
-  func.return %1031 : i32
+  %1030 = scalar.constant 17 : i32
+  %1021 = view.load<root_in_bounds> %207[2] : view<4xi32> -> i32
+  %1029 = scalar.addi %1021, %1030 : i32
+  func.return %1029 : i32
 }
 
 func.def public @selected() -> (i32) {
-  %1033 = scalar.constant 912 : i32
-  func.return %1033 : i32
+  %1031 = scalar.constant 912 : i32
+  func.return %1031 : i32
 }
 
 func.def public @sequenced() -> (i32) {
-  %1043 = scalar.constant 355 : i32
-  func.return %1043 : i32
+  %1041 = scalar.constant 355 : i32
+  func.return %1041 : i32
 }
 
 func.def public @destruction() -> (i32) {
@@ -154,8 +154,8 @@ func.def public @destruction() -> (i32) {
 }
 
 func.def public @copies() -> (i32) {
-  %1080 = scalar.constant 1012 : i32
-  func.return %1080 : i32
+  %1078 = scalar.constant 1012 : i32
+  func.return %1078 : i32
 }
 
 func.def public @partial() -> (i32) {
@@ -164,13 +164,13 @@ func.def public @partial() -> (i32) {
 }
 
 func.def public @construction() -> (i32) {
-  %1093 = scalar.constant 1737 : i32
-  func.return %1093 : i32
+  %1091 = scalar.constant 1737 : i32
+  func.return %1091 : i32
 }
 
 func.def public @array_members() -> (i32) {
-  %1106 = scalar.constant 13228 : i32
-  func.return %1106 : i32
+  %1104 = scalar.constant 13228 : i32
+  func.return %1104 : i32
 }
 
 // ====

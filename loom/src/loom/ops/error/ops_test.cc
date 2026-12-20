@@ -61,6 +61,12 @@ TEST_F(ErrorBuilderTest, BuildersSupplyExactTypes) {
   IREE_ASSERT_OK(loom_error_join_build(
       &builder_, loom_error_constant_result(cause),
       loom_error_none_result(none), LOOM_LOCATION_UNKNOWN, &join));
+  loom_op_t* empty;
+  IREE_ASSERT_OK(loom_error_compare_none_build(
+      &builder_, loom_error_join_result(join), LOOM_LOCATION_UNKNOWN, &empty));
+  EXPECT_TRUE(loom_type_equal(
+      loom_module_value_type(module_, loom_error_compare_none_result(empty)),
+      loom_type_scalar(LOOM_SCALAR_TYPE_I1)));
   loom_op_t* code;
   IREE_ASSERT_OK(loom_error_code_build(&builder_, loom_error_join_result(join),
                                        LOOM_LOCATION_UNKNOWN, &code));

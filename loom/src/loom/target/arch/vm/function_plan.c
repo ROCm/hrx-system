@@ -588,7 +588,8 @@ static bool loom_vm_function_plan_calls(
 IREE_ATTRIBUTE_NOINLINE static iree_status_t loom_vm_function_call(
     const loom_low_emission_frame_t* frame, uint32_t node_index,
     const loom_vm_program_build_t* functions,
-    const loom_vm_function_storage_t* storage, iree_io_stream_t* stream,
+    const loom_vm_function_storage_t* storage,
+    iree_diagnostic_emitter_t emitter, iree_io_stream_t* stream, bool* accepted,
     iree_vm_bytecode_v0_function_row_t* out_row) {
   const loom_low_schedule_node_t* node = &frame->schedule.nodes[node_index];
   const loom_vm_program_callable_t* binding =
@@ -596,6 +597,14 @@ IREE_ATTRIBUTE_NOINLINE static iree_status_t loom_vm_function_call(
           ->bindings_by_symbol[loom_low_func_call_callee(node->op).symbol_id];
   const iree_vm_bytecode_v0_signature_row_t* signature =
       &binding->signature.row;
+  if (binding->may_yield &&
+      !iree_any_bit_set(out_row->flags_u16,
+                        IREE_VM_BYTECODE_FUNCTION_FLAG_MAY_YIELD)) {
+    *accepted = false;
+    return loom_target_artifact_emit_requirement(
+        emitter, node->op, IREE_SV("VM"),
+        IREE_SV("a may_yield caller for a call that may suspend"));
+  }
   const loom_low_allocation_call_moves_t* moves =
       loom_low_allocation_find_call_moves_by_source_ordinal(&frame->allocation,
                                                             node_index);
@@ -1096,7 +1105,8 @@ iree_status_t loom_vm_function_plan_write(
         switch (node->op->kind) {
           case LOOM_OP_LOW_FUNC_CALL:
             status = loom_vm_function_call(&frame, node_index, functions,
-                                           &storage, stream, out_row);
+                                           &storage, diagnostic_emitter, stream,
+                                           &accepted, out_row);
             break;
           case LOOM_OP_LOW_STORAGE_RESERVE:
           case LOOM_OP_LOW_STORAGE_VIEW:

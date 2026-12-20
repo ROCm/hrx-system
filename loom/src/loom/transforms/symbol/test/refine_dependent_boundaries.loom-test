@@ -101,7 +101,6 @@ func.def public @entry(%choose: i1, %data: buffer) {
 // ----
 func.def noinline @select_rows(%choose: i1, %data: buffer) -> (%count: index, view<[%count]xi8>) {
   %c0 = index.constant 0 : offset
-  %dense = encoding.layout.dense : encoding<layout>
   cfg.cond_br %choose, ^one, ^two
 ^one:
   %c1 = index.constant 1 : index

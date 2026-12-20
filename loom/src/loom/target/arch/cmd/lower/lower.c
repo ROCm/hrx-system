@@ -694,6 +694,7 @@ static iree_status_t loom_cmd_lower_create_function(
       loom_named_attr_slice_empty(), loom_attr_as_dict(abi_layout_attr),
       LOOM_STRING_ID_INVALID, loom_named_attr_slice_empty(), callee,
       /*arg_types=*/NULL, /*arg_types_count=*/0,
+      /*signature_flags=*/iree_const_byte_span_empty(),
       /*result_types=*/NULL, /*result_count=*/0,
       /*tied_results=*/NULL, /*tied_result_count=*/0, requirements,
       /*predicates=*/NULL, /*predicates_count=*/0,

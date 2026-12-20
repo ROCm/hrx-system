@@ -475,6 +475,14 @@ iree_status_t loom_rewriter_remove_blocks(loom_rewriter_t* rewriter,
                                           iree_arena_allocator_t* scratch_arena,
                                           uint16_t* out_removed_count);
 
+// Drops unused fields of an independently prunable variadic result list.
+// Kept fields retain their SSA IDs and facts. When requested, |out_removed|
+// borrows the mask over the original results, or NULL if nothing changed.
+// The caller uses the mask to repair corresponding yield fields.
+iree_status_t loom_rewriter_prune_unused_results(loom_rewriter_t* rewriter,
+                                                 loom_op_t* op,
+                                                 const bool** out_removed);
+
 // Removes selected unused arguments and their retained SSA references. The
 // mask covers the block's arguments. The caller repairs branch payloads and
 // refreshes CFG structure after completing the structural edit.

@@ -828,7 +828,7 @@ static iree_status_t loom_target_pipeline_build_expanded_source_body(
   // Choose one representation across callable and block boundaries before
   // target preparation splits into structured and CFG lowering.
   IREE_RETURN_IF_ERROR(
-      loom_target_pipeline_build_run(builder, IREE_SV("lower-error-codes")));
+      loom_target_pipeline_build_run(builder, IREE_SV("project-errors")));
   IREE_RETURN_IF_ERROR(loom_target_pipeline_build_run(
       builder, IREE_SV("materialize-buffer-constants")));
   return loom_target_pipeline_build_run(builder,

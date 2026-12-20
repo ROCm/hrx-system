@@ -82,11 +82,13 @@ from loom.dsl import (
     TypeDef,
 )
 from loom.fields import (
+    SIGNATURE_FLAG_RAISED,
     FieldLayout,
     FormatFields,
     ResolvedFields,
     compute_layout,
     resolve_fields,
+    signature_flags_field,
 )
 from loom.format.block_order import ordered_blocks
 from loom.format.text.name_plan import NamePlan, plan_names
@@ -1952,6 +1954,9 @@ class Printer:
 
                 case ResultTypeList(field=name, parens=parens, uniform=uniform):
                     assert isinstance(fields, ResolvedFields)
+                    flags_field = signature_flags_field(op_decl)
+                    if flags_field:
+                        covered_attrs.add(flags_field)
                     stream.emit(
                         self._format_result_types(
                             fields,
@@ -2322,16 +2327,18 @@ class Printer:
 
         tied_map = fields.tied_result_map()
         parts: list[str] = []
+        flags_field = signature_flags_field(op_decl)
+        flags = fields.attr(flags_field) if flags_field else None
+        result_start = (
+            len(flags) - len(fields._op.results) if isinstance(flags, bytes) else 0
+        )
 
-        for result_id in result_ids[:1] if uniform else result_ids:
+        for result_position, result_id in enumerate(
+            result_ids[:1] if uniform else result_ids,
+            start=0 if uniform else desc.index,
+        ):
             type_str = self._print_value_type(result_id, fields._module)
             value = fields._module.values[result_id]
-
-            # Find this result's position in the op's result list.
-            try:
-                result_position = fields._op.results.index(result_id)
-            except ValueError:
-                result_position = -1
 
             if result_position in tied_map:
                 tied = tied_map[result_position]
@@ -2343,6 +2350,11 @@ class Printer:
                 value.name or result_id in self._name_plan.referenced
             ):
                 type_str = f"{self._value_name(result_id)}: {type_str}"
+            if (
+                isinstance(flags, bytes)
+                and flags[result_start + result_position] == SIGNATURE_FLAG_RAISED
+            ):
+                type_str += " {role = raised}"
             parts.append(type_str)
 
         text = ", ".join(parts)

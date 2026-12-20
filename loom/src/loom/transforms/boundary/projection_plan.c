@@ -12,11 +12,60 @@
 #include "loom/ir/context.h"
 #include "loom/ir/module.h"
 #include "loom/ir/type_refs.h"
+#include "loom/ops/error/ops.h"
 #include "loom/target/pass_environment.h"
 #include "loom/transforms/boundary/projection_branch.h"
 #include "loom/transforms/boundary/projection_loop.h"
 #include "loom/util/fact_cfg.h"
 #include "loom/util/walk.h"
+
+// Physical fields of an inactive value need no address or storage provenance.
+// Keep the original producer so cause replacements apply before emission.
+iree_status_t loom_boundary_projection_plan_source(
+    loom_boundary_projection_plan_t* plan,
+    loom_boundary_projection_function_t* function,
+    const loom_boundary_projection_slot_t* destination,
+    const loom_boundary_projection_schema_t* schema,
+    loom_value_id_t source_value_id, loom_op_t* boundary_op,
+    loom_boundary_projection_source_t* out_source, bool* out_planned) {
+  const loom_value_t* value = loom_module_value(plan->module, source_value_id);
+  if (!loom_value_is_block_arg(value) &&
+      loom_error_poison_isa(loom_value_def_op(value))) {
+    *out_source = (loom_boundary_projection_source_t){
+        .rule_plan = loom_value_def_op(value), .boundary_op = boundary_op};
+    *out_planned = true;
+    return iree_ok_status();
+  }
+  return schema->rule->transport.plan_source(
+      schema->rule, plan, function, destination, schema, source_value_id,
+      boundary_op, out_source, out_planned);
+}
+
+// Reuse the destination's schema even if all incoming values are inactive.
+iree_status_t loom_boundary_projection_materialize_source(
+    const loom_boundary_projection_schema_t* schema,
+    loom_boundary_projection_plan_t* plan,
+    loom_boundary_projection_function_t* function,
+    const loom_boundary_projection_source_t* source,
+    loom_value_id_t* out_component_values) {
+  if (source->rule) {
+    IREE_ASSERT(source->rule == schema->rule);
+    return schema->rule->transport.materialize_source(
+        schema->rule, plan, function, source, out_component_values);
+  }
+  if (schema->component_count == 0) {
+    return iree_ok_status();
+  }
+  const loom_op_t* inactive = (const loom_op_t*)source->rule_plan;
+  loom_op_t* projected = NULL;
+  IREE_RETURN_IF_ERROR(loom_error_poison_build(
+      &plan->rewriter.builder, loom_error_poison_cause(inactive),
+      schema->component_types, schema->component_count, NULL, 0,
+      source->boundary_op->location, &projected));
+  memcpy(out_component_values, loom_op_const_results(projected),
+         schema->component_count * sizeof(*out_component_values));
+  return iree_ok_status();
+}
 
 static bool loom_boundary_projection_rule_applies(
     const loom_boundary_projection_rule_t* rule,
@@ -1255,10 +1304,9 @@ static iree_status_t loom_boundary_projection_plan_call_coordinates(
               &callee->argument_schemas[i])) {
         const loom_boundary_projection_schema_t* schema =
             &callee->argument_schemas[i];
-        IREE_RETURN_IF_ERROR(schema->rule->transport.plan_source(
-            schema->rule, plan, function, /*destination=*/NULL, schema,
-            operands.values[i], call->call.op, &call->operand_sources[i],
-            &planned));
+        IREE_RETURN_IF_ERROR(loom_boundary_projection_plan_source(
+            plan, function, /*destination=*/NULL, schema, operands.values[i],
+            call->call.op, &call->operand_sources[i], &planned));
       }
       if (loom_boundary_projection_schema_is_projected(
               &callee->argument_schemas[i]) &&
@@ -1307,10 +1355,9 @@ static iree_status_t loom_boundary_projection_plan_return_coordinates(
               &function->result_schemas[i])) {
         const loom_boundary_projection_schema_t* schema =
             &function->result_schemas[i];
-        IREE_RETURN_IF_ERROR(schema->rule->transport.plan_source(
-            schema->rule, plan, function, /*destination=*/NULL, schema,
-            operands.values[i], return_plan->op, &return_plan->sources[i],
-            &planned));
+        IREE_RETURN_IF_ERROR(loom_boundary_projection_plan_source(
+            plan, function, /*destination=*/NULL, schema, operands.values[i],
+            return_plan->op, &return_plan->sources[i], &planned));
       }
       if (loom_boundary_projection_schema_is_projected(
               &function->result_schemas[i]) &&
@@ -1369,10 +1416,9 @@ static iree_status_t loom_boundary_projection_preflight_cfg_slot(
       continue;
     }
     bool planned = false;
-    IREE_RETURN_IF_ERROR(slot->schema.rule->transport.plan_source(
-        slot->schema.rule, plan, function, slot, &slot->schema,
-        sources[argument_index], terminator,
-        &slot->incoming_sources[edge_index], &planned));
+    IREE_RETURN_IF_ERROR(loom_boundary_projection_plan_source(
+        plan, function, slot, &slot->schema, sources[argument_index],
+        terminator, &slot->incoming_sources[edge_index], &planned));
     if (!planned) {
       slot->selected = false;
     }

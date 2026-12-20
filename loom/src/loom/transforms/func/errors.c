@@ -151,21 +151,55 @@ const loom_pass_info_t* loom_lower_error_codes_pass_info(void) {
   return &loom_lower_error_codes_info;
 }
 
+static bool loom_error_keeps_representation(const loom_module_t* module,
+                                            const bool* direct,
+                                            const loom_op_t* op) {
+  const loom_func_like_t function = loom_func_like_const_cast(module, op);
+  return loom_func_like_isa(function) &&
+         (loom_func_like_repr_contract(function) != LOOM_STRING_ID_INVALID ||
+          (direct && direct[loom_func_like_callee(function).symbol_id]));
+}
+
+typedef struct loom_error_exit_check_t {
+  // Callable versions whose target accepts portable error values.
+  const bool* direct;
+  // Whether the current top-level operation needs numeric projection.
+  bool numeric;
+  // Numeric projection also needs to consume the explicit outcome contract.
+  const loom_module_t* numeric_module;
+  // First operation whose outcome cannot be represented by this pass.
+  const loom_op_t* unsupported;
+} loom_error_exit_check_t;
+
 static iree_status_t loom_find_exceptional_exit(
     void* user_data, loom_op_t* op, const loom_walk_context_t* context,
     loom_walk_result_t* out_result) {
-  if (loom_scf_try_isa(op) || loom_scf_throw_isa(op)) {
-    *(const loom_op_t**)user_data = op;
+  loom_error_exit_check_t* check = user_data;
+  bool explicit_outcome = false;
+  if (check->numeric_module && context->depth == 0) {
+    check->numeric = !loom_error_keeps_representation(check->numeric_module,
+                                                      check->direct, op);
+  }
+  if (check->numeric) {
+    const loom_func_like_t function =
+        loom_func_like_cast(check->numeric_module, op);
+    explicit_outcome = loom_error_poison_isa(op) ||
+                       loom_error_require_isa(op) ||
+                       (loom_func_like_isa(function) &&
+                        loom_func_like_raised_result(function) != UINT16_MAX);
+  }
+  if (explicit_outcome || loom_scf_try_isa(op) || loom_scf_throw_isa(op)) {
+    check->unsupported = op;
     *out_result = LOOM_WALK_ABORT;
   } else {
-    *out_result = loom_op_regions_have_observable_effects(op)
+    *out_result = check->numeric || loom_op_regions_have_observable_effects(op)
                       ? LOOM_WALK_CONTINUE
                       : LOOM_WALK_SKIP;
   }
   return iree_ok_status();
 }
 
-static bool loom_module_contains_error_type(const loom_module_t* module) {
+bool loom_module_contains_error_type(const loom_module_t* module) {
   return loom_module_lookup_topological_type_id(module, loom_type_error(), NULL,
                                                 0) != LOOM_TYPE_ID_INVALID;
 }
@@ -186,22 +220,32 @@ iree_status_t loom_diagnose_exceptional_exit(loom_pass_t* pass,
   return iree_diagnostic_emit(pass->diagnostic_emitter, &emission);
 }
 
-iree_status_t loom_require_normal_exits(loom_pass_t* pass,
-                                        loom_module_t* module,
-                                        loom_region_t* region) {
+static iree_status_t loom_check_error_exits(loom_pass_t* pass,
+                                            loom_module_t* module,
+                                            loom_region_t* region, bool numeric,
+                                            const bool* direct) {
   // A throw consumes an error. A try/finally may contain no error value.
-  if (!loom_region_has_observable_effects(region) ||
+  if ((!numeric && !loom_region_has_observable_effects(region)) ||
       (!module->may_have_ordered_regions &&
        !loom_module_contains_error_type(module))) {
     return iree_ok_status();
   }
-  const loom_op_t* exit = NULL;
+  loom_error_exit_check_t check = {.numeric_module = numeric ? module : NULL,
+                                   .direct = direct};
   loom_walk_result_t walk_result;
   IREE_RETURN_IF_ERROR(loom_walk_region(
       module, region, LOOM_WALK_PRE_ORDER,
-      (loom_walk_callback_t){loom_find_exceptional_exit, &exit}, &walk_result));
+      (loom_walk_callback_t){loom_find_exceptional_exit, &check},
+      &walk_result));
+  const loom_op_t* exit = check.unsupported;
   return exit ? loom_diagnose_exceptional_exit(pass, module, exit)
               : iree_ok_status();
+}
+
+iree_status_t loom_require_normal_exits(loom_pass_t* pass,
+                                        loom_module_t* module,
+                                        loom_region_t* region) {
+  return loom_check_error_exits(pass, module, region, /*numeric=*/false, NULL);
 }
 
 static iree_status_t loom_lower_error_code_types(loom_rewriter_t* rewriter,
@@ -218,11 +262,24 @@ static iree_status_t loom_lower_error_code_types(loom_rewriter_t* rewriter,
   return iree_ok_status();
 }
 
+typedef struct loom_error_projection_t {
+  // Updates the scalar operations and signature types in place.
+  loom_rewriter_t* rewriter;
+  // Callable versions whose target accepts portable error values.
+  const bool* direct;
+} loom_error_projection_t;
+
 static iree_status_t loom_lower_error_code_op(
     void* user_data, loom_op_t* op, const loom_walk_context_t* context,
     loom_walk_result_t* out_result) {
   *out_result = LOOM_WALK_CONTINUE;
-  loom_rewriter_t* rewriter = user_data;
+  const loom_error_projection_t* projection = user_data;
+  loom_rewriter_t* rewriter = projection->rewriter;
+  if (context->depth == 0 && loom_error_keeps_representation(
+                                 rewriter->module, projection->direct, op)) {
+    *out_result = LOOM_WALK_SKIP;
+    return iree_ok_status();
+  }
   // Declarations own their arguments as operands. An operand can also
   // precede its definition in physical CFG block order. Convert on first
   // contact so every replacement is already well typed.
@@ -235,25 +292,37 @@ static iree_status_t loom_lower_error_code_op(
   IREE_RETURN_IF_ERROR(loom_lower_error_code_types(
       rewriter, loom_op_const_results(op), op->result_count));
 
-  if (loom_error_code_isa(op)) {
-    const loom_value_id_t cause = loom_error_code_cause(op);
-    return loom_rewriter_replace_all_uses_and_erase(rewriter, op, &cause, 1);
-  }
-  if (!loom_error_none_isa(op) && !loom_error_constant_isa(op) &&
-      !loom_error_join_isa(op)) {
-    return iree_ok_status();
+  int32_t code = 0;
+  switch (op->kind) {
+    case LOOM_OP_ERROR_CODE: {
+      const loom_value_id_t cause = loom_error_code_cause(op);
+      return loom_rewriter_replace_all_uses_and_erase(rewriter, op, &cause, 1);
+    }
+    case LOOM_OP_ERROR_CONSTANT:
+      code = loom_error_constant_code(op);
+      break;
+    case LOOM_OP_ERROR_NONE:
+    case LOOM_OP_ERROR_COMPARE_NONE:
+    case LOOM_OP_ERROR_JOIN:
+      break;
+    default:
+      return iree_ok_status();
   }
 
   loom_builder_set_before(&rewriter->builder, op);
   const loom_value_id_t checkpoint = loom_rewriter_value_checkpoint(rewriter);
   const loom_type_t type = loom_type_scalar(LOOM_SCALAR_TYPE_I32);
-  const int32_t code =
-      loom_error_constant_isa(op) ? loom_error_constant_code(op) : 0;
   loom_op_t* literal = NULL;
   IREE_RETURN_IF_ERROR(loom_scalar_constant_build(
       &rewriter->builder, loom_attr_i64(code), type, op->location, &literal));
   loom_value_id_t result = loom_scalar_constant_result(literal);
-  if (loom_error_join_isa(op)) {
+  if (loom_error_compare_none_isa(op)) {
+    loom_op_t* empty = NULL;
+    IREE_RETURN_IF_ERROR(loom_scalar_cmpi_build(
+        &rewriter->builder, LOOM_SCALAR_CMPI_PREDICATE_EQ,
+        loom_error_compare_none_cause(op), result, op->location, &empty));
+    result = loom_scalar_cmpi_result(empty);
+  } else if (loom_error_join_isa(op)) {
     const loom_value_id_t first = loom_error_join_first(op);
     const loom_value_id_t second = loom_error_join_second(op);
     loom_op_t* nonempty = NULL;
@@ -273,22 +342,30 @@ static iree_status_t loom_lower_error_code_op(
 
 iree_status_t loom_lower_error_codes_run(loom_pass_t* pass,
                                          loom_module_t* module) {
+  return loom_project_error_values(pass, module, NULL);
+}
+
+iree_status_t loom_project_error_values(loom_pass_t* pass,
+                                        loom_module_t* module,
+                                        const bool* direct) {
   // The interner also contains the types of bodyless signature arguments.
   const bool has_error = loom_module_contains_error_type(module);
   if (!has_error && !module->may_have_ordered_regions) {
     return iree_ok_status();
   }
   IREE_RETURN_IF_ERROR(loom_simplify_errors_run(pass, module));
-  IREE_RETURN_IF_ERROR(loom_require_normal_exits(pass, module, module->body));
+  IREE_RETURN_IF_ERROR(
+      loom_check_error_exits(pass, module, module->body, has_error, direct));
   if (!has_error || loom_pass_has_error_diagnostics(pass)) {
     return iree_ok_status();
   }
   loom_rewriter_t rewriter;
   loom_rewriter_initialize(&rewriter, module, pass->arena);
+  loom_error_projection_t projection = {&rewriter, direct};
   loom_walk_result_t walk_result;
   iree_status_t status = loom_walk_region(
       module, module->body, LOOM_WALK_PRE_ORDER,
-      (loom_walk_callback_t){loom_lower_error_code_op, &rewriter},
+      (loom_walk_callback_t){loom_lower_error_code_op, &projection},
       &walk_result);
   if (rewriter.flags & LOOM_REWRITER_FLAG_CHANGED) {
     loom_pass_mark_changed(pass);

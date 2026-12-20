@@ -331,6 +331,24 @@ void* loom_boundary_projection_rule_state(
     const loom_boundary_projection_plan_t* plan,
     const loom_boundary_projection_rule_t* rule);
 
+// Physical fields of an inactive value need no address or storage provenance.
+// Keep the original producer so cause replacements apply before emission.
+iree_status_t loom_boundary_projection_plan_source(
+    loom_boundary_projection_plan_t* plan,
+    loom_boundary_projection_function_t* function,
+    const loom_boundary_projection_slot_t* destination,
+    const loom_boundary_projection_schema_t* schema,
+    loom_value_id_t source_value_id, loom_op_t* boundary_op,
+    loom_boundary_projection_source_t* out_source, bool* out_planned);
+
+// Reuse the destination's schema even if all incoming values are inactive.
+iree_status_t loom_boundary_projection_materialize_source(
+    const loom_boundary_projection_schema_t* schema,
+    loom_boundary_projection_plan_t* plan,
+    loom_boundary_projection_function_t* function,
+    const loom_boundary_projection_source_t* source,
+    loom_value_id_t* out_component_values);
+
 // Sets invocation-wide state owned by |rule|. May be called once.
 void loom_boundary_projection_set_rule_state(
     loom_boundary_projection_plan_t* plan,

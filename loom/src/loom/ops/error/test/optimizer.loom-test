@@ -1,0 +1,249 @@
+// RUN: pass specialize-target-callgraph,refine-boundaries,project-boundary-representations,refine-boundaries,canonicalize,cfg-simplify
+
+// Normal results remain multiples of eight in [8, 16]. The constant byte
+// offset disappears across both calls and only the selected load is live.
+test.target<low_core> @cpu
+
+func.decl import("probe") @count_attempt(%stats: buffer)
+
+func.def noinline @lookup(%row: i32, %data: buffer, %stats: buffer) -> (%n: index, error {role = raised}, view<[%n]xi32>) {
+  %c0 = scalar.constant 0 : i32
+  %invalid = scalar.cmpi slt, %row, %c0 : i32
+  cfg.cond_br %invalid, ^refused, ^found
+^refused:
+  %cause = error.constant<invalid_argument> "negative row" : error
+  %unused_n, %unused_view = error.poison %cause : error -> (index, view<[%unused_n]xi32>)
+  cfg.br ^finish(%unused_n: index, %cause: error, %unused_view: view<[%unused_n]xi32>)
+^found:
+  %c8 = index.constant 8 : index
+  %c16 = index.constant 16 : index
+  %short = scalar.cmpi eq, %row, %c0 : i32
+  %length = scf.select %short, %c8, %c16 : index
+  %skip = index.constant 4 : offset
+  %window = buffer.view %data[%skip] : buffer -> view<[%length]xi32>
+  %ok = error.none : error
+  cfg.br ^finish(%length: index, %ok: error, %window: view<[%length]xi32>)
+^finish(%n: index, %pending: error, %slice: view<[%n]xi32>):
+  func.call @count_attempt(%stats) : (buffer)
+  func.return %n, %pending, %slice : index, error, view<[%n]xi32>
+}
+
+func.def noinline @forward(%row: i32, %data: buffer, %stats: buffer) -> (%n: index, view<[%n]xi32>, error {role = raised}) {
+  %n, %raised, %window = func.call @lookup(%row, %data, %stats) : (i32, buffer, buffer) -> (index, error {role = raised}, view<[%n]xi32>)
+  func.return %n, %window, %raised : index, view<[%n]xi32>, error
+}
+
+func.def public target(@cpu) @read(%row: i32, %data: buffer, %stats: buffer) -> (i32, error) {
+  %n, %window, %raised = func.call @forward(%row, %data, %stats) : (i32, buffer, buffer) -> (index, view<[%n]xi32>, error {role = raised})
+  %c0 = scalar.constant 0 : i32
+  %code = error.code %raised : error -> i32
+  %ok = scalar.cmpi eq, %code, %c0 : i32
+  cfg.cond_br %ok, ^consume, ^handle
+^consume:
+  %c1 = index.constant 1 : index
+  %c8 = index.constant 8 : index
+  %origin = index.constant 0 : index
+  %empty = index.cmp eq, %n, %origin : index
+  %remainder = index.rem %n, %c8 : index
+  %partial = index.cmp ne, %remainder, %origin : index
+  %bad = scalar.ori %empty, %partial : i1
+  cfg.cond_br %bad, ^wrong, ^load
+^wrong:
+  %sentinel = scalar.constant -100 : i32
+  func.return %sentinel, %raised : i32, error
+^load:
+  %last = index.sub %n, %c1 : index
+  %value = view.load %window[%last] : view<[%n]xi32> -> i32
+  func.return %value, %raised : i32, error
+^handle:
+  func.return %c0, %raised : i32, error
+}
+
+// ----
+test.target<low_core> @cpu
+
+func.decl import("probe") @count_attempt(%stats: buffer)
+
+func.def noinline @lookup(%row: i32, %data: buffer, %stats: buffer) -> (%n: index, error {role = raised}, buffer) {
+  %c0 = scalar.constant 0 : i32
+  %invalid = scalar.cmpi slt, %row, %c0 : i32
+  cfg.cond_br %invalid, ^_bb1, ^_bb2
+^_bb1:
+  %cause = error.constant<invalid_argument> "negative row" : error
+  %unused_n = error.poison %cause : error -> (index)
+  %68 = error.poison %cause : error -> (buffer)
+  cfg.br ^_bb3(%unused_n: index, %cause: error, %68: buffer)
+^_bb2:
+  %c8 = index.constant 8 : index
+  %c16 = index.constant 16 : index
+  %short = scalar.cmpi eq, %row, %c0 : i32
+  %length = scf.select %short, %c8, %c16 : index
+  %ok = error.none : error
+  cfg.br ^_bb3(%length: index, %ok: error, %data: buffer)
+^_bb3(%n: index, %pending: error, %slice_root: buffer):
+  func.call @count_attempt(%stats) : (buffer)
+  func.return %n, %pending, %slice_root : index, error, buffer
+}
+
+func.def noinline @forward(%row: i32, %data: buffer, %stats: buffer) -> (%n: index, buffer, error {role = raised}) {
+  %n, %raised, %window_root = func.call @lookup(%row, %data, %stats) : (i32, buffer, buffer) -> (index, error {role = raised}, buffer)
+  func.return %n, %window_root, %raised : index, buffer, error
+}
+
+func.def public target(@cpu) @read(%row: i32, %data: buffer, %stats: buffer) -> (i32, error) {
+  %85 = index.constant 4 : offset
+  %n, %window_root, %raised = func.call @forward(%row, %data, %stats) : (i32, buffer, buffer) -> (index, buffer, error {role = raised})
+  %window = buffer.view %window_root[%85] : buffer -> view<[%n]xi32>
+  %c0 = scalar.constant 0 : i32
+  %code = error.code %raised : error -> i32
+  %ok = scalar.cmpi eq, %code, %c0 : i32
+  cfg.cond_br %ok, ^consume, ^handle
+^consume:
+  %c1 = index.constant 1 : index
+  %last = index.sub %n, %c1 : index
+  %value = view.load %window[%last] : view<[%n]xi32> -> i32
+  func.return %value, %raised : i32, error
+^handle:
+  func.return %c0, %raised : i32, error
+}
+
+// ====
+
+// RUN: pass refine-boundaries
+
+// When nobody reads the view, only its cause and the attempt count survive.
+// The public signature is fixed. Both private functions lose the input data.
+func.decl import("probe") @count_attempt(%stats: buffer)
+
+func.def noinline @lookup(%row: i32, %data: buffer, %stats: buffer) -> (%n: index, error {role = raised}, view<[%n]xi32>) {
+  %c0 = scalar.constant 0 : i32
+  %invalid = scalar.cmpi slt, %row, %c0 : i32
+  cfg.cond_br %invalid, ^refused, ^found
+^refused:
+  %cause = error.constant<invalid_argument> "negative row" : error
+  %unused_n, %unused_view = error.poison %cause : error -> (index, view<[%unused_n]xi32>)
+  cfg.br ^finish(%unused_n: index, %cause: error, %unused_view: view<[%unused_n]xi32>)
+^found:
+  %c8 = index.constant 8 : index
+  %c16 = index.constant 16 : index
+  %short = scalar.cmpi eq, %row, %c0 : i32
+  %length = scf.select %short, %c8, %c16 : index
+  %skip = index.constant 4 : offset
+  %window = buffer.view %data[%skip] : buffer -> view<[%length]xi32>
+  %ok = error.none : error
+  cfg.br ^finish(%length: index, %ok: error, %window: view<[%length]xi32>)
+^finish(%n: index, %pending: error, %slice: view<[%n]xi32>):
+  func.call @count_attempt(%stats) : (buffer)
+  func.return %n, %pending, %slice : index, error, view<[%n]xi32>
+}
+
+func.def noinline @forward(%row: i32, %data: buffer, %stats: buffer) -> (%n: index, view<[%n]xi32>, error {role = raised}) {
+  %n, %raised, %window = func.call @lookup(%row, %data, %stats) : (i32, buffer, buffer) -> (index, error {role = raised}, view<[%n]xi32>)
+  func.return %n, %window, %raised : index, view<[%n]xi32>, error
+}
+
+func.def public @read(%row: i32, %data: buffer, %stats: buffer) -> (error) {
+  %n, %window, %raised = func.call @forward(%row, %data, %stats) : (i32, buffer, buffer) -> (index, view<[%n]xi32>, error {role = raised})
+  func.return %raised : error
+}
+
+// ----
+func.decl import("probe") @count_attempt(%stats: buffer)
+
+func.def noinline @lookup(%row: i32, %stats: buffer) -> (error {role = raised}) {
+  %c0 = scalar.constant 0 : i32
+  %invalid = scalar.cmpi slt, %row, %c0 : i32
+  cfg.cond_br %invalid, ^refused, ^found
+^refused:
+  %cause = error.constant<invalid_argument> "negative row" : error
+  cfg.br ^finish(%cause: error)
+^found:
+  %ok = error.none : error
+  cfg.br ^finish(%ok: error)
+^finish(%pending: error):
+  func.call @count_attempt(%stats) : (buffer)
+  func.return %pending : error
+}
+
+func.def noinline @forward(%row: i32, %stats: buffer) -> (error {role = raised}) {
+  %raised = func.call @lookup(%row, %stats) : (i32, buffer) -> (error {role = raised})
+  func.return %raised : error
+}
+
+func.def public @read(%row: i32, %data: buffer, %stats: buffer) -> (error) {
+  %raised = func.call @forward(%row, %stats) : (i32, buffer) -> (error {role = raised})
+  func.return %raised : error
+}
+
+// ====
+
+// RUN: pass refine-boundaries
+
+// An actual zero returned on success contributes. Nine can be ruled out.
+func.def noinline @measure(%bad: i1, %blank: i1) -> (error {role = raised}, index) {
+  cfg.cond_br %bad, ^raised, ^valid
+^raised:
+  %cause = error.constant<aborted> : error
+  %unused = error.poison %cause : error -> (index)
+  func.return %cause, %unused : error, index
+^valid:
+  %ok = error.none : error
+  cfg.cond_br %blank, ^blank, ^written
+^blank:
+  %c0 = index.constant 0 : index
+  func.return %ok, %c0 : error, index
+^written:
+  %c8 = index.constant 8 : index
+  func.return %ok, %c8 : error, index
+}
+
+func.def public @is_blank(%bad: i1, %blank: i1) -> (i1) {
+  %raised, %length = func.call @measure(%bad, %blank) : (i1, i1) -> (error {role = raised}, index)
+  %c0 = scalar.constant 0 : i32
+  %code = error.code %raised : error -> i32
+  %ok = scalar.cmpi eq, %c0, %code : i32
+  cfg.cond_br %ok, ^success, ^refused
+^success:
+  %none = index.constant 0 : index
+  %empty = index.cmp eq, %length, %none : index
+  %c9 = index.constant 9 : index
+  %invalid = index.cmp eq, %length, %c9 : index
+  %result = scalar.ori %empty, %invalid : i1
+  func.return %result : i1
+^refused:
+  %false = scalar.constant false : i1
+  func.return %false : i1
+}
+
+// ----
+func.def noinline @measure(%bad: i1, %blank: i1) -> (error {role = raised}, index) {
+  cfg.cond_br %bad, ^raised, ^valid
+^raised:
+  %cause = error.constant<aborted> : error
+  %unused = error.poison %cause : error -> (index)
+  func.return %cause, %unused : error, index
+^valid:
+  %ok = error.none : error
+  cfg.cond_br %blank, ^blank, ^written
+^blank:
+  %c0 = index.constant 0 : index
+  func.return %ok, %c0 : error, index
+^written:
+  %c8 = index.constant 8 : index
+  func.return %ok, %c8 : error, index
+}
+
+func.def public @is_blank(%bad: i1, %blank: i1) -> (i1) {
+  %raised, %length = func.call pure @measure(%bad, %blank) : (i1, i1) -> (error {role = raised}, index)
+  %c0 = scalar.constant 0 : i32
+  %code = error.code %raised : error -> i32
+  %ok = scalar.cmpi eq, %code, %c0 : i32
+  cfg.cond_br %ok, ^success, ^refused
+^success:
+  %none = index.constant 0 : index
+  %empty = index.cmp eq, %length, %none : index
+  func.return %empty : i1
+^refused:
+  %false = scalar.constant false : i1
+  func.return %false : i1
+}

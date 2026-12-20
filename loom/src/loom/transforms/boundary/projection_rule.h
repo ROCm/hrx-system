@@ -268,9 +268,9 @@ static inline bool loom_boundary_projection_schema_is_projected(
 
 // One rule-owned outgoing projection recipe. Identity slots leave this zeroed.
 struct loom_boundary_projection_source_t {
-  // Rule that planned this source; matches the destination slot schema.
+  // Destination rule, or NULL for inactive fields.
   const loom_boundary_projection_rule_t* rule;
-  // Arena-owned semantic recipe interpreted by rule.
+  // Rule-specific recipe or original producer of inactive fields.
   void* rule_plan;
   // Original outgoing boundary operation supplying materialization location.
   loom_op_t* boundary_op;

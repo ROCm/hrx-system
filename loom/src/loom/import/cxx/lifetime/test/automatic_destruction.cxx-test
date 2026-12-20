@@ -118,11 +118,11 @@ void condition_lifetimes(unsigned count) {
 
 // ----
 func.def public @condition_lifetimes(%count$0: i32) {
-  %49 = scalar.constant -1 : i32
-  %count$50 = scalar.addi %count$0, %49 : i32
+  %46 = scalar.constant -1 : i32
+  %count$47 = scalar.addi %count$0, %46 : i32
   %3 = scalar.constant 1 : i1
-  %count$9, %decision_value = scf.while(%count = %count$50 : i32, %decision_value = %count$0 : i32, %6 = %3 : i1) -> (i32, i32) {
-    %42 = scf.if %6 -> (i1) {
+  %count$9, %decision_value = scf.while(%count = %count$47 : i32, %decision_value = %count$0 : i32, %6 = %3 : i1) -> (i32, i32) {
+    %11 = scf.if %6 -> (i1) {
       %13 = func.call pure @Decision__operator_bool_value(%decision_value) : (i32) -> (i1)
       %15 = scalar.xori %13, %3 : i1
       scf.if %15 {
@@ -133,17 +133,17 @@ func.def public @condition_lifetimes(%count$0: i32) {
       %16 = scalar.constant 0 : i1
       scf.yield %16 : i1
     }
-    scf.condition %42, %count, %decision_value : i1, i32, i32
+    scf.condition %11, %count, %decision_value : i1, i32, i32
   } do(%count$7: i32, %decision_value$8: i32) {
     %17 = scalar.constant 3 : i32
     %18 = scalar.cmpi eq, %decision_value$8, %17 : i32
-    %47 = scf.if %18 -> (i1) {
+    %20 = scf.if %18 -> (i1) {
       scf.yield %3 : i1
     } else {
       %39 = scalar.assume %decision_value$8 [ne(%decision_value$8, 3)] : i32
       %23 = scalar.constant 2 : i32
       %24 = scalar.cmpi eq, %39, %23 : i32
-      %48 = scf.if %24 -> (i1) {
+      %26 = scf.if %24 -> (i1) {
         %27 = scalar.constant 0 : i1
         scf.yield %27 : i1
       } else {
@@ -151,13 +151,13 @@ func.def public @condition_lifetimes(%count$0: i32) {
         func.call @observe(%40) : (i32)
         scf.yield %3 : i1
       }
-      scf.yield %48 : i1
+      scf.yield %26 : i1
     }
     func.call @Decision___Decision_value(%decision_value$8) : (i32)
-    %count$44 = scalar.addi %count$7, %49 : i32
-    %count$45 = scf.select %47, %count$44, %count$7 : i32
-    %decision_value$46 = scf.select %47, %count$7, %decision_value$8 : i32
-    scf.yield %count$45, %decision_value$46, %47 : i32, i32, i1
+    %count$43 = scalar.addi %count$7, %46 : i32
+    %count$44 = scf.select %20, %count$43, %count$7 : i32
+    %decision_value$45 = scf.select %20, %count$7, %decision_value$8 : i32
+    scf.yield %count$44, %decision_value$45, %20 : i32, i32, i1
   }
   func.return
 }

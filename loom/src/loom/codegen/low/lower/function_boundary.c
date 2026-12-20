@@ -16,9 +16,31 @@
 #include "loom/ir/types.h"
 #include "loom/ops/kernel/ops.h"
 #include "loom/ops/low/ops.h"
+#include "loom/ops/signature_flags.h"
 #include "loom/rewrite/remap.h"
 #include "loom/target/low_descriptor_registry.h"
 #include "loom/target/registers.h"
+
+// Argument access has already selected the physical storage/span policy.
+// Result roles follow the logical results through boundary decomposition.
+// The final one-register-per-result projection preserves their ordinals.
+static iree_status_t loom_low_lower_signature_flags(
+    loom_module_t* module, loom_func_like_t source, uint16_t argument_count,
+    iree_const_byte_span_t* out_flags) {
+  *out_flags = iree_const_byte_span_empty();
+  const uint16_t raised = loom_func_like_raised_result(source);
+  if (raised == UINT16_MAX) {
+    return iree_ok_status();
+  }
+  const uint32_t count = (uint32_t)argument_count + source.op->result_count;
+  uint8_t* values = NULL;
+  IREE_RETURN_IF_ERROR(
+      iree_arena_allocate(&module->arena, count, (void**)&values));
+  memset(values, 0, count);
+  values[argument_count + raised] = LOOM_SIGNATURE_FLAG_RAISED;
+  *out_flags = iree_make_const_byte_span(values, count);
+  return iree_ok_status();
+}
 
 static bool loom_low_lower_type_is_none(loom_type_t type) {
   return loom_type_kind(type) == LOOM_TYPE_NONE;
@@ -478,13 +500,19 @@ static iree_status_t loom_low_lower_create_func_op(
   loom_string_id_t descriptor_set_key = LOOM_STRING_ID_INVALID;
   IREE_RETURN_IF_ERROR(
       loom_low_lower_intern_descriptor_set_key(context, &descriptor_set_key));
+  iree_const_byte_span_t signature_flags;
+  IREE_RETURN_IF_ERROR(loom_low_lower_signature_flags(
+      context->module, context->source_function, arg_count, &signature_flags));
+  if (signature_flags.data_length) {
+    build_flags |= LOOM_LOW_FUNC_DEF_BUILD_FLAG_HAS_SIGNATURE_FLAGS;
+  }
   IREE_RETURN_IF_ERROR(loom_low_func_def_build(
       &context->builder, build_flags, visibility, retain, cc, effect_contract,
       temperature, inline_policy, /*allocation=*/0, /*schedule=*/0,
       descriptor_set_key, context->options->target_ref, abi, abi_attrs,
       abi_layout, export_symbol, export_attrs, low_func_ref, arg_types,
-      arg_count, result_types, result_count, tied_results, tied_result_count,
-      requirements,
+      arg_count, signature_flags, result_types, result_count, tied_results,
+      tied_result_count, requirements,
       /*predicates=*/NULL, /*predicates_count=*/0,
       context->source_function.op->location, &context->low_func_op));
 
@@ -1140,15 +1168,22 @@ static iree_status_t loom_low_lower_create_decl_op(
   loom_string_id_t descriptor_set_key = LOOM_STRING_ID_INVALID;
   IREE_RETURN_IF_ERROR(
       loom_low_lower_intern_descriptor_set_key(context, &descriptor_set_key));
+  iree_const_byte_span_t signature_flags;
+  IREE_RETURN_IF_ERROR(loom_low_lower_signature_flags(
+      module, source_declaration, boundary->argument_count, &signature_flags));
+  if (signature_flags.data_length) {
+    build_flags |= LOOM_LOW_FUNC_DECL_BUILD_FLAG_HAS_SIGNATURE_FLAGS;
+  }
   return loom_low_func_decl_build(
       &context->builder, build_flags, visibility, retain, cc, effect_contract,
       temperature, inline_policy, /*allocation=*/0, /*schedule=*/0,
       (uint8_t)plan->import_kind, code_symbol, import_module,
       descriptor_set_key, plan->target_ref, abi, abi_attrs, abi_layout,
       export_symbol, export_attrs, low_func_ref, boundary->argument_types,
-      boundary->argument_count, boundary->physical_result_types,
-      boundary->physical_result_count, boundary->tied_results,
-      boundary->tied_result_count, requirements, /*predicates=*/NULL,
+      boundary->argument_count, signature_flags,
+      boundary->physical_result_types, boundary->physical_result_count,
+      boundary->tied_results, boundary->tied_result_count, requirements,
+      /*predicates=*/NULL,
       /*predicates_count=*/0, source_declaration.op->location,
       &context->low_func_op);
 }

@@ -631,6 +631,14 @@ static const loom_pass_descriptor_t kBuiltinPassDescriptors[] = {
             IREE_ARRAYSIZE(kMutableFunctionVersionRequirements),
     },
     {
+        .key = IREE_SVL("project-errors"),
+        .info = loom_project_errors_pass_info,
+        .module_run = loom_project_errors_run,
+        .requirement_defs = kMutableFunctionVersionRequirements,
+        .requirement_count =
+            IREE_ARRAYSIZE(kMutableFunctionVersionRequirements),
+    },
+    {
         .key = IREE_SVL("project-loop-boundary-representations"),
         .info = loom_project_loop_boundary_representations_pass_info,
         .module_run = loom_project_loop_boundary_representations_run,

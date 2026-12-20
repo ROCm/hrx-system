@@ -66,6 +66,7 @@ class LowAllocationMovePlanTest : public ::testing::Test {
         /*schedule=*/0, descriptor_set, /*target=*/{}, /*abi=*/0, {}, {},
         LOOM_STRING_ID_INVALID, {}, loom_symbol_ref_t{0, symbol},
         /*arg_types=*/nullptr, /*arg_types_count=*/0,
+        /*signature_flags=*/iree_const_byte_span_empty(),
         /*result_types=*/nullptr, /*result_count=*/0,
         /*tied_results=*/nullptr, /*tied_result_count=*/0,
         loom_parameterized_attr_array_empty(),

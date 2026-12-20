@@ -129,8 +129,9 @@ TEST(LowPlacementTest, DefiningTransferPrecedesEarlierCollectedUses) {
     IREE_ASSERT_OK(loom_low_func_def_build(
         &builder, 0, 0, 0, 0, 0, 0, 0, 0, 0, name, {}, 0, {}, {},
         LOOM_STRING_ID_INVALID, {}, loom_symbol_ref_t{0, symbol}, types, 2,
-        nullptr, 0, nullptr, 0, loom_parameterized_attr_array_empty(), nullptr,
-        0, LOOM_LOCATION_UNKNOWN, &function));
+        /*signature_flags=*/iree_const_byte_span_empty(), nullptr, 0, nullptr,
+        0, loom_parameterized_attr_array_empty(), nullptr, 0,
+        LOOM_LOCATION_UNKNOWN, &function));
     loom_region_t* body = loom_low_func_def_body(function);
     loom_builder_enter_region(&builder, function, body);
     const loom_value_id_t source = loom_region_entry_arg_id(body, 0);
@@ -401,8 +402,9 @@ TEST(LowPlacementTest, RetainsOperandConstraintsAcrossExactTiesOnly) {
     IREE_ASSERT_OK(loom_low_func_def_build(
         &builder, 0, 0, 0, 0, 0, 0, 0, 0, 0, name, {}, 0, {}, {},
         LOOM_STRING_ID_INVALID, {}, loom_symbol_ref_t{0, symbol}, &type, 1,
-        nullptr, 0, nullptr, 0, loom_parameterized_attr_array_empty(), nullptr,
-        0, LOOM_LOCATION_UNKNOWN, &function));
+        /*signature_flags=*/iree_const_byte_span_empty(), nullptr, 0, nullptr,
+        0, loom_parameterized_attr_array_empty(), nullptr, 0,
+        LOOM_LOCATION_UNKNOWN, &function));
     loom_region_t* body = loom_low_func_def_body(function);
     loom_builder_enter_region(&builder, function, body);
     const loom_value_id_t source = loom_region_entry_arg_id(body, 0);
@@ -623,7 +625,8 @@ class LowPlacementStorageTest : public ::testing::Test {
     IREE_ASSERT_OK(loom_low_func_def_build(
         &builder, 0, 0, 0, 0, 0, 0, 0, 0, 0, name, {}, 0, {}, {},
         LOOM_STRING_ID_INVALID, {}, loom_symbol_ref_t{0, symbol}, &type, 1,
-        &type, 1, nullptr, 0, loom_parameterized_attr_array_empty(), nullptr, 0,
+        /*signature_flags=*/iree_const_byte_span_empty(), &type, 1, nullptr, 0,
+        loom_parameterized_attr_array_empty(), nullptr, 0,
         LOOM_LOCATION_UNKNOWN, &function));
     function_ = function;
     body_ = loom_low_func_def_body(function);

@@ -7,7 +7,6 @@
 #include "loom/transforms/cleanup/dce.h"
 
 #include "loom/ir/context.h"
-#include "loom/ir/local_value_domain.h"
 #include "loom/ir/location_compaction.h"
 #include "loom/ir/module.h"
 #include "loom/ir/value_refs.h"
@@ -332,24 +331,11 @@ iree_status_t loom_dce_eliminate(
     }
     loom_region_t* region = scope.region;
     iree_arena_reset(&arena);
-    loom_local_value_domain_t domain = {0};
-    status = loom_local_value_domain_acquire_for_region(module, region, &arena,
-                                                        &domain);
-    loom_cfg_graph_t graph = {0};
-    if (iree_status_is_ok(status)) {
-      status = loom_cfg_graph_build(module, region, &arena, &graph);
-    }
-    loom_rewriter_t rewriter;
-    loom_rewriter_initialize(&rewriter, module, &arena);
     iree_host_size_t removed_arguments = 0;
     iree_host_size_t removed_operations = 0;
-    if (iree_status_is_ok(status)) {
-      status = loom_cfg_eliminate_dead_state(
-          &rewriter, &graph, &domain, deadness_query.fn,
-          deadness_query.user_data, &removed_arguments, &removed_operations);
-    }
-    loom_rewriter_deinitialize(&rewriter);
-    loom_local_value_domain_release(&domain);
+    status = loom_cfg_eliminate_dead_region_state(
+        module, region, &arena, deadness_query.fn, deadness_query.user_data,
+        &removed_arguments, &removed_operations);
     out_result->removed_argument_count += removed_arguments;
     out_result->removed_operation_count += removed_operations;
   }

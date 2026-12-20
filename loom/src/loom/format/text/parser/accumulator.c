@@ -39,6 +39,8 @@ void loom_parsed_op_initialize(loom_parsed_op_t* parsed) {
 }
 
 void loom_parsed_op_reset(loom_parsed_op_t* parsed) {
+  parsed->signature_flags_length = 0;
+  parsed->signature_argument_count = 0;
   parsed->operand_count = 0;
   parsed->successor_count = 0;
   parsed->result_count = 0;

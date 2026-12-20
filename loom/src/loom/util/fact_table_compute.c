@@ -9,6 +9,7 @@
 #include "loom/analysis/scc.h"
 #include "loom/ir/context.h"
 #include "loom/ir/module.h"
+#include "loom/ops/error/ops.h"
 #include "loom/ops/op_defs.h"
 #include "loom/target/facts.h"
 #include "loom/util/fact_cfg.h"
@@ -1394,6 +1395,11 @@ static iree_status_t loom_value_fact_table_compute_ordinary_op(
     loom_value_fact_table_t* table, const loom_module_t* module,
     const loom_op_t* op, const loom_op_vtable_t* vtable, bool* out_changed) {
   if (!vtable || !vtable->infer_facts) {
+    // An inactive field supplies no value to its successor's meet. Leaving
+    // its entry unpublished also handles loops before any success is seen.
+    if (loom_error_poison_isa(op)) {
+      return iree_ok_status();
+    }
     // Opaque operations still define complete results. Apply sibling type
     // constraints before publishing, so a later result cannot overwrite a
     // range established by an earlier shaped result.

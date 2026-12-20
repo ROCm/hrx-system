@@ -93,6 +93,13 @@ iree_status_t loom_print_result_type_list(
       loom_print_tied_operand_ids(op, vtable, &tied_operand_count);
   uint16_t printed_result_count =
       uniform && op->result_count > 0 ? 1 : op->result_count;
+  const uint8_t flags_index = loom_signature_flags_attr_index(vtable);
+  const iree_const_byte_span_t flags =
+      flags_index == LOOM_ATTR_INDEX_NONE
+          ? iree_const_byte_span_empty()
+          : loom_signature_result_flags(
+                loom_attr_as_bytes(loom_op_const_attrs(op)[flags_index]),
+                op->result_count);
   for (uint16_t j = 0; j < printed_result_count; ++j) {
     if (j > 0) {
       IREE_RETURN_IF_ERROR(loom_print_emit_cstr(ctx, ",", false));
@@ -125,6 +132,9 @@ iree_status_t loom_print_result_type_list(
     IREE_RETURN_IF_ERROR(
         loom_print_result_value_type(ctx, loom_op_const_results(op)[j]));
     loom_print_did_write(ctx);
+    if (flags.data_length && flags.data[j] == LOOM_SIGNATURE_FLAG_RAISED) {
+      IREE_RETURN_IF_ERROR(loom_print_emit_cstr(ctx, "{role = raised}", false));
+    }
   }
   if (use_parens) {
     IREE_RETURN_IF_ERROR(loom_print_emit_cstr(ctx, ")", false));

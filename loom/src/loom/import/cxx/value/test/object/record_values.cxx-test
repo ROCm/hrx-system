@@ -43,8 +43,8 @@ func.def public @record_pairs(%input: i32, %count: i32) -> (i32) {
     %37 = scalar.constant 0 : i32
     %38 = scalar.cmpi ne, %36, %37 : i32
     %copy_second$44 = scalar.addi %copy_second$30, %35 : i32
-    %copy_second$52 = scf.select %38, %copy_second$30, %copy_second$44 : i32
-    scf.yield %copy_first$34, %copy_second$52 : i32, i32
+    %copy_second$51 = scf.select %38, %copy_second$30, %copy_second$44 : i32
+    scf.yield %copy_first$34, %copy_second$51 : i32, i32
   }
   %46 = scalar.constant 0 : i32
   %47 = scalar.cmpi ne, %count, %46 : i32
@@ -404,18 +404,18 @@ kernel.def @record_values() {
   %47 = vector.constanti [5, 6, 7, 8] : vector<4xi32>
   %copy_state_lanes$48 = vector.addi %copy_state_lanes$29, %47 : vector<4xi32>
   %copy_pair_second$50 = scalar.muli %copy_pair_second$34, %17 : i32
-  %copy_pair_first$314 = scf.select %38, %copy_pair_first$46, %copy_pair_first$33 : i32
-  %copy_pair_second$315 = scf.select %38, %copy_pair_second$34, %copy_pair_second$50 : i32
-  %copy_state_lanes$316 = scf.select %38, %copy_state_lanes$48, %copy_state_lanes$29 : vector<4xi32>
+  %copy_pair_first$306 = scf.select %38, %copy_pair_first$46, %copy_pair_first$33 : i32
+  %copy_pair_second$307 = scf.select %38, %copy_pair_second$34, %copy_pair_second$50 : i32
+  %copy_state_lanes$308 = scf.select %38, %copy_state_lanes$48, %copy_state_lanes$29 : vector<4xi32>
   %52 = scalar.cmpi ne, %choose, %37 : i32
-  %selected_pair_first = scf.select %52, %copy_pair_first$314, %seed : i32
-  %selected_pair_second = scf.select %52, %copy_pair_second$315, %original_pair_second : i32
-  %selected_state_lanes = scf.select %52, %copy_state_lanes$316, %state_lanes : vector<4xi32>
+  %selected_pair_first = scf.select %52, %copy_pair_first$306, %seed : i32
+  %selected_pair_second = scf.select %52, %copy_pair_second$307, %original_pair_second : i32
+  %selected_state_lanes = scf.select %52, %copy_state_lanes$308, %state_lanes : vector<4xi32>
   %selected_state_cursor = scf.select %52, %copy_state_cursor, %input : buffer
   %selected_state_cursor_byte_offset = scf.select %52, %copy_state_cursor_byte_offset, %state_cursor_byte_offset : index
   %299 = index.constant 0 : index
   %64 = buffer.view %output[%299] : buffer -> view<4xi32>
-  vector.store<root_in_bounds> %copy_state_lanes$316, %64[0] : vector<4xi32>, view<4xi32>
+  vector.store<root_in_bounds> %copy_state_lanes$308, %64[0] : vector<4xi32>, view<4xi32>
   %298 = index.constant 16 : index
   %70 = buffer.view %output[%298] : buffer -> view<4xi32>
   vector.store<root_in_bounds> %state_lanes, %70[0] : vector<4xi32>, view<4xi32>
@@ -446,10 +446,10 @@ kernel.def @record_values() {
   view.store<root_in_bounds|type_disjoint> %13, %114[0] : i32, view<1xi32>
   %290 = index.constant 68 : index
   %120 = buffer.view %output[%290] : buffer -> view<1xi32>
-  view.store<root_in_bounds|type_disjoint> %copy_pair_first$314, %120[0] : i32, view<1xi32>
+  view.store<root_in_bounds|type_disjoint> %copy_pair_first$306, %120[0] : i32, view<1xi32>
   %289 = index.constant 72 : index
   %126 = buffer.view %output[%289] : buffer -> view<1xi32>
-  view.store<root_in_bounds|type_disjoint> %copy_pair_second$315, %126[0] : i32, view<1xi32>
+  view.store<root_in_bounds|type_disjoint> %copy_pair_second$307, %126[0] : i32, view<1xi32>
   %288 = index.constant 76 : index
   %132 = buffer.view %output[%288] : buffer -> view<1xi32>
   view.store<root_in_bounds|type_disjoint> %selected_pair_first, %132[0] : i32, view<1xi32>
@@ -489,31 +489,31 @@ kernel.def @record_values() {
 }
 
 func.def inline @advance_state(%value_lanes: vector<4xi32>, %value_cursor: buffer, %value_cursor_byte_offset: index, %value_valid: i1, %count: i32) -> (vector<4xi32>, buffer, index, i1) {
-  %318 = index.constant 0 : offset
+  %310 = index.constant 0 : offset
   %212 = index.cast %count : i32 to offset
   %213 = index.constant 1 : offset
-  %copy_lanes, %copy_cursor_byte_offset, %copy_valid = scf.for %index = [%318 to %212 step %213](%copy_lanes$324 = %value_lanes : vector<4xi32>, %copy_cursor_byte_offset$325 = %value_cursor_byte_offset : index, %copy_valid$326 = %value_valid : i1) -> (vector<4xi32>, index, i1) {
-    %317 = index.constant 4 : index
-    %copy_cursor_byte_offset$228 = index.add %copy_cursor_byte_offset$325, %317 : index
+  %copy_lanes, %copy_cursor_byte_offset, %copy_valid = scf.for %index = [%310 to %212 step %213](%copy_lanes$316 = %value_lanes : vector<4xi32>, %copy_cursor_byte_offset$317 = %value_cursor_byte_offset : index, %copy_valid$318 = %value_valid : i1) -> (vector<4xi32>, index, i1) {
+    %309 = index.constant 4 : index
+    %copy_cursor_byte_offset$228 = index.add %copy_cursor_byte_offset$317, %309 : index
     %229 = vector.constanti [1, 2, 3, 4] : vector<4xi32>
-    %copy_lanes$230 = vector.addi %copy_lanes$324, %229 : vector<4xi32>
+    %copy_lanes$230 = vector.addi %copy_lanes$316, %229 : vector<4xi32>
     %231 = scalar.constant 1 : i1
-    %copy_valid$232 = scalar.xori %copy_valid$326, %231 : i1
+    %copy_valid$232 = scalar.xori %copy_valid$318, %231 : i1
     scf.yield %copy_lanes$230, %copy_cursor_byte_offset$228, %copy_valid$232 : vector<4xi32>, index, i1
   }
   %233 = scalar.constant 0 : i32
   %234 = scalar.cmpi ne, %count, %233 : i32
-  %319 = scf.select %234, %copy_lanes, %value_lanes : vector<4xi32>
-  %321 = scf.select %234, %copy_cursor_byte_offset, %value_cursor_byte_offset : index
-  %322 = scf.select %234, %copy_valid, %value_valid : i1
-  func.return %319, %value_cursor, %321, %322 : vector<4xi32>, buffer, index, i1
+  %311 = scf.select %234, %copy_lanes, %value_lanes : vector<4xi32>
+  %313 = scf.select %234, %copy_cursor_byte_offset, %value_cursor_byte_offset : index
+  %314 = scf.select %234, %copy_valid, %value_valid : i1
+  func.return %311, %value_cursor, %313, %314 : vector<4xi32>, buffer, index, i1
 }
 
 func.def inline @update_pair(%value_first: i32, %value_second: i32, %count: i32) -> (i32, i32) {
-  %330 = index.constant 0 : offset
+  %322 = index.constant 0 : offset
   %246 = index.cast %count : i32 to offset
   %247 = index.constant 1 : offset
-  %copy_first, %copy_second = scf.for %index = [%330 to %246 step %247](%copy_first$249 = %value_first : i32, %copy_second$250 = %value_second : i32) -> (i32, i32) {
+  %copy_first, %copy_second = scf.for %index = [%322 to %246 step %247](%copy_first$249 = %value_first : i32, %copy_second$250 = %value_second : i32) -> (i32, i32) {
     %253 = index.cast %index : offset to i32
     %copy_first$254 = scalar.addi %copy_first$249, %253 : i32
     %255 = scalar.constant 1 : i32
@@ -521,14 +521,14 @@ func.def inline @update_pair(%value_first: i32, %value_second: i32, %count: i32)
     %257 = scalar.constant 0 : i32
     %258 = scalar.cmpi ne, %256, %257 : i32
     %copy_second$264 = scalar.addi %copy_second$250, %255 : i32
-    %copy_second$332 = scf.select %258, %copy_second$250, %copy_second$264 : i32
-    scf.yield %copy_first$254, %copy_second$332 : i32, i32
+    %copy_second$323 = scf.select %258, %copy_second$250, %copy_second$264 : i32
+    scf.yield %copy_first$254, %copy_second$323 : i32, i32
   }
   %266 = scalar.constant 0 : i32
   %267 = scalar.cmpi ne, %count, %266 : i32
-  %333 = scf.select %267, %copy_first, %value_first : i32
-  %334 = scf.select %267, %copy_second, %value_second : i32
-  func.return %333, %334 : i32, i32
+  %324 = scf.select %267, %copy_first, %value_first : i32
+  %325 = scf.select %267, %copy_second, %value_second : i32
+  func.return %324, %325 : i32, i32
 }
 
 func.decl @record_pairs(%270: i32, %271: i32) -> (i32)

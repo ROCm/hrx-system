@@ -70,7 +70,8 @@ iree_status_t loom_serve_text_chat_policy_initialize(
       buffer, buffer, buffer, buffer, buffer, i64, i64};
   const iree_vm_signature_type_t completion_results[] = {buffer, i32};
   out_policy->has_render_context =
-      begin_signature.results.count == IREE_ARRAYSIZE(buffer_state_buffer);
+      loom_runtime_program_host_result_count(begin_signature) ==
+      IREE_ARRAYSIZE(buffer_state_buffer);
   out_policy->has_output_controls =
       output_signature.arguments.count == IREE_ARRAYSIZE(output_arguments);
   const iree_host_size_t omitted_context =

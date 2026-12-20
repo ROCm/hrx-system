@@ -132,7 +132,8 @@ iree_status_t loom_aie2p_configuration_entry_realize(
       contract, target, LOOM_TARGET_ABI_ARRAY_PROGRAM,
       loom_named_attr_slice_empty(), loom_attr_as_dict(layout),
       LOOM_STRING_ID_INVALID, loom_named_attr_slice_empty(), symbol, NULL, 0,
-      NULL, 0, NULL, 0, requirements, NULL, 0, function.op->location, &entry);
+      /*signature_flags=*/iree_const_byte_span_empty(), NULL, 0, NULL, 0,
+      requirements, NULL, 0, function.op->location, &entry);
   loom_block_t* source = loom_region_entry_block(body);
   loom_op_t* terminator = source->last_op;
   if (iree_status_is_ok(status)) {

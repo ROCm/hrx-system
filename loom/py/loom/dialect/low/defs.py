@@ -55,6 +55,7 @@ from loom.assembly import (
     kw,
 )
 from loom.dialect.func.defs import (
+    ArgumentAccess,
     CallingConv,
     EffectContract,
     InlinePolicyAttr,
@@ -486,7 +487,7 @@ _FUNC_SIGNATURE_FORMAT: list[FormatElement] = [
     SymbolRef("callee"),
     Scope(
         [
-            FuncArgs("args"),
+            FuncArgs("args", access="signature_flags"),
             OptionalGroup(
                 [ARROW, ResultTypeList("results")],
                 anchor="results",
@@ -514,7 +515,10 @@ _KERNEL_SIGNATURE_FORMAT: list[FormatElement] = [
     ),
 ]
 
+_FUNC_SIGNATURE_FLAGS = AttrDef("signature_flags", "bytes", enum_def=ArgumentAccess, optional=True)
+
 _FUNC_LIKE_COMMON: dict[str, Any] = dict(
+    signature_flags="signature_flags",
     callee="callee",
     target="target",
     requires="requires",
@@ -560,7 +564,7 @@ low_func_def = Op(
         "introducing a new SSA scope or runtime synchronization."
     ),
     traits=[SYMBOL_DEFINE, ISOLATED_FROM_ABOVE],
-    attrs=[*_FUNC_COMMON_ATTRS, target_requirements_attr()],
+    attrs=[*_FUNC_COMMON_ATTRS, target_requirements_attr(), _FUNC_SIGNATURE_FLAGS],
     symbol_def=SymbolDefinition(
         field="callee",
         name="function",
@@ -648,6 +652,7 @@ low_func_decl = Op(
         *_FUNC_COMMON_ATTRS,
         *_FUNC_DECL_IMPORT_ATTRS,
         target_requirements_attr(),
+        _FUNC_SIGNATURE_FLAGS,
     ],
     symbol_def=SymbolDefinition(
         field="callee",
@@ -778,6 +783,7 @@ low_func_call = Op(
         AttrDef("effect_contract", "enum", enum_def=EffectContract, optional=True),
         AttrDef("temperature", "enum", enum_def=Temperature, optional=True),
         AttrDef("inline_policy", "enum", enum_def=InlinePolicyAttr, optional=True),
+        AttrDef("result_flags", "bytes", optional=True, doc="Physical result roles in declared order."),
     ],
     results=[Result("results", REGISTER, variadic=True)],
     traits=[UNKNOWN_EFFECTS],
@@ -790,6 +796,7 @@ low_func_call = Op(
             temperature="temperature",
             inline_policy="inline_policy",
             kind=CallLikeKind.LOW_INTERNAL,
+            result_flags="result_flags",
         ),
     ],
     effective_traits="loom_low_func_call_effective_traits",

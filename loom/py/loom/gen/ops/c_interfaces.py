@@ -149,6 +149,7 @@ INTERFACES: tuple[InterfaceSpec, ...] = (
             InterfaceFieldSpec("effect_contract", "effect_contract_attr_index", "attr"),
             InterfaceFieldSpec("temperature", "temperature_attr_index", "attr"),
             InterfaceFieldSpec("inline_policy", "inline_policy_attr_index", "attr"),
+            InterfaceFieldSpec("result_flags", "result_flags_attr_index", "attr", expected_attr_type="bytes"),
             InterfaceFieldSpec("operands", "operand_field_index", "operand"),
             InterfaceFieldSpec("results", "result_offset", "result"),
             InterfaceFieldSpec("kind", "kind", "call_kind"),

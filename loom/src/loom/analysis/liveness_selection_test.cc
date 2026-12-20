@@ -61,9 +61,9 @@ class LivenessSelectionTest : public ::testing::TestWithParam<
         &builder, 0, 0, 0, 0, 0, 0, 0, 0, 0, contract, loom_symbol_ref_null(),
         0, loom_named_attr_slice_empty(), loom_named_attr_slice_empty(),
         LOOM_STRING_ID_INVALID, loom_named_attr_slice_empty(), {0, symbol},
-        nullptr, 0, result_types, 2, nullptr, 0,
-        loom_parameterized_attr_array_empty(), nullptr, 0,
-        LOOM_LOCATION_UNKNOWN, &function));
+        nullptr, 0, /*signature_flags=*/iree_const_byte_span_empty(),
+        result_types, 2, nullptr, 0, loom_parameterized_attr_array_empty(),
+        nullptr, 0, LOOM_LOCATION_UNKNOWN, &function));
     auto* body = loom_low_func_def_body(function);
     body->flags |= LOOM_REGION_INSTANCE_FLAG_CFG;
     loom_builder_set_block(&builder, loom_region_entry_block(body));

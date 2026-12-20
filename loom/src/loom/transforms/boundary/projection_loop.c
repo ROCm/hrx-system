@@ -364,10 +364,9 @@ static iree_status_t loom_boundary_projection_plan_loop_source(
     bool* out_planned) {
   const loom_boundary_projection_slot_t* destination =
       &function->candidates[destination_candidate];
-  return destination->schema.rule->transport.plan_source(
-      destination->schema.rule, plan, function, destination,
-      &destination->schema, source_value_id, boundary_op, out_source,
-      out_planned);
+  return loom_boundary_projection_plan_source(
+      plan, function, destination, &destination->schema, source_value_id,
+      boundary_op, out_source, out_planned);
 }
 
 iree_status_t loom_boundary_projection_select_loops(
@@ -707,9 +706,8 @@ static iree_status_t loom_boundary_projection_materialize_loop_source(
     const loom_boundary_projection_slot_t* candidate,
     const loom_boundary_projection_source_t* source,
     loom_value_id_t* out_values) {
-  IREE_ASSERT_EQ(source->rule, candidate->schema.rule);
-  return candidate->schema.rule->transport.materialize_source(
-      candidate->schema.rule, plan, function, source, out_values);
+  return loom_boundary_projection_materialize_source(
+      &candidate->schema, plan, function, source, out_values);
 }
 
 static iree_status_t loom_boundary_projection_materialize_initial_state(

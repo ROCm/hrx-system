@@ -10,21 +10,23 @@ from loom.dialect.error import ErrorCode
 from loom.format.bytecode.reader import read_module
 from loom.format.bytecode.writer import write_module
 from loom.format.text.printer import Printer
-from loom.ir import ERROR_TYPE, I32
+from loom.ir import ERROR_TYPE, I1, I32
 from loom.verify import verify_module
 
 
 def test_inspection_and_join_preserve_inputs() -> None:
     module, builder = module_builder()
     body = builder.region()
-    builder.func.def_(callee="inspect", args=[], results=[I32, ERROR_TYPE], body=body)
+    builder.func.def_(callee="inspect", args=[], results=[I1, I32, ERROR_TYPE], body=body)
     with builder.insertion_block(body.blocks[0]):
         cause = builder.error.constant(code="out_of_range", message="no last row", name="cause")
         none = builder.error.none(name="none")
         joined = builder.error.join(first=cause, second=none, name="joined")
+        empty = builder.error.compare_none(cause=joined, name="empty")
         code = builder.error.code(cause=joined, name="code")
-        builder.func.return_(operands=[code, cause])
+        builder.func.return_(operands=[empty, code, cause])
     assert none.type == cause.type == joined.type == ERROR_TYPE
+    assert empty.type == I1
     assert code.type == I32
     ops = default_ops()
     printer = Printer()
@@ -34,12 +36,13 @@ def test_inspection_and_join_preserve_inputs() -> None:
         assert not verify_module(candidate, ops=ops).has_errors
         assert (
             printer.print_module(candidate).strip()
-            == """func.def @inspect() -> (i32, error) {
+            == """func.def @inspect() -> (i1, i32, error) {
   %cause = error.constant<out_of_range> "no last row" : error
   %none = error.none : error
   %joined = error.join %cause, %none : error
+  %empty = error.compare.none %joined : error
   %code = error.code %joined : error -> i32
-  func.return %code, %cause : i32, error
+  func.return %empty, %code, %cause : i1, i32, error
 }"""
         )
 

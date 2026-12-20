@@ -108,6 +108,15 @@ struct loom_parsed_op_t {
   loom_location_field_span_t* wide_field_spans;
   uint16_t* operand_segment_counts;
 
+  // Reusable scratch for non-default access bounds and result roles.
+  uint8_t* signature_flags;
+  // Number of scratch bytes allocated, retained across operations.
+  iree_host_size_t signature_flags_capacity;
+  // Populated prefix through the last nonzero flag in this signature.
+  uint32_t signature_flags_length;
+  // Argument prefix on declarations and definitions. Calls have none.
+  uint32_t signature_argument_count;
+
   uint16_t operand_count;
   uint16_t operand_capacity;
   uint8_t successor_count;

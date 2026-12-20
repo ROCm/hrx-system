@@ -36,6 +36,13 @@ typedef loom_dead_state_op_kind_t (*loom_dead_state_classify_fn_t)(
 loom_dead_state_op_kind_t loom_dead_state_classify_op(
     void* user_data, const loom_module_t* module, const loom_op_t* op);
 
+// Eliminates dead state when the caller has no retained graph for the region.
+iree_status_t loom_cfg_eliminate_dead_region_state(
+    loom_module_t* module, loom_region_t* region, iree_arena_allocator_t* arena,
+    loom_dead_state_classify_fn_t classify, void* user_data,
+    iree_host_size_t* out_removed_arguments,
+    iree_host_size_t* out_removed_operations);
+
 // Connects lifetime obligations through bookkeeping, consuming applications,
 // and managed branch arguments. Traces observable demand backward through
 // producers and incoming arguments, preserving every connected obligation of

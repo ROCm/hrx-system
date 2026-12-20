@@ -1267,6 +1267,9 @@ typedef struct loom_call_like_vtable_t {
   // Number of operand segments stored on segmented call ops. Zero when
   // |operand_field_index| is a flat fixed or trailing variadic field.
   uint8_t operand_segment_count;
+
+  // Explicit result roles in call result order, or LOOM_ATTR_INDEX_NONE.
+  uint8_t result_flags_attr_index;
 } loom_call_like_vtable_t;
 
 // Fat reference to a direct call-like op. 16 bytes, passed by value.

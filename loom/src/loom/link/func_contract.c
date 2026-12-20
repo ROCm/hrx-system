@@ -256,13 +256,34 @@ static void loom_link_func_contract_apply_effect_contract(
   }
 }
 
-static iree_status_t loom_link_func_contract_apply_argument_access(
+static iree_const_byte_span_t loom_link_func_contract_signature_flags(
+    const loom_link_func_contract_t* contract) {
+  uint8_t index = contract->function->signature_flags_attr_index;
+  return index == LOOM_ATTR_INDEX_NONE
+             ? iree_const_byte_span_empty()
+             : loom_attr_as_bytes(contract->attributes[index]);
+}
+
+static iree_status_t loom_link_func_contract_apply_signature_flags(
     const loom_link_func_contract_t* source,
     const loom_link_func_contract_t* selected, loom_ir_remap_t* remap,
     loom_link_func_contract_apply_mode_t mode,
     loom_link_func_contract_mismatch_t* out_mismatch) {
-  const uint8_t source_index = source->function->signature_flags_attr_index;
-  if (!loom_link_func_contract_attr_present(source, source_index)) {
+  const iree_const_byte_span_t required =
+      loom_link_func_contract_signature_flags(source);
+  const iree_const_byte_span_t provided =
+      loom_link_func_contract_signature_flags(selected);
+  // A result role changes which values may be used after return. Both
+  // contracts must agree even when only one side carries flags.
+  if (loom_signature_raised_result(
+          loom_signature_result_flags(required, source->results.count)) !=
+      loom_signature_raised_result(
+          loom_signature_result_flags(provided, selected->results.count))) {
+    loom_link_func_contract_mismatch_field(IREE_SV("raised result"),
+                                           out_mismatch);
+    return iree_ok_status();
+  }
+  if (!required.data_length) {
     return iree_ok_status();
   }
   const uint8_t selected_index = selected->function->signature_flags_attr_index;
@@ -271,12 +292,8 @@ static iree_status_t loom_link_func_contract_apply_argument_access(
                                            out_mismatch);
     return iree_ok_status();
   }
-  const iree_const_byte_span_t required =
-      loom_attr_as_bytes(source->attributes[source_index]);
-  const iree_const_byte_span_t provided =
-      loom_attr_as_bytes(selected->attributes[selected_index]);
   bool needs_merge = false;
-  for (iree_host_size_t i = 0; i < required.data_length; ++i) {
+  for (iree_host_size_t i = 0; i < source->arguments.count; ++i) {
     if (required.data[i] == LOOM_ARGUMENT_ACCESS_UNSPECIFIED) {
       continue;
     }
@@ -476,7 +493,7 @@ static iree_status_t loom_link_func_contract_apply(
                                                   out_mismatch);
   }
   if (!loom_link_func_contract_mismatch_present(out_mismatch)) {
-    IREE_RETURN_IF_ERROR(loom_link_func_contract_apply_argument_access(
+    IREE_RETURN_IF_ERROR(loom_link_func_contract_apply_signature_flags(
         source, selected, remap, mode, out_mismatch));
   }
   if (loom_link_func_contract_mismatch_present(out_mismatch) ||

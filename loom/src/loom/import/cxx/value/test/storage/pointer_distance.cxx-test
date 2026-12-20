@@ -145,19 +145,19 @@ func.def public @selected(%block: buffer, %block_byte_offset: index, %start: i32
 }
 
 func.def public @walked(%begin: buffer, %begin_byte_offset: index, %count: i32) -> (i64) {
-  %60 = index.constant 0 : offset
+  %59 = index.constant 0 : offset
   %23 = index.cast %count : i32 to offset
   %24 = index.constant 1 : offset
-  %cursor_byte_offset = scf.for %i = [%60 to %23 step %24](%cursor_byte_offset$65 = %begin_byte_offset : index) -> (index) {
-    %59 = index.constant 4 : index
-    %cursor_byte_offset$35 = index.add %cursor_byte_offset$65, %59 : index
+  %cursor_byte_offset = scf.for %i = [%59 to %23 step %24](%cursor_byte_offset$64 = %begin_byte_offset : index) -> (index) {
+    %58 = index.constant 4 : index
+    %cursor_byte_offset$35 = index.add %cursor_byte_offset$64, %58 : index
     scf.yield %cursor_byte_offset$35 : index
   }
-  %61 = index.cast %cursor_byte_offset : index to i64
-  %62 = index.cast %begin_byte_offset : index to i64
-  %63 = scalar.subi %61, %62 : i64
+  %60 = index.cast %cursor_byte_offset : index to i64
+  %61 = index.cast %begin_byte_offset : index to i64
+  %62 = scalar.subi %60, %61 : i64
   %37 = scalar.constant 4 : i64
-  %38 = scalar.divsi %63, %37 : i64
+  %38 = scalar.divsi %62, %37 : i64
   func.return %38 : i64
 }
 
