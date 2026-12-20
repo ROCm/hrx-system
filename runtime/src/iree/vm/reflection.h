@@ -74,12 +74,34 @@ enum iree_vm_signature_type_kind_e {
   IREE_VM_SIGNATURE_TYPE_KIND_PTR = 4u,
   // Designated owning vm.error result. Its payload is the core ref descriptor.
   IREE_VM_SIGNATURE_TYPE_KIND_RAISED = 5u,
+  // Qualifiers on the element kind. A span borrows an array of the same
+  // scalar, owning ref, or borrowed ptr for the duration of the call.
+  IREE_VM_SIGNATURE_TYPE_SPAN_READ_WRITE =
+      IREE_VM_MODULE_SIGNATURE_TYPE_KIND_SPAN,
+  IREE_VM_SIGNATURE_TYPE_SPAN_READ_ONLY =
+      IREE_VM_MODULE_SIGNATURE_TYPE_KIND_SPAN |
+      IREE_VM_MODULE_SIGNATURE_TYPE_KIND_SPAN_READ_ONLY,
+  IREE_VM_SIGNATURE_TYPE_SPAN_WRITE_ONLY =
+      IREE_VM_MODULE_SIGNATURE_TYPE_KIND_SPAN |
+      IREE_VM_MODULE_SIGNATURE_TYPE_KIND_SPAN_WRITE_ONLY,
+  IREE_VM_SIGNATURE_TYPE_SPAN_NO_ACCESS =
+      IREE_VM_MODULE_SIGNATURE_TYPE_KIND_SPAN |
+      IREE_VM_MODULE_SIGNATURE_TYPE_KIND_SPAN_NO_ACCESS,
+  // Selects all storage qualifiers independently of element identity.
+  IREE_VM_SIGNATURE_TYPE_SPAN_MASK = IREE_VM_SIGNATURE_TYPE_SPAN_NO_ACCESS,
 };
 typedef uint32_t iree_vm_signature_type_kind_t;
+
+// Returns the single-value kind or the element kind of a borrowed span.
+static inline iree_vm_signature_type_kind_t iree_vm_signature_element_kind(
+    iree_vm_signature_type_kind_t kind) {
+  return kind & ~IREE_VM_SIGNATURE_TYPE_SPAN_MASK;
+}
 
 // Returns whether |kind| selects the canonical ref descriptor payload.
 static inline bool iree_vm_signature_type_kind_is_ref(
     iree_vm_signature_type_kind_t kind) {
+  kind = iree_vm_signature_element_kind(kind);
   return kind == IREE_VM_SIGNATURE_TYPE_KIND_REF ||
          kind == IREE_VM_SIGNATURE_TYPE_KIND_PTR ||
          kind == IREE_VM_SIGNATURE_TYPE_KIND_RAISED;
@@ -99,6 +121,36 @@ typedef struct iree_vm_signature_type_t {
     iree_vm_callable_type_t callable;
   } value;
 } iree_vm_signature_type_t;
+
+// Resolves a field from a validated module declaration. The module owns every
+// borrowed descriptor in the result.
+static inline iree_vm_signature_type_t iree_vm_module_resolve_signature_type(
+    const iree_vm_module_t* module, iree_vm_module_signature_type_t type) {
+  iree_vm_signature_type_t resolved_type = {0};
+  const uint16_t span = type.kind & IREE_VM_SIGNATURE_TYPE_SPAN_MASK;
+  type.kind = iree_vm_module_signature_element_kind(type.kind);
+  if (type.kind > IREE_VM_SCALAR_TYPE_NONE &&
+      type.kind <= IREE_VM_SCALAR_TYPE_F64) {
+    resolved_type.kind = IREE_VM_SIGNATURE_TYPE_KIND_SCALAR;
+    resolved_type.value.scalar = (iree_vm_scalar_type_t)type.kind;
+  } else if (iree_vm_module_signature_type_kind_is_ref(type.kind)) {
+    if (type.kind == IREE_VM_MODULE_SIGNATURE_TYPE_KIND_RAISED) {
+      resolved_type.kind = IREE_VM_SIGNATURE_TYPE_KIND_RAISED;
+    } else if (type.kind == IREE_VM_MODULE_SIGNATURE_TYPE_KIND_PTR) {
+      resolved_type.kind = IREE_VM_SIGNATURE_TYPE_KIND_PTR;
+    } else {
+      resolved_type.kind = IREE_VM_SIGNATURE_TYPE_KIND_REF;
+    }
+    resolved_type.value.ref =
+        module->descriptor->ref_types.data[type.type_ordinal];
+  } else {
+    resolved_type.kind = IREE_VM_SIGNATURE_TYPE_KIND_FUNCTION;
+    resolved_type.value.callable.module = module;
+    resolved_type.value.callable.ordinal = type.type_ordinal;
+  }
+  resolved_type.kind |= span;
+  return resolved_type;
+}
 
 typedef struct iree_vm_signature_type_span_t {
   // Contiguous resolved types in caller-owned query storage.

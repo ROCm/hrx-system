@@ -40,3 +40,13 @@ func.def public abi(vm_function, {may_yield = true}) @delayed() -> (error {role 
   %ok = error.none : error
   func.return %ok : error
 }
+
+type.decl import("vm", "buffer") @Buffer
+
+func.decl import("input", "buffer_at") @selected_buffer(%ordinal: index, %count: index, %items: view<[%count]xref<@Buffer>> {access = read}) -> (buffer)
+
+func.def public @select_input(%ordinal: index, %count: index, %items: view<[%count]xref<@Buffer>> {access = read}) -> (error {role = raised}, buffer) {
+  %item = func.call @selected_buffer(%ordinal, %count, %items) : (index, index, view<[%count]xref<@Buffer>>) -> (buffer)
+  %ok = error.none : error
+  func.return %ok, %item : error, buffer
+}
