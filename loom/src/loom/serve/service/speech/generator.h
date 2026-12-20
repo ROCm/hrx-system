@@ -151,6 +151,8 @@ typedef struct loom_serve_speech_generator_t {
   // to be prepared. Only AVAILABLE can change the live layout.
   iree_status_t (*try_grow)(void* self,
                             loom_runtime_memory_admission_t* out_admission);
+  // Optional evictable speaker prefixes maintained by the service owner.
+  struct loom_serve_speech_checkpoint_cache_t* checkpoints;
 } loom_serve_speech_generator_t;
 
 #ifdef __cplusplus
