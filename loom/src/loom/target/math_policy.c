@@ -491,6 +491,8 @@ bool loom_target_math_policy_prefers_fma(
     "inverse-hyperbolic-f32")                                                  \
   _(INVERSE_TRIGONOMETRY, recipe_inverse_trigonometry, "inverse-trigonometry") \
   _(CUBE_ROOT, recipe_cube_root, "cube-root")                                  \
+  _(CUBE_ROOT_LOG2_EXP2_F32, recipe_cube_root_log2_exp2_f32,                   \
+    "cube-root-log2-exp2-f32")                                                 \
   _(RANGE_REDUCED_ACTIVATION, recipe_range_reduced_activation,                 \
     "range-reduced-activation")                                                \
   _(RANGE_REDUCED_HYPERBOLIC, recipe_range_reduced_hyperbolic,                 \

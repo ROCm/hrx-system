@@ -223,10 +223,13 @@ enum loom_target_math_recipe_e {
   LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_HYPERBOLIC = 48,
   // Round a product once using a required FMA with a negative-zero addend.
   LOOM_TARGET_MATH_RECIPE_MUL_FMA = 49,
+  // Round narrow cube roots with F32 log2 and exp2 accurate to one ULP.
+  LOOM_TARGET_MATH_RECIPE_CUBE_ROOT_LOG2_EXP2_F32 = 50,
 };
 
 // Number of recipe ordinals available to recipe-indexed metadata tables.
-#define LOOM_TARGET_MATH_RECIPE_COUNT ((int)LOOM_TARGET_MATH_RECIPE_MUL_FMA + 1)
+#define LOOM_TARGET_MATH_RECIPE_COUNT \
+  ((int)LOOM_TARGET_MATH_RECIPE_CUBE_ROOT_LOG2_EXP2_F32 + 1)
 
 // Reserved byte selecting REJECT in a policy rule instead of a recipe.
 #define LOOM_TARGET_MATH_POLICY_RECIPE_REJECT UINT8_MAX

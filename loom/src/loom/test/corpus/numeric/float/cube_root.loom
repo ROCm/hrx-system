@@ -54,6 +54,27 @@ check.scenario @represented_cube_roots {
       check.expect.bitwise actual(%output) expected(%expected) : tensor<32xf32>
     }
   }
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.fill value(nan) : tensor<8xf32>
+    %expected = check.generate.fill value(nan) : tensor<32xf32>
+    %output = check.generate.fill value(7.0) : tensor<32xf32>
+    check.compare<@narrow_cube_roots>(%input, %output) : (tensor<8xf32>, tensor<32xf32>) -> () {
+      check.expect.approximate actual(%output) expected(%expected) atol(0.0) rtol(0.0) nan(same) : tensor<32xf32>, tensor<32xf32>
+    }
+  }
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.fill value(-inf) : tensor<8xf32>
+    // E4M3 saturates the input to -448. The other formats preserve infinity.
+    %saturated = check.generate.fill value(-7.5) : tensor<8xf32>
+    %infinite = check.generate.fill value(-inf) : tensor<24xf32>
+    %output = check.generate.fill value(7.0) : tensor<32xf32>
+    %e4 = check.tensor.view %output offset(0) : tensor<32xf32> -> tensor<8xf32>
+    %rest = check.tensor.view %output offset(32) : tensor<32xf32> -> tensor<24xf32>
+    check.compare<@narrow_cube_roots>(%input, %output) : (tensor<8xf32>, tensor<32xf32>) -> () {
+      check.expect.bitwise actual(%e4) expected(%saturated) : tensor<8xf32>
+      check.expect.bitwise actual(%rest) expected(%infinite) : tensor<24xf32>
+    }
+  }
   check.return
 }
 

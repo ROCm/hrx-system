@@ -53,6 +53,8 @@ static const loom_target_math_policy_feature_bits_t
   _(RECIPE_RANGE_REDUCED_ACTIVATION, recipe_range_reduced_activation,        \
     "math.recipe.range_reduced_activation")                                  \
   _(RECIPE_CUBE_ROOT, recipe_cube_root, "math.recipe.cube_root")             \
+  _(RECIPE_CUBE_ROOT_LOG2_EXP2_F32, recipe_cube_root_log2_exp2_f32,          \
+    "math.recipe.cube_root_log2_exp2_f32")                                   \
   _(RECIPE_ERF, recipe_erf, "math.recipe.erf")                               \
   _(RECIPE_SCALED_ERFC, recipe_scaled_erfc, "math.recipe.scaled_erfc")       \
   _(RECIPE_GELU_LOGISTIC_F32, recipe_gelu_logistic_f32,                      \
@@ -182,7 +184,8 @@ static const loom_target_math_evaluation_t kAmdgpuMathEvaluations[] = {
   _(ANGLE_F64, LOOM_SCALAR_TYPE_SET_F64, ALL, ANY, 0, 0, NONE, NONE,           \
     INVERSE_TRIGONOMETRY, NONE, NONE, NONE, RECIPE_INVERSE_TRIGONOMETRY, NONE) \
   _(CUBE_ROOT_NARROW, LOOM_SCALAR_TYPE_SET_FLOAT_LE16, ALL, ANY, 0, 0, NONE,   \
-    NONE, CUBE_ROOT, NONE, NONE, WIDENED_F32, RECIPE_CUBE_ROOT, NONE)          \
+    NONE, CUBE_ROOT_LOG2_EXP2_F32, AFN, NONE, WIDENED_F32,                     \
+    RECIPE_CUBE_ROOT_LOG2_EXP2_F32, NONE)                                      \
   _(CUBE_ROOT_F64, LOOM_SCALAR_TYPE_SET_F64, ALL, ANY, 0, 0, NONE, NONE,       \
     CUBE_ROOT, NONE, NONE, NONE, RECIPE_CUBE_ROOT, NONE)                       \
   _(ERF_NARROW, LOOM_SCALAR_TYPE_SET_FLOAT_LE16, ALL, ANY, 0, 0, NONE, NONE,   \

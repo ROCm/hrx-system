@@ -138,6 +138,57 @@ TEST(MathPolicyTest, NarrowRootEstimateErrorFitsResultRounding) {
   }
 }
 
+// Extreme binary32 result permitted for a one-ULP native instruction.
+// Round the interval out in binary64, then in to the binary32 lattice.
+float NativeEndpoint(double value, int side) {
+  const double ulp =
+      value == 0.0 ? 0x1p-149 : std::ldexp(1.0, std::ilogb(value) - 23);
+  const double bound = std::nextafter(
+      value + side * ulp, side * std::numeric_limits<double>::infinity());
+  const float endpoint = static_cast<float>(bound);
+  return side * (endpoint - bound) > 0
+             ? std::nextafter(endpoint, static_cast<float>(value))
+             : endpoint;
+}
+
+// The log2/exp2 recipe is monotone in both native results. Check its
+// extremes without computing a reference cube root. Cubing either adjacent
+// narrow midpoint needs at most 36 significand bits, so both comparisons
+// are exact in binary64. The sign is restored after evaluating the magnitude.
+TEST(MathPolicyTest, NarrowCubeRootErrorFitsResultRounding) {
+  const auto check = [](auto decode, auto encode, float shift, float scale) {
+    using Bits = decltype(encode(0.0f));
+    constexpr uint32_t sign_bit = 1u << (std::numeric_limits<Bits>::digits - 1);
+    for (uint32_t bits = 1; bits < sign_bit; ++bits) {
+      const double input = decode(static_cast<Bits>(bits));
+      if (!std::isfinite(input)) {
+        break;
+      }
+      // The ordinary log2 lowering scales binary32 subnormals first.
+      const int correction = input < 0x1p-126 ? 24 : 0;
+      const double log_input = std::log2(std::ldexp(input, correction));
+      for (int side : {-1, 1}) {
+        const float logarithm =
+            NativeEndpoint(log_input, side) - static_cast<float>(correction);
+        const float exponent = std::fma(logarithm, 1.0f / 3.0f, shift);
+        const double power = std::exp2(static_cast<double>(exponent));
+        const Bits result = encode(NativeEndpoint(power, side) * scale);
+        const double root = decode(result);
+        const double lower =
+            (decode(static_cast<Bits>(result - 1)) + root) * 0.5;
+        const double upper =
+            (decode(static_cast<Bits>(result + 1)) + root) * 0.5;
+        ASSERT_GT(input, lower * lower * lower) << "input bits " << bits;
+        ASSERT_LT(input, upper * upper * upper) << "input bits " << bits;
+      }
+    }
+  };
+  check(iree_math_f8e4m3fn_to_f32, iree_math_f32_to_f8e4m3fn, 0.0f, 1.0f);
+  check(iree_math_f8e5m2_to_f32, iree_math_f32_to_f8e5m2, 0.0f, 1.0f);
+  check(iree_math_f16_to_f32, iree_math_f32_to_f16, 1.0f, 0x1.000004p-1f);
+  check(iree_math_bf16_to_f32, iree_math_f32_to_bf16, 0x1p-18f, 1.0f);
+}
+
 TEST(MathPolicyTest, IntegralRounding) {
   loom_target_math_policy_registry_t registry = {};
   loom_amdgpu_math_policy_registry_initialize(&registry);
