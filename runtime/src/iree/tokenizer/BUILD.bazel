@@ -135,9 +135,10 @@ iree_runtime_cc_library(
     name = "tokenizer",
     srcs = [
         "decode.c",
+        "input_tokens.c",
+        "input_tokens.h",
         "piece_state.c",
         "piece_state.h",
-        "raw_input.h",
         "tokenizer.c",
         "tokenizer_instance.h",
     ],

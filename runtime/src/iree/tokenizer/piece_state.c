@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "iree/base/internal/unicode.h"
+#include "iree/tokenizer/input_tokens.h"
 
 void iree_tokenizer_piece_state_initialize(
     const iree_tokenizer_piece_normalizer_t* normalizer,
@@ -23,7 +24,8 @@ void iree_tokenizer_piece_state_initialize(
 
 iree_mutable_string_view_t iree_tokenizer_piece_state_output(
     iree_tokenizer_piece_state_t* state) {
-  if (state->begin >= sizeof(state->bytes) / 2) {
+  // Even the longest single-word spelling needs its full right neighbor.
+  if (state->begin > sizeof(state->bytes) - IREE_TOKENIZER_MATCH_LOOKAHEAD) {
     state->end -= state->begin;
     memmove(state->bytes, state->bytes + state->begin, state->end);
     state->begin = 0;

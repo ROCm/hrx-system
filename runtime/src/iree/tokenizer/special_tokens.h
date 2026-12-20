@@ -29,16 +29,14 @@ enum iree_tokenizer_special_token_flag_bits_e {
   IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_NONE = 0u,
   // Absorb whitespace preceding a matched token.
   IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_LSTRIP = 1u << 0,
-  // Strip trailing whitespace after the matched token (post-processing).
-  // This is NOT a match condition — the token always matches regardless of
-  // what follows. Matches HuggingFace AddedToken.rstrip semantics.
+  // Absorb whitespace following a matched token.
   IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_RSTRIP = 1u << 1,
   // Require a word boundary on both sides of the spelling.
   IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_SINGLE_WORD = 1u << 2,
 };
 typedef uint8_t iree_tokenizer_special_token_flags_t;
 
-// How a word constraint affects overlapping spellings.
+// How word constraints and whitespace stripping affect overlapping spellings.
 typedef uint8_t iree_tokenizer_special_token_policy_t;
 enum iree_tokenizer_special_token_policy_e {
   // Select the longest eligible spelling, resolving ties in insertion order.
@@ -69,7 +67,7 @@ typedef struct iree_tokenizer_special_tokens_t {
   uint16_t bucket_count;
   // Byte to search for with memchr in a single-root table.
   uint8_t first_byte;
-  // Union of the matching policies in this table.
+  // Union of the word and strip flags in this table.
   iree_tokenizer_special_token_flags_t combined_flags;
   // Word class and collision/overlap semantics of the source vocabulary.
   iree_tokenizer_special_token_policy_t policy;
@@ -82,7 +80,7 @@ typedef struct iree_tokenizer_special_tokens_t {
   uint8_t* edge_bytes;
   // Vocabulary ID of each spelling.
   iree_tokenizer_token_id_t* ids;
-  // Matching policy of each spelling.
+  // Word and strip flags of each spelling.
   iree_tokenizer_special_token_flags_t* flags;
   // Offsets of length-prefixed spellings in data.
   uint32_t* bstring_offsets;
@@ -120,7 +118,7 @@ typedef struct iree_tokenizer_special_tokens_builder_entry_t {
   uint32_t string_offset;
   // Byte length of the spelling.
   uint16_t string_length;
-  // Matching policy for this entry.
+  // Word and strip flags for this entry.
   iree_tokenizer_special_token_flags_t flags;
 } iree_tokenizer_special_tokens_builder_entry_t;
 

@@ -52,6 +52,7 @@ iree_runtime_cc_library(
         ":model_file",
         "//runtime/src/iree/base",
         "//runtime/src/iree/tokenizer",
+        "//runtime/src/iree/tokenizer:special_tokens",
         "//runtime/src/iree/tokenizer/decoder:byte_level",
         "//runtime/src/iree/tokenizer/model:bpe",
         "//runtime/src/iree/tokenizer/segmenter:whitespace",
