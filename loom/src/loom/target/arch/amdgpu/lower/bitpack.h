@@ -10,6 +10,7 @@
 #define LOOM_TARGET_ARCH_AMDGPU_LOWER_BITPACK_H_
 
 #include "loom/codegen/low/lower/lower.h"
+#include "loom/target/arch/amdgpu/lower/byte_permute.h"
 #include "loom/target/arch/amdgpu/lower/plan.h"
 
 #ifdef __cplusplus
@@ -37,6 +38,14 @@ iree_status_t loom_amdgpu_pack_lane_bits_into_register(
     loom_low_lower_context_t* context, const loom_op_t* source_op,
     loom_value_id_t source_lane, uint32_t width, uint32_t bit_offset,
     loom_type_t lane_type, loom_value_id_t* inout_packed);
+
+// Packs 2..4 low bytes or two low halfwords in lane order. Unused bytes
+// of a partial destination word are zero.
+iree_status_t loom_amdgpu_pack_word_with_permute(
+    loom_low_lower_context_t* context, const loom_op_t* source_op,
+    loom_amdgpu_byte_permute_emitter_t* emitter, const loom_value_id_t* lanes,
+    uint32_t lane_bit_count, uint32_t lane_count, loom_type_t lane_type,
+    loom_value_id_t* out_word);
 
 // Packs 32-bit source lanes to groups of four i8 bytes using the selected byte
 // permutation plan. A partial final register defines only its semantic bytes.

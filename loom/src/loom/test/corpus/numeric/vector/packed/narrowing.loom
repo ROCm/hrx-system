@@ -37,6 +37,53 @@ check.scenario @halfword_truncation_values {
   check.return
 }
 
+// Every byte has its own sign, including the last byte of a partial word.
+// Widen both interpretations with a guard halfword after each result.
+func.def @packed_byte_signs(%input: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %inputs = buffer.view %input[%base] : buffer -> view<8xi16>
+  %outputs = buffer.view %output[%base] : buffer -> view<16xi16>
+  %halves = vector.load %inputs[0] : view<8xi16> -> vector<7xi16>
+  %bytes = vector.trunci %halves : vector<7xi16> to vector<7xi8>
+  %signed = vector.extsi %bytes : vector<7xi8> to vector<7xi16>
+  %unsigned = vector.extui %bytes : vector<7xi8> to vector<7xi16>
+  vector.store %signed, %outputs[0] : vector<7xi16>, view<16xi16>
+  vector.store %unsigned, %outputs[8] : vector<7xi16>, view<16xi16>
+  func.return
+}
+
+func.def @packed_byte_signs_oracle(%input: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %inputs = buffer.view %input[%base] : buffer -> view<8xi16>
+  %outputs = buffer.view %output[%base] : buffer -> view<16xi16>
+  %begin = index.constant 0 : index
+  %end = index.constant 7 : index
+  %step = index.constant 1 : index
+  %stride = index.constant 8 : index
+  scf.for %i = [%begin to %end step %step] {
+    %half = view.load %inputs[%i] : view<8xi16> -> i16
+    %byte = scalar.trunci %half : i16 to i8
+    %signed = scalar.extsi %byte : i8 to i16
+    %unsigned = scalar.extui %byte : i8 to i16
+    %second = index.add %i, %stride : index
+    view.store %signed, %outputs[%i] : i16, view<16xi16>
+    view.store %unsigned, %outputs[%second] : i16, view<16xi16>
+  }
+  func.return
+}
+
+check.scenario @packed_byte_sign_values {
+  check.trial[16](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %input = check.generate.random.uniform seed(%seed) range(-32768 to 32767) : tensor<8xi16>
+    %output = check.generate.fill value(23130) : tensor<16xi16>
+    check.compare<@packed_byte_signs, @packed_byte_signs_oracle>(%input, %output) : (tensor<8xi16>, tensor<16xi16>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<16xi16>
+    }
+  }
+  check.return
+}
+
 // Each part packs its low byte into wider storage words. Neither part
 // fills the native input carrier, and their boundary splits a vector store.
 func.def @pack_halfwords(%input: buffer, %output: buffer) {
