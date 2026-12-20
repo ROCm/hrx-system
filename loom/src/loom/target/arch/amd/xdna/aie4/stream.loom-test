@@ -927,6 +927,39 @@ pipeline.def<kernel> @paired(%column: index) run(%first: channel<tile<16xi32>>, 
   }
 }
 
+pipeline.def<kernel> @one_input(%column: index, %row: index) run(%first: channel<tile<16xi32>>) {
+  %c0 = index.constant 0 : index
+  %unit = index.constant 1 : index
+  %limit = index.constant 128 : index
+  pipeline.strand workers([%column, %row], [1, 1], [1, 1]) {
+    scf.for %i = [%c0 to %limit step %unit] {
+      %read, %payload = channel.acquire %first : channel<tile<16xi32>> -> (read<tile<16xi32>>, view<16xi32>)
+      channel.release %read : read<tile<16xi32>>
+    }
+  }
+}
+
+pipeline.def<kernel> @private_second(%column: index) run(%first: channel<tile<16xi32>>, %input: buffer) {
+  %c0 = index.constant 0 : index
+  %unit = index.constant 1 : index
+  %row = index.constant 4 : index
+  %limit = index.constant 128 : index
+  %offset = index.constant 0 : offset
+  %memory = pipeline.memory<workgroup>[%column, 4] : pool
+  %second = func.call @single(%memory) : (pool) -> (channel<tile<16xi32>>)
+  pipeline.strand workers([%column, 4], [1, 1], [1, 1]) {
+    scf.for %i = [%c0 to %limit step %unit] {
+      %src = buffer.view %input[%offset] : buffer -> view<16xi32>
+      %w, %dst = channel.reserve %second : channel<tile<16xi32>> -> (write<tile<16xi32>>, view<16xi32>)
+      %copy = kernel.async.copy %src to %dst {cache_scope = workgroup, cache_temporal = regular, direction = global_to_workgroup} : view<16xi32> to view<16xi32> -> kernel.async.token
+      %reads = kernel.async.group %copy : kernel.async.token -> kernel.async.group
+      kernel.async.wait %reads {newer_groups = 0} : kernel.async.group
+      channel.publish %w : write<tile<16xi32>>
+    }
+  }
+  pipeline.compose @two_inputs[%column, %row](%first, %second) : [index, index](channel<tile<16xi32>>, channel<tile<16xi32>>)
+}
+
 pipeline.def<kernel> public retain @crossed() run(%x: buffer, %y: buffer, %z: buffer) {
   %src, %other, %last = buffer.assume.noalias %x, %y, %z : buffer, buffer, buffer
   %a, %b, %c = buffer.assume.alignment %src, %other, %last {minimum_alignment = 4} : buffer, buffer, buffer
@@ -974,6 +1007,18 @@ pipeline.def<kernel> public retain @crossed() run(%x: buffer, %y: buffer, %z: bu
   pipeline.compose @two_inputs[%middle, %top_row](%c1, %d1) : [index, index](channel<tile<16xi32>>, channel<tile<16xi32>>)
   pipeline.compose @two_inputs[%middle, %lower](%c2, %d2) : [index, index](channel<tile<16xi32>>, channel<tile<16xi32>>)
   pipeline.compose @two_inputs[%last_column, %lower](%c3, %d3) : [index, index](channel<tile<16xi32>>, channel<tile<16xi32>>)
+  // Two replicas share only their first input. The third column uses
+  // a different program and has no second input. No sender can wait
+  // on another shared sender, even if the replicas are admitted first.
+  %e0 = func.call @single(%origin) : (pool) -> (channel<tile<16xi32>>)
+  %e1 = func.call @single(%near) : (pool) -> (channel<tile<16xi32>>)
+  %e2 = func.call @single(%end) : (pool) -> (channel<tile<16xi32>>)
+  %e3 = func.call @single(%left) : (pool) -> (channel<tile<16xi32>>)
+  pipeline.compose @forward(%c, %e0, %e1, %e2, %e3) : (buffer, channel<tile<16xi32>>, channel<tile<16xi32>>, channel<tile<16xi32>>, channel<tile<16xi32>>)
+  pipeline.compose @private_second[%first_column](%e0, %a) : [index](channel<tile<16xi32>>, buffer)
+  pipeline.compose @private_second[%middle](%e1, %b) : [index](channel<tile<16xi32>>, buffer)
+  pipeline.compose @one_input[%last_column, %lower](%e2) : [index, index](channel<tile<16xi32>>)
+  pipeline.compose @one_input[%first_column, %top_row](%e3) : [index, index](channel<tile<16xi32>>)
 }
 
 // ----
@@ -984,6 +1029,7 @@ CHECK: fifo.receive 1, 0 {capacity = 1, tile_stride = 64, free_lock = 2}
 // Exactly the two neighbors on row 4 can join both unpaired senders.
 CHECK-COUNT-2: fifo.receive 4, 64 {capacity = 1, tile_stride = 64, free_lock = 2}
 CHECK-COUNT-2: fifo.receive 5, 0 {capacity = 1, tile_stride = 64, free_lock = 0}
+CHECK-COUNT-3: fifo.receive 1, *free_lock = 0}
 
 // ====
 

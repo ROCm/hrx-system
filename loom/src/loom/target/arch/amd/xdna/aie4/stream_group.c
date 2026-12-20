@@ -244,10 +244,14 @@ static void loom_aie4_share_input(const loom_xdna_array_family_t* family,
     return;
   }
   input->peer = ordinal;
-  if (leader->input_order != LOOM_AIE4_INPUT_ORDER_PAIRED) {
+  // A private second input cannot couple two senders. Keep the shared
+  // port open to a third reader even if the first two are replicas.
+  if (leader->multicast_inputs > 1 &&
+      leader->input_order != LOOM_AIE4_INPUT_ORDER_PAIRED) {
     leader->multicast_source = sharing;
   }
-  if (worker->input_order != LOOM_AIE4_INPUT_ORDER_PAIRED) {
+  if (worker->multicast_inputs > 1 &&
+      worker->input_order != LOOM_AIE4_INPUT_ORDER_PAIRED) {
     worker->multicast_source = sharing;
   }
 }

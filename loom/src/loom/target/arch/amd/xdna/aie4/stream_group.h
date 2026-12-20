@@ -120,6 +120,8 @@ typedef struct loom_aie4_stream_t {
   uint8_t binding_policy;
   // Earlier FIFO owning the shared binding endpoint, or UINT8_MAX.
   uint8_t peer;
+  // This explicit distribution can bind several cores to the same sender.
+  bool multicast;
 } loom_aie4_stream_t;
 
 // Input progress established while binding the core's channel actions.
@@ -161,6 +163,8 @@ typedef struct loom_aie4_progress_t {
   uint8_t input_order;
   // Shared sender ordinal or LOOM_AIE4_MULTICAST_* within the current group.
   uint8_t multicast_source;
+  // Number of distinct inputs offered to multiple receivers.
+  uint8_t multicast_inputs;
   // Number of this core's streams still waiting for an address record.
   uint8_t pending_indices;
   // Linked streams of a core or contiguous endpoints borrowing this index.
