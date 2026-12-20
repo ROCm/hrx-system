@@ -7,7 +7,7 @@ func.def @observe(%first: error, %second: error) -> (i32) {
 // The two validation bits vary independently. Inspecting the forward join
 // leaves both inputs available for the reverse join. The final output slot
 // counts completed checks, including those that return a nonempty error.
-func.def nothrow @check_rows(%input: buffer, %output: buffer) {
+func.def @check_rows(%input: buffer, %output: buffer) {
   %input_bytes, %output_bytes = buffer.assume.noalias %input, %output : buffer, buffer
   %base = index.constant 0 : offset
   %masks = buffer.view %input_bytes[%base] : buffer -> view<4xi32>

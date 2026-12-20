@@ -100,6 +100,9 @@ typedef struct loom_verify_region_scope_t {
   // Every region back to the callable admits deliberate raises.
   uint8_t allows_raise : 1;
 
+  // A protecting catch or the callable's throws contract accepts a raise.
+  uint8_t has_raise_target : 1;
+
   // Template expansion only accepts a direct body return.
   uint8_t in_template : 1;
 
@@ -157,8 +160,8 @@ typedef struct loom_verify_state_t {
   // Functions awaiting access-bound checks after structural verification.
   struct loom_verify_argument_access_t* argument_access;
 
-  // Shared proof for nothrow promises and owner returns that an enclosing
-  // catch could intercept if cleanup raises.
+  // Shared proof for potentially escaping sites and owner returns that
+  // a raising cleanup can redirect.
   struct {
     // Selected definitions, in verification order.
     loom_symbol_id_t* roots;

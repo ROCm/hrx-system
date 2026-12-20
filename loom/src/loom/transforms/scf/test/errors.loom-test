@@ -2,11 +2,11 @@
 
 type.decl import("media", "frame") @Frame
 
-func.decl import("trace") nothrow @record(%id: i32)
+func.decl import("trace") @record(%id: i32)
 
 // An unreachable catch cannot return. Run inner cleanup, then outer
 // cleanup, and forward both values out of the nested scopes.
-func.def nothrow @complete(%frame: ref<@Frame>, %id: i32, %problem: error) -> (i32, error) {
+func.def @complete(%frame: ref<@Frame>, %id: i32, %problem: error) -> (i32, error) {
   %code, %cause = scf.try -> (i32, error) {
     %value = scf.try -> (i32) {
       %result = func.call @inspect(%problem) : (error) -> (i32)
@@ -31,9 +31,9 @@ func.def @inspect(%problem: error) -> (i32) {
 // ----
 type.decl import("media", "frame") @Frame
 
-func.decl import("trace") nothrow @record(%id: i32)
+func.decl import("trace") @record(%id: i32)
 
-func.def nothrow @complete(%frame: ref<@Frame>, %id: i32, %problem: error) -> (i32, error) {
+func.def @complete(%frame: ref<@Frame>, %id: i32, %problem: error) -> (i32, error) {
   %result = func.call @inspect(%problem) : (error) -> (i32)
   func.call @record(%id) : (i32)
   ref.release %frame : ref<@Frame>
@@ -49,11 +49,11 @@ func.def @inspect(%problem: error) -> (i32) {
 
 // RUN: pass simplify-errors
 
-func.decl import("request") @read()
+func.decl import("request") throws @read()
 
 // Retain the catch that handles the raise. Only the empty finally is dead.
 // A forwarding catch leaves the call's destination unchanged.
-func.def @twice() {
+func.def throws @twice() {
   scf.try {
     func.call @read() : ()
   } catch(%first: error) {
@@ -68,7 +68,7 @@ func.def @twice() {
 }
 
 // A new raise from cleanup must preserve the pending cause.
-func.def @pending(%cause: error) {
+func.def throws @pending(%cause: error) {
   scf.try {
     scf.throw %cause : error
   } catch(%first: error) {
@@ -80,9 +80,9 @@ func.def @pending(%cause: error) {
 }
 
 // ----
-func.decl import("request") @read()
+func.decl import("request") throws @read()
 
-func.def @twice() {
+func.def throws @twice() {
   scf.try {
     func.call @read() : ()
   } catch(%first: error) {
@@ -91,7 +91,7 @@ func.def @twice() {
   func.return
 }
 
-func.def @pending(%cause: error) {
+func.def throws @pending(%cause: error) {
   scf.try {
     scf.throw %cause : error
   } finally {
@@ -104,13 +104,13 @@ func.def @pending(%cause: error) {
 
 // RUN: pass simplify-errors
 
-func.decl import("request") @read()
+func.decl import("request") throws @read()
 
-func.decl import("trace") nothrow @done()
+func.decl import("trace") @done()
 
 // The outer catch is unreachable but its cleanup still applies to a
 // return from the inner catch.
-func.def nothrow @nested_return(%fallback: error) -> (error) {
+func.def @nested_return(%fallback: error) -> (error) {
   scf.try {
     scf.try {
       func.call @read() : ()
@@ -125,7 +125,7 @@ func.def nothrow @nested_return(%fallback: error) -> (error) {
   func.return %fallback : error
 }
 
-func.def nothrow @early(%condition: i1) {
+func.def @early(%condition: i1) {
   scf.try {
     func.exit %condition : i1 {
       func.return
@@ -138,11 +138,11 @@ func.def nothrow @early(%condition: i1) {
 }
 
 // ----
-func.decl import("request") @read()
+func.decl import("request") throws @read()
 
-func.decl import("trace") nothrow @done()
+func.decl import("trace") @done()
 
-func.def nothrow @nested_return(%fallback: error) -> (error) {
+func.def @nested_return(%fallback: error) -> (error) {
   scf.try {
     scf.try {
       func.call @read() : ()
@@ -155,7 +155,7 @@ func.def nothrow @nested_return(%fallback: error) -> (error) {
   func.return %fallback : error
 }
 
-func.def nothrow @early(%condition: i1) {
+func.def @early(%condition: i1) {
   scf.try {
     func.exit %condition : i1 {
       func.return
@@ -170,14 +170,14 @@ func.def nothrow @early(%condition: i1) {
 
 // RUN: pass simplify-errors
 
-func.decl import("trace") nothrow @done()
+func.decl import("trace") @done()
 
-func.decl import("request") @check()
+func.decl import("request") throws @check()
 
 // A nonthrowing call may fail terminally, suspend, or never return. The
 // common continuation only runs after the call completes normally. A raise
 // from that continuation still belongs to the outer catch.
-func.def nothrow @finish() {
+func.def @finish() {
   scf.try {
     scf.try {
       func.call @done() : ()
@@ -202,11 +202,11 @@ func.def @recurse() {
 }
 
 // ----
-func.decl import("trace") nothrow @done()
+func.decl import("trace") @done()
 
-func.decl import("request") @check()
+func.decl import("request") throws @check()
 
-func.def nothrow @finish() {
+func.def @finish() {
   scf.try {
     func.call @done() : ()
     func.call @check() : ()
@@ -238,7 +238,7 @@ func.def @early(%fallback: error) -> (error) {
 }
 
 // The cleanup itself throws without a normal continuation.
-func.def @cleanup(%cause: error) {
+func.def throws @cleanup(%cause: error) {
   scf.try {
   } finally {
     scf.throw %cause : error
@@ -256,7 +256,7 @@ func.def @early(%fallback: error) -> (error) {
   func.return %reason : error
 }
 
-func.def @cleanup(%cause: error) {
+func.def throws @cleanup(%cause: error) {
   scf.try {
   } finally {
     scf.throw %cause : error

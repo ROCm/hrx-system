@@ -75,10 +75,10 @@ storage that does not originate at an explicit workload argument. Kernel
 verification proves each admitted load's storage origin at the `kernel.def`
 that owns the contract.
 
-A launch helper must also complete without raising. For a helper whose body
-is unavailable, put the [`nothrow` promise](functions-and-control.md#function-modifiers-state-contracts)
-on the declaration, for example `func.decl pure nothrow @groups(%n: index) -> (index)`.
-An unselected template family makes the same promise on `template.decl`.
+A launch helper or template family cannot declare
+[`throws`](functions-and-control.md#function-modifiers-state-contracts).
+A declaration such as `func.decl pure @groups(%n: index) -> (index)`
+already rules out an escaping raise, even when the body is unavailable.
 
 Storage-derived values may determine workgroup counts after their range is
 proven to fit the dispatch ABI's unsigned 32-bit domain. They cannot determine

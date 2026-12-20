@@ -1188,8 +1188,12 @@ ERR_STRUCTURE_073 = ErrorDef(
     domain=ErrorDomain.STRUCTURE,
     code=73,
     severity=Severity.ERROR,
-    summary="A deliberate raise can escape a nothrow function.",
-    message="{op_name} can raise out of nothrow function '@{function}'",
+    summary="An unhandled raise requires a throws declaration.",
+    message="{op_name} can raise out of '@{function}' without throws",
+    fix_hint=(
+        "Catch the raise with scf.try or declare throws on the enclosing "
+        "function or template family"
+    ),
     params=(
         ErrorParam("op_name", ParamKind.STRING),
         ErrorParam("function", ParamKind.STRING),

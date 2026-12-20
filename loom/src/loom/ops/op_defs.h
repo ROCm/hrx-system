@@ -1233,10 +1233,19 @@ bool loom_func_like_region_projects_args(const loom_module_t* module,
 loom_callable_effect_contract_t loom_func_like_effect_contract(
     loom_func_like_t func);
 
-// Returns the author of the nothrow promise that binds |func|, or NULL.
-// Template implementations inherit the promise from their family.
-const loom_op_t* loom_func_like_nothrow_promise(const loom_module_t* module,
-                                                loom_func_like_t func);
+// Returns the callable that declares the raise contract. An implementation
+// inherits it from its template family, which may still be a forward reference
+// during construction. All other callables own their contract.
+loom_func_like_t loom_func_like_raise_boundary(const loom_module_t* module,
+                                               loom_func_like_t func);
+
+// True when this declaration or definition permits an implicit raise to escape.
+static inline bool loom_func_like_declares_throws(loom_func_like_t func) {
+  return func.vtable &&
+         func.vtable->raise_contract_attr_index < func.op->attribute_count &&
+         !loom_attr_is_absent(loom_op_const_attrs(
+             func.op)[func.vtable->raise_contract_attr_index]);
+}
 
 // Sets the callable effect contract on a function-like operation.
 //

@@ -35,7 +35,7 @@ typedef struct loom_parser_t {
   loom_builder_t builder;
   // Fragment parsing maintains use/def state without a module-wide rebuild.
   bool finalize_operations;
-  // Qualified applications whose control effects need complete callee bodies.
+  // Qualified applications that may reference a forward declaration.
   bool bind_call_effects;
   loom_parser_scope_t* scope;
 

@@ -10,24 +10,9 @@
 #include "loom/ops/op_defs.h"
 #include "loom/ops/scf/ops.h"
 
-typedef struct loom_error_caller_t {
-  // Next call to the same definition.
-  struct loom_error_caller_t* next;
-  // Local witness if this callee raises.
-  const loom_op_t* call;
-  // Lexical destination within the caller, or NULL at function scope.
-  loom_error_clause_t* clause;
-  // Graph node of the caller, stable across rooted discovery.
-  uint16_t caller;
-} loom_error_caller_t;
-
 typedef struct loom_error_function_t {
   // First local site from which a raise can escape this function.
   const loom_op_t* witness;
-  // All distinct sites that call this definition.
-  loom_error_caller_t* callers;
-  // Next newly raising function to visit, or UINT16_MAX.
-  uint16_t next;
   // Terminating return of this callable, also used in nested exit regions.
   loom_op_kind_t return_kind;
 } loom_error_function_t;
@@ -41,12 +26,9 @@ typedef struct loom_error_discovery_t {
   iree_host_size_t capacity;
   // Active path in preorder, ending at the innermost try clause.
   loom_error_clause_t* clause;
-  // Worklist of definitions whose escaping witness was just established.
-  uint16_t pending;
 } loom_error_discovery_t;
 
-// Facts only transition from empty to a witness. Each clause propagates at
-// most once and each raising function notifies each of its callers once.
+// Each clause propagates its first escaping site at most once.
 static void loom_error_propagate(loom_error_discovery_t* discovery,
                                  uint16_t node_index,
                                  loom_error_clause_t* clause,
@@ -74,8 +56,6 @@ static void loom_error_propagate(loom_error_discovery_t* discovery,
     return;
   }
   function->witness = witness;
-  function->next = discovery->pending;
-  discovery->pending = node_index;
 }
 
 static iree_status_t loom_error_admit(void* user_data, uint16_t node_index,
@@ -144,24 +124,6 @@ static iree_status_t loom_error_collect(void* user_data, uint16_t node_index,
   } else if (clause && op->kind == flow->functions[node_index].return_kind &&
              loom_region_allows_return(module, context->region)) {
     loom_error_record_return(clause);
-  } else if (loom_call_like_isa(call)) {
-    const loom_symbol_id_t callee = loom_call_like_callee(call).symbol_id;
-    const loom_call_graph_node_t* node =
-        loom_call_graph_node(&flow->graph, callee);
-    if (node) {
-      loom_error_function_t* function =
-          &flow->functions[node - flow->graph.nodes];
-      loom_error_caller_t* site = NULL;
-      IREE_RETURN_IF_ERROR(
-          iree_arena_allocate(discovery->arena, sizeof(*site), (void**)&site));
-      *site = (loom_error_caller_t){.next = function->callers,
-                                    .call = op,
-                                    .clause = clause,
-                                    .caller = node_index};
-      function->callers = site;
-    } else if (loom_callable_effects_may_raise(module, op)) {
-      loom_error_propagate(discovery, node_index, clause, op);
-    }
   } else if (loom_scf_throw_isa(op) ||
              (iree_any_bit_set(op->traits, LOOM_TRAIT_CALLABLE_BOUNDARY) &&
               loom_callable_effects_may_raise(module, op))) {
@@ -176,8 +138,7 @@ iree_status_t loom_error_flow_build(const loom_module_t* module,
                                     iree_arena_allocator_t* arena,
                                     loom_error_flow_t* out_flow) {
   *out_flow = (loom_error_flow_t){0};
-  loom_error_discovery_t discovery = {
-      .arena = arena, .flow = out_flow, .pending = UINT16_MAX};
+  loom_error_discovery_t discovery = {.arena = arena, .flow = out_flow};
   const loom_call_graph_options_t options = {
       .roots = roots,
       .root_count = root_count,
@@ -188,16 +149,7 @@ iree_status_t loom_error_flow_build(const loom_module_t* module,
   };
   IREE_RETURN_IF_ERROR(
       loom_call_graph_build(module, &options, arena, &out_flow->graph));
-  while (discovery.pending != UINT16_MAX) {
-    loom_error_function_t* function = &out_flow->functions[discovery.pending];
-    discovery.pending = function->next;
-    for (loom_error_caller_t* site = function->callers; site;
-         site = site->next) {
-      loom_error_propagate(&discovery, site->caller, site->clause, site->call);
-    }
-  }
-  // Reachability of a nested catch is only known at the fixed point. Its
-  // returns, like those of the body, owe cleanup in all enclosing scopes.
+  // Only reachable returns from a nested handler owe outer cleanup.
   for (loom_error_scope_t* scope = out_flow->scopes; scope;
        scope = scope->previous) {
     if (scope->enclosing && (scope->body_returns ||

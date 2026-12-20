@@ -206,7 +206,7 @@ func.def @forwards_guarded_loop_condition(%input: view<37xi32>, %start: index) -
 
 // Each check is private. The payload still proves that every incoming
 // value at the shared failure block is nonzero.
-func.decl import("reader") nothrow @next(%input: buffer) -> (i32)
+func.decl import("reader") @next(%input: buffer) -> (i32)
 
 func.def @checked_reads(%input: buffer) -> (i32) {
   %c0 = scalar.constant 0 : i32
@@ -234,7 +234,7 @@ func.def @checked_reads(%input: buffer) -> (i32) {
 }
 
 // ----
-func.decl import("reader") nothrow @next(%input: buffer) -> (i32)
+func.decl import("reader") @next(%input: buffer) -> (i32)
 
 func.def @checked_reads(%input: buffer) -> (i32) {
   %c0 = scalar.constant 0 : i32
@@ -259,7 +259,7 @@ func.def @checked_reads(%input: buffer) -> (i32) {
 
 // Both alternatives reach a new comparison of the same result. The
 // incoming edge facts can thread the join in opposite directions.
-func.decl import("reader") nothrow @next(%input: buffer) -> (i32)
+func.decl import("reader") @next(%input: buffer) -> (i32)
 
 func.def @recheck_at_join(%input: buffer, %yes: i32, %no: i32) -> (i32) {
   %c0 = scalar.constant 0 : i32
@@ -282,7 +282,7 @@ func.def @recheck_at_join(%input: buffer, %yes: i32, %no: i32) -> (i32) {
 }
 
 // ----
-func.decl import("reader") nothrow @next(%input: buffer) -> (i32)
+func.decl import("reader") @next(%input: buffer) -> (i32)
 
 func.def @recheck_at_join(%input: buffer, %yes: i32, %no: i32) -> (i32) {
   %c0 = scalar.constant 0 : i32
@@ -301,7 +301,7 @@ func.def @recheck_at_join(%input: buffer, %yes: i32, %no: i32) -> (i32) {
 
 // Even when the sampled integer dies at the first check, its strict order
 // excludes the smallest possible limit on the continuing arm.
-func.decl import("reader") nothrow @next(%input: buffer) -> (i32)
+func.decl import("reader") @next(%input: buffer) -> (i32)
 
 func.def @strict_guard_narrows_limit(%input: buffer, %limit: i32, %rejected: i32) -> (i32) {
   %value = func.call @next(%input) : (buffer) -> (i32)
@@ -318,7 +318,7 @@ func.def @strict_guard_narrows_limit(%input: buffer, %limit: i32, %rejected: i32
 }
 
 // ----
-func.decl import("reader") nothrow @next(%input: buffer) -> (i32)
+func.decl import("reader") @next(%input: buffer) -> (i32)
 
 func.def @strict_guard_narrows_limit(%input: buffer, %limit: i32, %rejected: i32) -> (i32) {
   %value = func.call @next(%input) : (buffer) -> (i32)

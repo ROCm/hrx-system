@@ -27,6 +27,7 @@
 #include "loom/target/low_legality.h"
 #include "loom/target/pass_environment.h"
 #include "loom/target/reporting/low.h"
+#include "loom/transforms/func/errors.h"
 
 typedef struct loom_low_source_to_low_pass_state_t {
   // Control-flow shape expected by source-to-low.
@@ -490,6 +491,15 @@ iree_status_t loom_low_source_to_low_run(loom_pass_t* pass,
     if (selection->kind == LOOM_LOW_SOURCE_SELECTION_REPRESENTATION) {
       ++selected_projection_count;
       continue;
+    }
+    // The callable ABI must preserve a declared raise even if the body
+    // happens to always succeed.
+    if (module->may_have_throws &&
+        loom_func_like_declares_throws(selection->func)) {
+      status = loom_diagnose_exceptional_exit(pass, module, selection->func.op);
+      ++statistics->errors;
+      emitted_error_diagnostics = true;
+      break;
     }
     if (selection->kind == LOOM_LOW_SOURCE_SELECTION_DECLARATION) {
       ++selected_declaration_count;

@@ -169,7 +169,7 @@ func.def @release_pending_result(%frame: ref<@Frame>) -> (ref<@Frame>) {
 
 type.decl import("media", "frame") @Frame
 
-func.decl import("request") @check()
+func.decl import("request") throws @check()
 
 // Only one of these two yields can transfer the frame.
 func.def @keep_frame(%frame: ref<@Frame>) -> (ref<@Frame>) {
@@ -188,10 +188,10 @@ func.def @keep_frame(%frame: ref<@Frame>) -> (ref<@Frame>) {
 // RUN: verify
 
 type.decl import("media", "frame") @Frame
-func.decl import("request") @check()
+func.decl import("request") throws @check()
 
 // The observation in the handler must not hide a later one in finally.
-func.def @observe_after_yield(%frame: ref<@Frame>, %trace: i1) -> (ref<@Frame>) {
+func.def throws @observe_after_yield(%frame: ref<@Frame>, %trace: i1) -> (ref<@Frame>) {
   %result = scf.try -> (ref<@Frame>) {
     func.call @check() : ()
     scf.yield %frame : ref<@Frame>
@@ -248,7 +248,7 @@ func.def @release_in_cleanup(%frame: ref<@Frame>, %cause: error) {
 
 // RUN: pass canonicalize,cse,dce
 
-func.def @throw_or_return(%condition: i1, %cause: error) -> (error) {
+func.def throws @throw_or_return(%condition: i1, %cause: error) -> (error) {
   %result = scf.if %condition -> (error) {
     scf.throw %cause : error
   } else {
@@ -257,14 +257,14 @@ func.def @throw_or_return(%condition: i1, %cause: error) -> (error) {
   func.return %result : error
 }
 
-func.def @first_iteration(%begin: index, %end: index, %step: index, %cause: error) -> (error) {
+func.def throws @first_iteration(%begin: index, %end: index, %step: index, %cause: error) -> (error) {
   %result = scf.for %iv = [%begin to %end step %step](%current = %cause : error) -> (error) {
     scf.throw %current : error
   }
   func.return %result : error
 }
 
-func.def @no_normal_tuple(%variant: index, %cause: error, %number: i32) -> (i32, error) {
+func.def throws @no_normal_tuple(%variant: index, %cause: error, %number: i32) -> (i32, error) {
   %result, %reason = scf.switch %variant -> (i32, error) {
     case 0 {
       scf.throw %cause : error
@@ -276,7 +276,7 @@ func.def @no_normal_tuple(%variant: index, %cause: error, %number: i32) -> (i32,
   func.return %result, %reason : i32, error
 }
 
-func.def @selected_throw(%cause: error) -> (error) {
+func.def throws @selected_throw(%cause: error) -> (error) {
   %always = scalar.constant 1 : i1
   %result = scf.if %always -> (error) {
     scf.throw %cause : error
@@ -286,7 +286,7 @@ func.def @selected_throw(%cause: error) -> (error) {
   func.return %result : error
 }
 
-func.def @no_backedge(%condition: i1, %cause: error, %number: i32) -> (i32) {
+func.def throws @no_backedge(%condition: i1, %cause: error, %number: i32) -> (i32) {
   %result = scf.while(%initial = %number : i32) -> (i32) {
     scf.condition %condition, %initial : i1, i32
   } do(%current: i32) {
@@ -318,7 +318,7 @@ func.def public @inspect(%cause: error, %fallback: error) -> (i32) {
 
 // RUN: pass inline-callables,canonicalize,cse,dce
 
-func.def inline @checked(%cause: error) {
+func.def throws inline @checked(%cause: error) {
   scf.try {
     scf.throw %cause : error
   } finally {
@@ -327,14 +327,14 @@ func.def inline @checked(%cause: error) {
   func.return
 }
 
-func.def public @check_twice(%cause: error) {
+func.def public throws @check_twice(%cause: error) {
   func.call @checked(%cause) : (error)
   func.call @checked(%cause) : (error)
   func.return
 }
 
 // ----
-func.def public @check_twice(%cause: error) {
+func.def public throws @check_twice(%cause: error) {
   scf.try {
     scf.throw %cause : error
   } finally {
@@ -352,9 +352,9 @@ func.def public @check_twice(%cause: error) {
 
 // RUN: pass lower-error-codes
 
-func.decl import("request") @prepare()
+func.decl import("request") throws @prepare()
 
-func.def @requires_cleanup() {
+func.def throws @requires_cleanup() {
   // ERROR@+1: LOWERING/076 {op_name="scf.try", phase_name="lower-error-codes"}
   scf.try {
     func.call @prepare() : ()
@@ -368,7 +368,7 @@ func.def @requires_cleanup() {
 
 // RUN: pass scf-to-cfg
 
-func.def @requires_unwind(%condition: i1, %reason: error) {
+func.def throws @requires_unwind(%condition: i1, %reason: error) {
   scf.if %condition {
     // ERROR@+1: LOWERING/076 {op_name="scf.throw", phase_name="scf-to-cfg"}
     scf.throw %reason : error
@@ -384,9 +384,9 @@ func.def @requires_unwind(%condition: i1, %reason: error) {
 // three paths, while the fallthrough is reached only without a transfer.
 type.decl import("media", "frame") @Frame
 
-func.decl import("requests") @prepare()
+func.decl import("requests") throws @prepare()
 
-func.decl import("requests") nothrow @finish()
+func.decl import("requests") @finish()
 
 func.def @select_frame(%frame: ref<@Frame>, %fast: i1, %attempts: index) -> (ref<@Frame>) {
   %begin = index.constant 0 : index
@@ -409,9 +409,9 @@ func.def @select_frame(%frame: ref<@Frame>, %fast: i1, %attempts: index) -> (ref
 // ----
 type.decl import("media", "frame") @Frame
 
-func.decl import("requests") @prepare()
+func.decl import("requests") throws @prepare()
 
-func.decl import("requests") nothrow @finish()
+func.decl import("requests") @finish()
 
 func.def @select_frame(%frame: ref<@Frame>, %fast: i1, %attempts: index) -> (ref<@Frame>) {
   %begin = index.constant 0 : index
@@ -439,7 +439,7 @@ func.def @select_frame(%frame: ref<@Frame>, %fast: i1, %attempts: index) -> (ref
 // receive an error if the protected body did not already return the frame.
 type.decl import("media", "frame") @Frame
 
-func.decl import("requests") @step()
+func.decl import("requests") throws @step()
 
 func.def @finish() {
   scf.try {
@@ -450,7 +450,7 @@ func.def @finish() {
   func.return
 }
 
-func.def nothrow @serve(%ready: i1, %frame: ref<@Frame>) -> (ref<@Frame>) {
+func.def @serve(%ready: i1, %frame: ref<@Frame>) -> (ref<@Frame>) {
   scf.try {
     scf.try {
       func.exit %ready : i1 {
@@ -473,9 +473,9 @@ func.def nothrow @serve(%ready: i1, %frame: ref<@Frame>) -> (ref<@Frame>) {
 // A recovery that rethrows cannot reach the local continuation.
 type.decl import("media", "frame") @Frame
 
-func.decl import("requests") @finish()
+func.decl import("requests") throws @finish()
 
-func.def @serve(%ready: i1, %frame: ref<@Frame>) -> (ref<@Frame>) {
+func.def throws @serve(%ready: i1, %frame: ref<@Frame>) -> (ref<@Frame>) {
   scf.try {
     scf.try {
       func.exit %ready : i1 {
@@ -497,7 +497,7 @@ func.def @serve(%ready: i1, %frame: ref<@Frame>) -> (ref<@Frame>) {
 // The pointer has its own lifetime through cleanup, even on the return path.
 type.decl import("media", "frame") @Frame
 
-func.decl import("requests") @prepare()
+func.decl import("requests") throws @prepare()
 
 func.def @serve(%frame: ref<@Frame>) -> (ref<@Frame>) {
   %borrowed = ref.borrow %frame : ref<@Frame> -> ptr<@Frame>
@@ -518,7 +518,7 @@ func.def @serve(%frame: ref<@Frame>) -> (ref<@Frame>) {
 // A later disjoint return cannot hide a use of the transferred owner in cleanup.
 type.decl import("media", "frame") @Frame
 
-func.decl import("requests") @prepare()
+func.decl import("requests") throws @prepare()
 
 func.def @serve(%frame: ref<@Frame>) -> (ref<@Frame>) {
   scf.try {
@@ -541,7 +541,7 @@ func.def @serve(%frame: ref<@Frame>) -> (ref<@Frame>) {
 // normal completion makes the frame unavailable across the following CFG edge.
 type.decl import("media", "frame") @Frame
 
-func.def @finish() {
+func.def throws @finish() {
   %cause = error.constant<aborted> : error
   scf.throw %cause : error
 }
@@ -568,7 +568,7 @@ func.def @serve(%frame: ref<@Frame>) -> (ref<@Frame>) {
 // An earlier move can reach the handler even though the exit ends in a return.
 type.decl import("media", "frame") @Frame
 
-func.decl import("requests") @check()
+func.decl import("requests") throws @check()
 
 func.def @serve(%frame: ref<@Frame>, %fallback: ref<@Frame>, %ready: i1) -> (ref<@Frame>) {
   scf.try {
@@ -592,7 +592,7 @@ func.def @serve(%frame: ref<@Frame>, %fallback: ref<@Frame>, %ready: i1) -> (ref
 // when the outer handler runs.
 type.decl import("media", "frame") @Frame
 
-func.decl import("requests") @finish()
+func.decl import("requests") throws @finish()
 
 func.def @serve(%frame: ref<@Frame>) -> (ref<@Frame>) {
   scf.try {

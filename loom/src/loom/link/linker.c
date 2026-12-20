@@ -332,20 +332,12 @@ static iree_status_t loom_linker_register_symbol_set(loom_linker_t* linker,
   return iree_ok_status();
 }
 
-typedef struct loom_linker_clone_t {
-  // Link that owns the cloned operations and deferred call bindings.
-  loom_linker_t* linker;
-  // Target identity shared by all nested ops, or invalid for a non-symbol.
-  loom_symbol_id_t owner;
-} loom_linker_clone_t;
-
 static iree_status_t loom_linker_register_cloned_op(void* user_data,
                                                     loom_op_t* op) {
-  loom_linker_clone_t* clone = (loom_linker_clone_t*)user_data;
-  loom_linker_t* linker = clone->linker;
+  loom_linker_t* linker = user_data;
   if (loom_callable_effects_need_binding(op)) {
-    IREE_RETURN_IF_ERROR(loom_callable_bindings_record(&linker->call_bindings,
-                                                       clone->owner, op));
+    IREE_RETURN_IF_ERROR(
+        loom_callable_bindings_record(&linker->call_bindings, op));
   }
   loom_attribute_t* attrs = loom_op_attrs(op);
   for (uint8_t i = 0; i < op->attribute_count; ++i) {
@@ -1083,16 +1075,14 @@ static iree_status_t loom_link_merge_symbol_contract(
 
 static iree_status_t loom_linker_clone_source_op(loom_linker_source_t* source,
                                                  const loom_op_t* source_op,
-                                                 loom_symbol_id_t owner,
                                                  loom_op_t* before_op,
                                                  loom_op_t** out_cloned_op) {
   loom_builder_t builder;
   loom_builder_initialize(
       source->linker->target_module, &source->linker->target_module->arena,
       loom_module_block(source->linker->target_module), &builder);
-  loom_linker_clone_t clone = {.linker = source->linker, .owner = owner};
   builder.on_op_finalized.fn = loom_linker_register_cloned_op;
-  builder.on_op_finalized.user_data = &clone;
+  builder.on_op_finalized.user_data = source->linker;
   if (before_op) {
     loom_builder_set_before(&builder, before_op);
   }
@@ -1323,9 +1313,9 @@ static iree_status_t loom_linker_clone_or_merge_symbol_op(
 
   if (!target_op) {
     loom_op_t* cloned_op = NULL;
-    IREE_RETURN_IF_ERROR(
-        loom_linker_clone_source_op(source, source_op, target_ref.symbol_id,
-                                    /*before_op=*/NULL, &cloned_op));
+    IREE_RETURN_IF_ERROR(loom_linker_clone_source_op(source, source_op,
+                                                     /*before_op=*/NULL,
+                                                     &cloned_op));
     return loom_linker_commit_symbol_output(source, root_module, root_op,
                                             target_ref, cloned_op, output);
   }
@@ -1334,8 +1324,8 @@ static iree_status_t loom_linker_clone_or_merge_symbol_op(
       loom_link_symbol_is_declaration(target_symbol);
   if (target_declaration && !source_declaration) {
     loom_op_t* cloned_op = NULL;
-    IREE_RETURN_IF_ERROR(loom_linker_clone_source_op(
-        source, source_op, target_ref.symbol_id, target_op, &cloned_op));
+    IREE_RETURN_IF_ERROR(
+        loom_linker_clone_source_op(source, source_op, target_op, &cloned_op));
     IREE_RETURN_IF_ERROR(loom_link_merge_symbol_contract(
         linker, source, linker->target_module, target_op, source->arena,
         target_ref, cloned_op, output == LOOM_LINKER_SYMBOL_OUTPUT_AUTHORED));
@@ -1660,9 +1650,9 @@ static iree_status_t loom_linker_clone_module_body(
         continue;
       }
       loom_op_t* cloned_op = NULL;
-      IREE_RETURN_IF_ERROR(
-          loom_linker_clone_source_op(source, source_op, LOOM_SYMBOL_ID_INVALID,
-                                      /*before_op=*/NULL, &cloned_op));
+      IREE_RETURN_IF_ERROR(loom_linker_clone_source_op(source, source_op,
+                                                       /*before_op=*/NULL,
+                                                       &cloned_op));
       continue;
     }
 
@@ -2001,7 +1991,6 @@ static iree_status_t loom_linker_add_exact_selection(
       } else {
         loom_op_t* cloned_op = NULL;
         status = loom_linker_clone_source_op(&source, source_op,
-                                             LOOM_SYMBOL_ID_INVALID,
                                              /*before_op=*/NULL, &cloned_op);
       }
     }
@@ -2096,8 +2085,7 @@ iree_status_t loom_linker_finish(loom_linker_t* linker,
   if (linker->rejected) {
     return iree_ok_status();
   }
-  IREE_RETURN_IF_ERROR(loom_callable_bindings_finish(&linker->call_bindings,
-                                                     linker->target_module));
+  loom_callable_bindings_finish(&linker->call_bindings, linker->target_module);
   IREE_RETURN_IF_ERROR(loom_module_compute_uses(linker->target_module));
   *out_module = linker->target_module;
   linker->target_module = NULL;

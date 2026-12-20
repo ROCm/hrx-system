@@ -694,7 +694,7 @@ func.def @keeps_volatile_private_noop(%output: buffer, %value: i64) {
 // ====
 
 // Promoting a private slot adds a result only to the ordinary exits.
-func.def @promote_with_raise(%choose: i1, %first: i32, %second: i32) -> (i32) {
+func.def throws @promote_with_raise(%choose: i1, %first: i32, %second: i32) -> (i32) {
   %bytes = index.constant 4 : offset
   %base = index.constant 0 : offset
   %storage = buffer.alloca<private> align(4) %bytes : buffer
@@ -711,7 +711,7 @@ func.def @promote_with_raise(%choose: i1, %first: i32, %second: i32) -> (i32) {
 }
 
 // ----
-func.def @promote_with_raise(%choose: i1, %first: i32, %second: i32) -> (i32) {
+func.def throws @promote_with_raise(%choose: i1, %first: i32, %second: i32) -> (i32) {
   %10 = scf.if %choose -> (i32) {
     scf.yield %second : i32
   } else {

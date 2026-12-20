@@ -170,6 +170,22 @@ static bool loom_module_contains_error_type(const loom_module_t* module) {
                                                 0) != LOOM_TYPE_ID_INVALID;
 }
 
+iree_status_t loom_diagnose_exceptional_exit(loom_pass_t* pass,
+                                             const loom_module_t* module,
+                                             const loom_op_t* exit) {
+  loom_diagnostic_param_t params[] = {
+      loom_param_string(loom_op_name(module, exit)),
+      loom_param_string(pass->info->name),
+  };
+  loom_diagnostic_emission_t emission = {
+      .op = exit,
+      .error = LOOM_ERR_LOWERING_076,
+      .params = params,
+      .param_count = IREE_ARRAYSIZE(params),
+  };
+  return iree_diagnostic_emit(pass->diagnostic_emitter, &emission);
+}
+
 iree_status_t loom_require_normal_exits(loom_pass_t* pass,
                                         loom_module_t* module,
                                         loom_region_t* region) {
@@ -184,20 +200,8 @@ iree_status_t loom_require_normal_exits(loom_pass_t* pass,
   IREE_RETURN_IF_ERROR(loom_walk_region(
       module, region, LOOM_WALK_PRE_ORDER,
       (loom_walk_callback_t){loom_find_exceptional_exit, &exit}, &walk_result));
-  if (!exit) {
-    return iree_ok_status();
-  }
-  loom_diagnostic_param_t params[] = {
-      loom_param_string(loom_op_name(module, exit)),
-      loom_param_string(pass->info->name),
-  };
-  loom_diagnostic_emission_t emission = {
-      .op = exit,
-      .error = LOOM_ERR_LOWERING_076,
-      .params = params,
-      .param_count = IREE_ARRAYSIZE(params),
-  };
-  return iree_diagnostic_emit(pass->diagnostic_emitter, &emission);
+  return exit ? loom_diagnose_exceptional_exit(pass, module, exit)
+              : iree_ok_status();
 }
 
 static iree_status_t loom_lower_error_code_types(loom_rewriter_t* rewriter,

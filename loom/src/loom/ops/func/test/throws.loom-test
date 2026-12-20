@@ -1,7 +1,7 @@
 // RUN: verify
 
 // A nonempty error result is just a value.
-func.def nothrow @failure() -> (error) {
+func.def @failure() -> (error) {
   %cause = error.constant<out_of_range> "empty input" : error
   func.return %cause : error
 }
@@ -11,7 +11,7 @@ func.def nothrow @failure() -> (error) {
 // RUN: verify
 
 // Only one member of this recursive component can let a raise escape.
-func.def nothrow @handle(%cause: error, %more: i1) -> (error) {
+func.def @handle(%cause: error, %more: i1) -> (error) {
   %value = scf.try -> (error) {
     func.call @recurse(%cause, %more) : (error, i1)
     %ok = error.none : error
@@ -22,7 +22,7 @@ func.def nothrow @handle(%cause: error, %more: i1) -> (error) {
   func.return %value : error
 }
 
-func.def @recurse(%cause: error, %more: i1) {
+func.def throws @recurse(%cause: error, %more: i1) {
   scf.if %more {
     %handled = func.call @handle(%cause, %more) : (error, i1) -> (error)
     test.use %handled : error
@@ -34,17 +34,17 @@ func.def @recurse(%cause: error, %more: i1) {
 
 // RUN: verify
 
-func.def nothrow @two_sites(%cause: error) {
+func.def @two_sites(%cause: error) {
   scf.try {
     func.call @raise(%cause) : (error)
   } catch(%handled: error) {
   }
-  // ERROR@+1: STRUCTURE/073 "can raise out of nothrow function '@two_sites'"
+  // ERROR@+1: STRUCTURE/073 "func.call can raise out of '@two_sites' without throws"
   func.call @raise(%cause) : (error)
   func.return
 }
 
-func.def @raise(%cause: error) {
+func.def throws @raise(%cause: error) {
   scf.throw %cause : error
 }
 
@@ -52,9 +52,9 @@ func.def @raise(%cause: error) {
 
 // RUN: verify
 
-func.decl import("request") pure @check()
+func.decl import("request") pure throws @check()
 
-func.def nothrow @rethrow() {
+func.def @rethrow() {
   scf.try {
     func.call pure @check() : ()
   } catch(%cause: error) {
@@ -68,9 +68,9 @@ func.def nothrow @rethrow() {
 
 // RUN: verify
 
-func.decl import("request") @check()
+func.decl import("request") throws @check()
 
-func.def nothrow @cleanup() {
+func.def @cleanup() {
   scf.try {
     func.call @check() : ()
   } catch(%cause: error) {
@@ -85,11 +85,11 @@ func.def nothrow @cleanup() {
 
 // RUN: verify
 
-func.decl import("request") nothrow @check()
+func.decl import("request") @check()
 
-func.decl import("request") @report()
+func.decl import("request") throws @report()
 
-func.def nothrow @unreachable() {
+func.def @unreachable() {
   scf.try {
     func.call @check() : ()
   } catch(%cause: error) {
@@ -103,9 +103,9 @@ func.def nothrow @unreachable() {
 
 // RUN: verify
 
-func.decl import("request") @check()
+func.decl import("request") throws @check()
 
-func.def nothrow @enclosing() {
+func.def @enclosing() {
   scf.try {
     scf.try {
       func.call @check() : ()
@@ -124,7 +124,7 @@ func.def nothrow @enclosing() {
 // RUN: verify
 
 // A recursive cycle cannot raise on its own. It may still never return.
-func.def nothrow @first() {
+func.def @first() {
   func.call @second() : ()
   func.return
 }
@@ -138,10 +138,10 @@ func.def @second() {
 
 // RUN: verify
 
-// An unqualified family cannot bound exceptional control before selection.
-template.decl @family(%value: i32) -> (i32)
+// Every caller honors the family contract before provider selection.
+template.decl throws @family(%value: i32) -> (i32)
 
-func.def nothrow @unresolved(%value: i32) -> (i32) {
+func.def @unresolved(%value: i32) -> (i32) {
   // ERROR@+1: STRUCTURE/073
   %result = template.apply<@family>(%value) pure : (i32) -> (i32)
   func.return %result : i32
@@ -157,7 +157,7 @@ template.def<@family> @identity(%value: i32) -> (i32) {
   template.return %value : i32
 }
 
-func.def nothrow @resolved(%value: i32) -> (i32) {
+func.def @resolved(%value: i32) -> (i32) {
   %result = template.call @identity(%value) : (i32) -> (i32)
   func.return %result : i32
 }
@@ -166,14 +166,14 @@ func.def nothrow @resolved(%value: i32) -> (i32) {
 
 // RUN: roundtrip
 
-// The family owns the promise, even for separately supplied implementations.
-template.decl pure nothrow @family(%value: i32) -> (i32)
+// Separate compilation gives every provider the family's ordinary boundary.
+template.decl pure @family(%value: i32) -> (i32)
 
 template.def<@family> pure @identity(%value: i32) -> (i32) {
   template.return %value : i32
 }
 
-func.def nothrow @apply(%value: i32) -> (i32) {
+func.def @apply(%value: i32) -> (i32) {
   %result = template.apply<@family>(%value) pure : (i32) -> (i32)
   func.return %result : i32
 }
@@ -183,10 +183,52 @@ func.def nothrow @apply(%value: i32) -> (i32) {
 // RUN: verify
 
 // Check every implementation, including one no caller currently selects.
-template.decl nothrow @family() -> (index)
+template.decl @family() -> (index)
 
 template.def<@family> @rejected() -> (index) {
   %cause = error.constant<invalid_argument> "invalid extent" : error
-  // ERROR@+1: STRUCTURE/073 "can raise out of nothrow function '@rejected'"
+  // ERROR@+1: STRUCTURE/073 "scf.throw can raise out of '@rejected' without throws"
   scf.throw %cause : error
 }
+
+// ====
+
+// RUN: verify
+
+// A private forwarder must declare throws even when the selected body is
+// visible and every return succeeds. A finally sequences cleanup only.
+func.def @forward(%value: i32) -> (i32) {
+  %result = scf.try -> (i32) {
+    // ERROR@+1: STRUCTURE/073 "func.call can raise out of '@forward' without throws"
+    %next = func.call @identity(%value) : (i32) -> (i32)
+    scf.yield %next : i32
+  } finally {
+  }
+  func.return %result : i32
+}
+
+func.def throws @identity(%value: i32) -> (i32) {
+  func.return %value : i32
+}
+
+// ====
+
+// RUN: format bytecode
+
+template.decl throws @decode(%cause: error)
+
+template.def<@decode> @refuse(%cause: error) {
+  scf.throw %cause : error
+}
+
+func.def throws @forward(%cause: error) {
+  template.call @refuse(%cause) : (error)
+  func.return
+}
+
+// ====
+
+// RUN: verify
+
+// ERROR@+1: PARSE/003
+func.decl nothrow @obsolete()

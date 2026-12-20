@@ -1061,7 +1061,7 @@ func.def public target(@carrier_target) @read_and_forward(%source_root: buffer {
 
 test.target<low_core> @carrier_target
 
-func.decl import("requests") @validate()
+func.decl import("requests") throws @validate()
 
 func.def public target(@carrier_target) @choose(%early: i1, %first: view<2xi32>, %fallback: view<2xi32>, %last: view<2xi32>) -> (view<2xi32>) {
   scf.try {
@@ -1078,7 +1078,7 @@ func.def public target(@carrier_target) @choose(%early: i1, %first: view<2xi32>,
 // ----
 test.target<low_core> @carrier_target
 
-func.decl import("requests") @validate()
+func.decl import("requests") throws @validate()
 
 func.def public target(@carrier_target) @choose(%early: i1, %first_root: buffer, %first_offset: offset, %fallback_root: buffer, %fallback_offset: offset, %last_root: buffer, %last_offset: offset) -> (buffer, offset) {
   %first = buffer.view %first_root[%first_offset] : buffer -> view<2xi32>

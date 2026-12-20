@@ -58,10 +58,10 @@ explicit command operations such as `kernel.launch`, `command.launch`,
 computation around them is pure or deterministic read-only computation. Calls
 used to derive launch workloads carry the corresponding `pure` or `readonly`
 contract, just as calls in a kernel launch-configuration region do.
-An opaque helper or unselected template family also needs a
-[`nothrow` promise](functions-and-control.md#function-modifiers-state-contracts)
-on its declaration. A raise could skip a required command even if the helper
-has no memory effects.
+These helpers and template families cannot declare
+[`throws`](functions-and-control.md#function-modifiers-state-contracts).
+A raise could skip a required command even if the helper has no memory
+effects.
 
 The distinction keeps planning movable. The compiler can inline and fold
 pure shape arithmetic at its real caller-owned control-flow site. When a count

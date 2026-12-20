@@ -53,8 +53,8 @@ typedef struct loom_error_flow_t {
   loom_error_scope_t* scopes;
 } loom_error_flow_t;
 
-// Collects lexical destinations during shared call graph discovery, then
-// propagates raises to a fixed point. NULL roots select all definitions.
+// Collects lexical destinations for declared raises during shared call
+// graph discovery. NULL roots select all definitions.
 // Results borrow verified source operations and live in |arena|. Mutation of
 // the source or its symbol bindings invalidates the snapshot.
 iree_status_t loom_error_flow_build(const loom_module_t* module,

@@ -321,10 +321,8 @@ bool loom_bytecode_symbols_materialize(
     LOOM_BYTECODE_RETURN_IF_REJECTED(loom_bytecode_symbol_materialize_entry(
         materializer, &cursor, ir_section, i, &builder));
   }
-  LOOM_BYTECODE_RETURN_IF_REJECTED(loom_bytecode_reader_check_status(
-      materializer->decoder,
-      loom_callable_bindings_finish(&materializer->body_materializer.bindings,
-                                    materializer->output_module)));
+  loom_callable_bindings_finish(&materializer->body_materializer.bindings,
+                                materializer->output_module);
   return loom_bytecode_reader_expect_empty(materializer->decoder, &cursor,
                                            IREE_SV("SYMBOLS"));
 }

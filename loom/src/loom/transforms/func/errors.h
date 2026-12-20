@@ -20,6 +20,11 @@ const loom_pass_info_t* loom_simplify_errors_pass_info(void);
 iree_status_t loom_simplify_errors_run(loom_pass_t* pass,
                                        loom_module_t* module);
 
+// Reports a control flow operation or callable contract the pass cannot lower.
+iree_status_t loom_diagnose_exceptional_exit(loom_pass_t* pass,
+                                             const loom_module_t* module,
+                                             const loom_op_t* exit);
+
 // Diagnoses the first surviving scope or throw before a lowering that only
 // admits normal control flow. Leaves the input intact on failure.
 iree_status_t loom_require_normal_exits(loom_pass_t* pass,

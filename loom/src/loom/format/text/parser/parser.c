@@ -263,10 +263,9 @@ static bool loom_parser_type_is_known(loom_type_t type) {
 }
 
 // Text symbols are finalized after their nested operations. The reference
-// table retains the owner and application even for a forward declaration.
-static iree_status_t loom_parser_bind_call_effects(
+// table already indexes applications made before their callee was bound.
+static void loom_parser_bind_call_effects(
     loom_parser_t* parser, const loom_symbol_reference_table_t* references) {
-  loom_callable_bindings_t bindings = {.arena = &parser->parser_arena};
   for (iree_host_size_t i = 0; i < references->occurrence_count; ++i) {
     const loom_symbol_reference_occurrence_t* use =
         loom_symbol_reference_table_occurrence(
@@ -276,10 +275,8 @@ static iree_status_t loom_parser_bind_call_effects(
         !loom_callable_effects_need_binding(use->user_op)) {
       continue;
     }
-    IREE_RETURN_IF_ERROR(loom_callable_bindings_record(
-        &bindings, use->source_symbol_id, (loom_op_t*)use->user_op));
+    loom_callable_effects_bind(parser->module, (loom_op_t*)use->user_op);
   }
-  return loom_callable_bindings_finish(&bindings, parser->module);
 }
 
 static bool loom_parser_resolve_operand_segment_value(
@@ -1292,7 +1289,7 @@ static iree_status_t loom_text_parse_impl(
     if (iree_status_is_ok(status) && parser.error_count == 0) {
       status = loom_module_compute_uses(module);
       if (iree_status_is_ok(status) && parser.bind_call_effects) {
-        status = loom_parser_bind_call_effects(&parser, references);
+        loom_parser_bind_call_effects(&parser, references);
       }
     }
   }

@@ -91,6 +91,7 @@ loom_cc_library(
         "//loom/src/loom/target:low_legality",
         "//loom/src/loom/target:pass_environment",
         "//loom/src/loom/target/reporting:low",
+        "//loom/src/loom/transforms/func:errors",
         "//loom/src/loom/transforms/math:legalize",
         "//loom/src/loom/util:call_graph",
         "//loom/src/loom/util:fact_table",

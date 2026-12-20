@@ -737,7 +737,7 @@ kernel.def target(@device) @cluster_same_inputs() {
 
 // Both exits agree on the shared column. The other column has two
 // individually uniform constants but no uniform choice between them.
-func.decl import("requests") @verify()
+func.decl import("requests") throws @verify()
 
 func.def @distribution() {
   %first = scalar.constant 2 : i32
@@ -757,7 +757,7 @@ func.def @distribution() {
 }
 
 // ----
-func.decl import("requests") @verify()
+func.decl import("requests") throws @verify()
 
 func.def @distribution() {
   %first = scalar.constant 2 : i32
