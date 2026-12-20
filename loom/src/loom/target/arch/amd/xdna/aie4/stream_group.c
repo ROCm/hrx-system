@@ -20,7 +20,8 @@ iree_string_view_t loom_aie4_attach_stream(loom_aie4_progress_t* cursor,
                                            const loom_pipeline_worker_t* worker,
                                            const loom_xdna_tile_facts_t* tile,
                                            loom_aie4_stream_t* stream,
-                                           iree_host_size_t site) {
+                                           iree_host_size_t site,
+                                           uint32_t retired_inputs) {
   const loom_channel_plan_action_t* action = &worker->channels.actions[site];
   const bool ingress = loom_aie4_ingress(stream);
   if ((action->kind == LOOM_CHANNEL_PLAN_ACTION_KIND_ACQUIRE) != ingress ||
@@ -59,7 +60,11 @@ iree_string_view_t loom_aie4_attach_stream(loom_aie4_progress_t* cursor,
     uint8_t engines = 1;
     for (const loom_aie4_stream_t* prior = cursor->streams; prior;
          prior = prior->next) {
-      if (stream->storage->offset < loom_aie4_ring_end(prior) &&
+      // An outgoing task waits for publication. An incoming task can
+      // overwrite SRAM before the worker reaches its acquisition.
+      const bool reuse =
+          !ingress && (retired_inputs & (1u << prior->free_lock));
+      if (!reuse && stream->storage->offset < loom_aie4_ring_end(prior) &&
           prior->storage->offset < loom_aie4_ring_end(stream)) {
         return IREE_SV("disjoint SRAM slots for simultaneous AIE4 streams");
       }

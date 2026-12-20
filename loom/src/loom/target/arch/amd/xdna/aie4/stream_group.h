@@ -198,7 +198,8 @@ iree_string_view_t loom_aie4_attach_stream(loom_aie4_progress_t* cursor,
                                            const loom_pipeline_worker_t* worker,
                                            const loom_xdna_tile_facts_t* tile,
                                            loom_aie4_stream_t* stream,
-                                           iree_host_size_t site);
+                                           iree_host_size_t site,
+                                           uint32_t retired_inputs);
 
 // A read may share any other read. Every write must be disjoint from all
 // concurrent accesses in its address space. FIFO offsets are tile-relative.

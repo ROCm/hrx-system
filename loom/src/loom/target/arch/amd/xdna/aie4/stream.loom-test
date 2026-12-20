@@ -357,6 +357,69 @@ pipeline.def<kernel> public @held() run(%destination: buffer) {
 
 // ====
 
+// RUN: emit source-low @still_reading target=amd.xdna.aie4:1x6 output=none
+
+// A completed transfer leaves the core holding the input slot. Two
+// output records cannot recycle that storage until the reader releases it.
+pipeline.def<kernel> public @still_reading() run(%binding: buffer) {
+  %data = buffer.assume.alignment %binding {minimum_alignment = 4} : buffer
+  %pool = pipeline.memory<workgroup>[0, 2] : pool
+  %origin = index.constant 0 : offset
+  %bytes = index.constant 4 : offset
+  %start = index.constant 0 : index
+  %unit = index.constant 1 : index
+  %records = index.constant 2 : index
+  %local = buffer.alloca<workgroup> pool(%pool) align(4) %bytes : buffer
+  %slot = buffer.view %local[%origin] : buffer -> view<1x1xi32>
+  %selector = buffer.alloca<workgroup> pool(%pool) align(4) %bytes : buffer
+  %address = buffer.view %selector[%origin] : buffer -> view<1x1xi32>
+  %index = channel.bind<fifo> %address, %unit : view<1x1xi32>, index -> channel<tile<1xi32>>
+  %input = channel.bind<fifo> %slot, %unit : view<1x1xi32>, index -> channel<tile<1xi32>>
+  %output = channel.bind<fifo> %slot, %unit : view<1x1xi32>, index -> channel<tile<1xi32>>
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+    %r, %src = channel.acquire %input : channel<tile<1xi32>> -> (read<tile<1xi32>>, view<1xi32>)
+    scf.for %i = [%start to %records step %unit] {
+      %value = view.load %src[0] : view<1xi32> -> i32
+      // ERROR@+1: XDNA/051 {requirement="disjoint SRAM slots for simultaneous AIE4 streams"}
+      %w, %dst = channel.reserve %output : channel<tile<1xi32>> -> (write<tile<1xi32>>, view<1xi32>)
+      view.store %value, %dst[0] : i32, view<1xi32>
+      channel.publish %w : write<tile<1xi32>>
+    }
+    channel.release %r : read<tile<1xi32>>
+  }
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+    %w, %id = channel.reserve %index : channel<tile<1xi32>> -> (write<tile<1xi32>>, view<1xi32>)
+    %word = scalar.constant 4 : i32
+    view.store %word, %id[0] : i32, view<1xi32>
+    channel.publish %w : write<tile<1xi32>>
+  }
+  pipeline.strand workers([0, 3], [1, 1], [1, 1]) {
+    %read, %field = channel.acquire %index : channel<tile<1xi32>> -> (read<tile<1xi32>>, view<1xi32>)
+    %at = view.load %field[0] : view<1xi32> -> i32
+    %bounded = scalar.assume %at [range(%at, 0, 16), multiple_of(%at, 4)] : i32
+    %offset = index.cast %bounded : i32 to offset
+    %src = buffer.view %data[%offset] : buffer -> view<1xi32>
+    %w, %dst = channel.reserve %input : channel<tile<1xi32>> -> (write<tile<1xi32>>, view<1xi32>)
+    %copy = kernel.async.copy %src to %dst {cache_scope = workgroup, cache_temporal = regular, direction = global_to_workgroup} : view<1xi32> to view<1xi32> -> kernel.async.token
+    %reads = kernel.async.group %copy : kernel.async.token -> kernel.async.group
+    kernel.async.wait %reads {newer_groups = 0} : kernel.async.group
+    channel.publish %w : write<tile<1xi32>>
+    channel.release %read : read<tile<1xi32>>
+  }
+  pipeline.strand workers([0, 4], [1, 1], [1, 1]) {
+    %dst = buffer.view %data[%origin] : buffer -> view<1xi32>
+    scf.for %i = [%start to %records step %unit] {
+      %r, %src = channel.acquire %output : channel<tile<1xi32>> -> (read<tile<1xi32>>, view<1xi32>)
+      %copy = kernel.async.copy %src to %dst {cache_scope = workgroup, cache_temporal = regular, direction = workgroup_to_global} : view<1xi32> to view<1xi32> -> kernel.async.token
+      %writes = kernel.async.group %copy : kernel.async.token -> kernel.async.group
+      kernel.async.wait %writes {newer_groups = 0} : kernel.async.group
+      channel.release %r : read<tile<1xi32>>
+    }
+  }
+}
+
+// ====
+
 // RUN: emit source-low @overlap target=amd.xdna.aie4:1x6 output=none
 
 // The input reads pairs of words 12 bytes apart. The first output is

@@ -831,6 +831,7 @@ static iree_status_t loom_aie4_select_strand(
   uint16_t pair_block = 0;
   uint32_t acquired = 0;
   uint32_t released = 0;
+  uint32_t retired_inputs = 0;
   IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
       pass->arena, worker->channels.action_count, sizeof(*cursor->channels),
       (void**)&cursor->channels));
@@ -890,8 +891,8 @@ static iree_status_t loom_aie4_select_strand(
               core_links |= loom_aie4_core_link(stream);
               input_count += loom_aie4_ingress(stream);
             }
-            const iree_string_view_t requirement =
-                loom_aie4_attach_stream(cursor, worker, tile, stream, j);
+            const iree_string_view_t requirement = loom_aie4_attach_stream(
+                cursor, worker, tile, stream, j, retired_inputs);
             if (!iree_string_view_is_empty(requirement)) {
               return loom_xdna_worker_reject(pass, action->op, requirement);
             }
@@ -899,8 +900,16 @@ static iree_status_t loom_aie4_select_strand(
         }
         break;
       }
-      case LOOM_CHANNEL_PLAN_ACTION_KIND_PUBLISH:
       case LOOM_CHANNEL_PLAN_ACTION_KIND_RELEASE:
+        // The entry block dominates every later reservation. Returning
+        // the sole credit ends both the DMA and the core's use of the slot.
+        if (!block && stream &&
+            stream->binding_policy == LOOM_AIE4_STREAM_ENTRY_INPUT &&
+            worker->completion.actions[j].credits) {
+          retired_inputs |= 1u << stream->free_lock;
+        }
+        break;
+      case LOOM_CHANNEL_PLAN_ACTION_KIND_PUBLISH:
         break;
       case LOOM_CHANNEL_PLAN_ACTION_KIND_WAIT:
         cursor->reborrows = true;
