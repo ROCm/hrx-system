@@ -19,6 +19,7 @@ loom_check_test_suite(
         "activation.loom-test",
         "assembly.loom-test",
         "atomic_policy.loom-test",
+        "buffer_bounds.loom-test",
         "effects.loom-test",
         "integer_unary.loom-test",
         "inverse_hyperbolic.loom-test",

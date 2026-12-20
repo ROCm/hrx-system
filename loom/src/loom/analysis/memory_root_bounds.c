@@ -10,6 +10,7 @@
 #include "loom/error/error_catalog.h"
 #include "loom/error/parameter.h"
 #include "loom/ir/context.h"
+#include "loom/target/facts.h"
 
 bool loom_memory_root_bounds_query(
     const loom_value_fact_table_t* fact_table,
@@ -72,13 +73,30 @@ iree_status_t loom_memory_root_bounds_verify(
   bool exceeds_extent = false;
   if (bounds->byte_extent >= 0) {
     int64_t element_end = 0;
-    if (!iree_checked_add_i64(elements.last, 1, &element_end) ||
-        !iree_checked_mul_add_i64(bounds->maximum_byte_offset, element_end,
-                                  width, &end)) {
+    const bool has_end = iree_checked_add_i64(elements.last, 1, &element_end);
+    if (!has_end || !iree_checked_mul_add_i64(bounds->maximum_byte_offset,
+                                              element_end, width, &end)) {
       end = INT64_MAX;
       exceeds_extent = true;
     } else {
       exceeds_extent = end > bounds->byte_extent;
+    }
+    // A data-dependent displacement can lose its correlation with the
+    // allocation size or a branch condition. When execution checks the
+    // actual bytes, reject only footprints that cannot fit even at the
+    // earliest displacement. This does not establish an in-bounds fact.
+    if (exceeds_extent && has_end &&
+        bounds->minimum_byte_offset != bounds->maximum_byte_offset) {
+      const loom_target_facts_t* target =
+          loom_value_fact_table_block_target_facts(
+              context->fact_table, footprint->access.op->parent_block);
+      int64_t earliest_end = 0;
+      if (target && target->storage.snapshot.checks_buffer_bounds &&
+          iree_checked_mul_add_i64(bounds->minimum_byte_offset, element_end,
+                                   width, &earliest_end) &&
+          earliest_end <= bounds->byte_extent) {
+        exceeds_extent = false;
+      }
     }
   }
   // A clipped copy can reach the end of the buffer on some lanes and

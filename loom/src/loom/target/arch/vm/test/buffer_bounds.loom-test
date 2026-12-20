@@ -1,0 +1,70 @@
+// RUN: pass vector-memory-footprint
+
+vm.target<core> @vm
+
+// A reload loses the relationship between the allocation and the saved
+// displacement. The VM checks the actual placement of the four-byte store.
+func.def target(@vm) @payload_after_header(%size: offset, %value: i32) {
+  %bytes = index.assume %size [range(%size, 16, 64)] : offset
+  %storage = buffer.alloca<private> align(8) %bytes : buffer
+  %header_origin = index.constant 0 : offset
+  %header = buffer.view %storage[%header_origin] : buffer -> view<1xi64>
+  %word = index.constant 4 : offset
+  %origin = index.sub %bytes, %word : offset
+  %encoded = index.cast %origin : offset to i64
+  view.store %encoded, %header[0] : i64, view<1xi64>
+  %saved = view.load %header[0] : view<1xi64> -> i64
+  %offset = index.cast %saved : i64 to offset
+  %payload = buffer.view %storage[%offset] : buffer -> view<1xi32>
+  view.store %value, %payload[0] : i32, view<1xi32>
+  func.return
+}
+
+// ====
+
+vm.target<core> @vm
+
+// A continuation byte depends on the contents of the table. The possible
+// cursor values alone cannot prove that a multibyte character fits.
+func.def target(@vm) @continuation(%raw: offset) -> (i32) {
+  %table = buffer.constant bytes("c2bb20") : buffer
+  %position = index.assume %raw [range(%raw, 0, 2)] : offset
+  %first = buffer.load.i8.u %table[%position]
+  %prefix = scalar.constant 194 : i32
+  %more = scalar.cmpi eq, %first, %prefix : i32
+  %result = scf.if %more -> (i32) {
+    %step = index.constant 1 : offset
+    %cursor = index.add %position, %step : offset
+    %next = buffer.load.i8.u %table[%cursor]
+    scf.yield %next : i32
+  } else {
+    scf.yield %first : i32
+  }
+  func.return %result : i32
+}
+
+// ====
+
+vm.target<core> @vm
+
+func.def target(@vm) @past_table(%raw: offset) -> (i32) {
+  %table = buffer.constant bytes("c2bb20") : buffer
+  %position = index.assume %raw [range(%raw, 3, 5)] : offset
+  // ERROR@+1: SUBRANGE/026
+  %value = buffer.load.i8.u %table[%position]
+  func.return %value : i32
+}
+
+// ====
+
+vm.target<core> @vm
+
+// Even at its smallest displacement a whole word cannot fit.
+func.def target(@vm) @partial_word(%offset: offset, %value: i32) {
+  %size = index.constant 3 : offset
+  %storage = buffer.alloca<private> align(4) %size : buffer
+  %payload = buffer.view %storage[%offset] : buffer -> view<1xi32>
+  // ERROR@+1: SUBRANGE/026
+  view.store %value, %payload[0] : i32, view<1xi32>
+  func.return
+}

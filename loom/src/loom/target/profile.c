@@ -46,6 +46,7 @@ static bool loom_target_profile_snapshot_equal(
          lhs->max_workgroup_size.y == rhs->max_workgroup_size.y &&
          lhs->max_workgroup_size.z == rhs->max_workgroup_size.z &&
          lhs->max_flat_workgroup_size == rhs->max_flat_workgroup_size &&
+         lhs->checks_buffer_bounds == rhs->checks_buffer_bounds &&
          lhs->max_workgroup_storage_bytes == rhs->max_workgroup_storage_bytes &&
          lhs->subgroup_size == rhs->subgroup_size &&
          lhs->execution_unit_count == rhs->execution_unit_count &&

@@ -18,6 +18,7 @@ static const loom_target_snapshot_t kCoreSnapshot = {
     .index_bitwidth = 64,
     .maximum_index_bitwidth = 64,
     .offset_bitwidth = 64,
+    .checks_buffer_bounds = true,
 };
 
 static const loom_target_export_plan_t kCoreExportPlan = {

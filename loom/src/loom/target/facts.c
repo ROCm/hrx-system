@@ -117,6 +117,8 @@ bool loom_target_snapshot_satisfies_specialization_requirement(
              target_requirement->codegen_format &&
          effective_snapshot->artifact_format ==
              target_requirement->artifact_format &&
+         (!target_requirement->checks_buffer_bounds ||
+          effective_snapshot->checks_buffer_bounds) &&
          effective_snapshot->subgroup_partition >=
              target_requirement->subgroup_partition &&
          loom_target_limit_satisfies(

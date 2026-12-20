@@ -228,6 +228,19 @@ func.def @bounded_storage(%size: offset, %values: vector<4xi32>) {
 
 // ====
 
+// Without a target guarantee, the upper end of a dynamic displacement
+// must fit even when the allocation size is also dynamic.
+func.def @unbounded_displacement(%size: offset, %offset: offset, %value: i32) {
+  %bytes = index.assume %size [range(%size, 16, 64)] : offset
+  %storage = buffer.alloca<private> align(4) %bytes : buffer
+  %payload = buffer.view %storage[%offset] : buffer -> view<1xi32>
+  // ERROR@+1: SUBRANGE/026 {root_byte_extent="64"}
+  view.store %value, %payload[0] : i32, view<1xi32>
+  func.return
+}
+
+// ====
+
 // A choice of two runtime-sized allocations still starts at byte zero.
 // A choice that can include an interior handle has no common first byte.
 func.def @selected_storage_start(%size: offset, %condition: i1, %window: buffer) {

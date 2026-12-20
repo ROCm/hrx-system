@@ -109,6 +109,12 @@ starts. `SUBRANGE/029` means the access may begin before byte zero.
 For a runtime-sized allocation, a proven maximum only bounds the largest
 possible allocation. Each execution still requires enough storage.
 
+The VM checks the actual byte range of each access before reading or
+writing storage. This lets a program use a displacement that depends on
+data, such as a cursor advancing through variable-length records. If no
+possible displacement can fit the access, compilation still fails.
+Logical view bounds and the check against byte zero apply on every target.
+
 An opaque buffer argument can point into an allocation. The caller must then
 provide the accessible bytes on either side of that address. Two handles
 related by `buffer.assume.same_root` may have different byte origins.

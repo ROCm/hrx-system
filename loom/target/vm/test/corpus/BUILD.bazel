@@ -142,7 +142,6 @@ loom_corpus_build(
     all_roots_xfail = {
         "//loom/target/vm:all": [
             "memory/atomic/float64.loom",
-            "memory/view/offset_recurrence.loom",
         ],
     },
     catalog = LOOM_CORPUS,
@@ -153,7 +152,6 @@ loom_corpus_build(
             "memory/atomic/float64.loom:@atomic_f64_values": "TARGET/003",
             "memory/buffer/positions.loom:@shared_position_observations": "TARGET/003",
             "memory/buffer/positions.loom:@storage_domain_observations": "TARGET/003",
-            "memory/view/offset_recurrence.loom:@window_recurrence_observations": "SUBRANGE/026",
         },
     },
 )
@@ -271,7 +269,6 @@ loom_corpus_test(
         VM_REFERENCE_PROFILE.name: {
             "memory/buffer/positions.loom:@shared_position_equality": "TARGET/003",
             "memory/buffer/positions.loom:@storage_domain_equality": "TARGET/003",
-            "memory/view/offset_recurrence.loom:@window_recurrence_values": "SUBRANGE/026",
         },
     },
 )
