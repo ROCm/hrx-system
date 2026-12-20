@@ -64,7 +64,8 @@ check.scenario @signed_origin_values {
 }
 
 // The displaced scalar stores cover the private allocation from its first
-// byte through its last. A packet reads either half through a selected view.
+// byte through its last. The three trials read ordinary[4], shifted[4],
+// and shifted[8]. Only the shifted view ever uses coordinate 8.
 func.def @private_signed_origin(%input: buffer, %output: buffer) {
   %origin = index.constant 0 : offset
   %source_bytes = index.constant 32 : offset
@@ -84,10 +85,13 @@ func.def @private_signed_origin(%input: buffer, %output: buffer) {
   }
   %control = view.load %incoming[0] : view<8xi32> -> i32
   %control_zero = scalar.constant 0 : i32
-  %shift_origin = scalar.cmpi ne, %control, %control_zero : i32
+  %control_one = scalar.constant 1 : i32
+  %shift_origin = scalar.cmpi sgt, %control, %control_zero : i32
+  %shifted_upper = scalar.cmpi sgt, %control, %control_one : i32
   %ordinary = buffer.view %private_input[%origin] : buffer -> view<12xi32>
   %selected = scf.select %shift_origin, %shifted, %ordinary : view<12xi32>
-  %packet = vector.load<volatile> %selected[4] : view<12xi32> -> vector<4xi32>
+  %coordinate = scf.select %shifted_upper, %end, %bias : index
+  %packet = vector.load<volatile> %selected[%coordinate] : view<12xi32> -> vector<4xi32>
   vector.store %packet, %outgoing[0] : vector<4xi32>, view<4xi32>
   func.return
 }
@@ -97,8 +101,8 @@ func.def @private_origin_oracle(%input: buffer, %output: buffer) {
   %source = buffer.view %input[%origin] : buffer -> view<8xi32>
   %destination = buffer.view %output[%origin] : buffer -> view<4xi32>
   %control = view.load %source[0] : view<8xi32> -> i32
-  %control_zero = scalar.constant 0 : i32
-  %first_half = scalar.cmpi ne, %control, %control_zero : i32
+  %control_one = scalar.constant 1 : i32
+  %first_half = scalar.cmpi eq, %control, %control_one : i32
   %c0 = index.constant 0 : index
   %c4 = index.constant 4 : index
   %c1 = index.constant 1 : index
@@ -120,7 +124,7 @@ func.def @set_origin_control(%input: buffer, %trial: index) {
 }
 
 check.scenario @private_signed_origin_values {
-  check.trial[2](%trial: index, %entropy: check.entropy) {
+  check.trial[3](%trial: index, %entropy: check.entropy) {
     %input = check.generate.iota offset(-71) step(23) : tensor<8xi32>
     check.generate<@set_origin_control>(%input, %trial) : (tensor<8xi32>, index) -> ()
     %output = check.generate.fill value(0) : tensor<4xi32>

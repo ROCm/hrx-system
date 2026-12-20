@@ -419,24 +419,6 @@ ERR_SUBRANGE_025 = ErrorDef(
     ),
 )
 
-# ERR_SUBRANGE_026: Memory access storage-root upper bound is not proven.
-ERR_SUBRANGE_026 = ErrorDef(
-    domain=ErrorDomain.SUBRANGE,
-    code=26,
-    severity=Severity.ERROR,
-    summary="Memory access storage-root upper bound is not proven.",
-    message=(
-        "{op_name} access byte end may reach {maximum_access_byte_end}, "
-        "exceeding storage root byte extent {root_byte_extent}"
-    ),
-    params=(
-        ErrorParam("op_name", ParamKind.STRING),
-        ErrorParam("maximum_access_byte_end", ParamKind.I64),
-        ErrorParam("root_byte_extent", ParamKind.I64),
-    ),
-    fix_hint="Prove the access remains within the root or increase the allocation",
-)
-
 # ERR_SUBRANGE_027: Vector memory launch-argument upper bound is not proven.
 ERR_SUBRANGE_027 = ErrorDef(
     domain=ErrorDomain.SUBRANGE,
@@ -504,25 +486,7 @@ ERR_SUBRANGE_028 = ErrorDef(
     ),
 )
 
-# ERR_SUBRANGE_029: Memory access storage-root lower bound is not proven.
-ERR_SUBRANGE_029 = ErrorDef(
-    domain=ErrorDomain.SUBRANGE,
-    code=29,
-    severity=Severity.ERROR,
-    summary="Memory access storage-root lower bound is not proven.",
-    message=(
-        "{op_name} access may begin at byte {minimum_access_byte_offset}, "
-        "before the start of storage"
-    ),
-    params=(
-        ErrorParam("op_name", ParamKind.STRING),
-        ErrorParam("minimum_access_byte_offset", ParamKind.I64),
-    ),
-    fix_hint=(
-        "Prove that the view displacement and element offset sum to at least zero bytes"
-    ),
-)
-
+# Codes 26 and 29 are reserved for the retired storage bounds diagnostics.
 ALL_SUBRANGE_ERRORS: tuple[ErrorDef, ...] = (
     ERR_SUBRANGE_001,
     ERR_SUBRANGE_002,
@@ -547,8 +511,6 @@ ALL_SUBRANGE_ERRORS: tuple[ErrorDef, ...] = (
     ERR_SUBRANGE_023,
     ERR_SUBRANGE_024,
     ERR_SUBRANGE_025,
-    ERR_SUBRANGE_026,
     ERR_SUBRANGE_027,
     ERR_SUBRANGE_028,
-    ERR_SUBRANGE_029,
 )

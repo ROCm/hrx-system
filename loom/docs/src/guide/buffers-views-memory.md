@@ -102,12 +102,13 @@ by −16 bytes reaches the first word of the buffer at element 4. A load of
 [signed-origin example](https://github.com/ROCm/hrx-system/blob/main/loom/src/loom/test/corpus/memory/address/origins.loom)
 uses this displacement for scalar stores and a vector load.
 
-Both the logical coordinates and the bytes touched by active lanes must fit.
-For a scratch allocation or a constant payload, Loom knows where storage
-starts. `SUBRANGE/029` means the access may begin before byte zero.
-`SUBRANGE/026` means its exclusive byte end may exceed the known extent.
-For a runtime-sized allocation, a proven maximum only bounds the largest
-possible allocation. Each execution still requires enough storage.
+Loom checks coordinates against the logical view. After applying the view's
+displacement and layout, every byte accessed by an active lane must lie in
+accessible storage. In this example, element 3 is inside the view but starts
+four bytes before the buffer. The VM checks buffer ranges at execution.
+Native code relies on the program to supply accessible storage. Use
+[access sanitization](../workflows/test-correctness.md#instrument-a-test-run)
+to check accesses on supported native targets.
 
 An opaque buffer argument can point into an allocation. The caller must then
 provide the accessible bytes on either side of that address. Two handles

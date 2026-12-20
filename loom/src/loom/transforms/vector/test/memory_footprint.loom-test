@@ -327,69 +327,6 @@ func.def @static_dense_store_in_bounds(%buffer: buffer, %base: offset, %value: v
 
 // ====
 
-func.def @allocated_dense_view_ends_at_root_boundary() {
-  %byte_length = index.constant 64 : offset
-  %base = index.constant 0 : offset
-  %scratch = buffer.alloca<workgroup> align(16) %byte_length : buffer
-  %view = buffer.view %scratch[%base] : buffer -> view<16xf32>
-  %loaded = vector.load %view[12] : view<16xf32> -> vector<4xf32>
-  test.use %loaded : vector<4xf32>
-  func.return
-}
-
-// ====
-
-func.def @allocated_dense_view_allows_access_inside_root() {
-  %byte_length = index.constant 64 : offset
-  %base = index.constant 4 : offset
-  %scratch = buffer.alloca<workgroup> align(16) %byte_length : buffer
-  %view = buffer.view %scratch[%base] : buffer -> view<16xf32>
-  %loaded = view.load %view[0] : view<16xf32> -> f32
-  test.use %loaded : f32
-  func.return
-}
-
-// ====
-
-func.def @allocated_dense_view_rejects_access_past_root() {
-  %byte_length = index.constant 64 : offset
-  %base = index.constant 4 : offset
-  %scratch = buffer.alloca<workgroup> align(16) %byte_length : buffer
-  %view = buffer.view %scratch[%base] : buffer -> view<16xf32>
-  // ERROR@+1: SUBRANGE/026 {op_name="view.load", maximum_access_byte_end="68", root_byte_extent="64"}
-  %loaded = view.load %view[15] : view<16xf32> -> f32
-  test.use %loaded : f32
-  func.return
-}
-
-// ====
-
-// A source-language contract can promise that a logically valid access fits
-// its allocation even when opaque pointer transport hides the exact extent.
-func.def @allocated_dense_view_accepts_promised_root_access(%base: offset) {
-  %byte_length = index.constant 64 : offset
-  %scratch = buffer.alloca<workgroup> align(16) %byte_length : buffer
-  %view = buffer.view %scratch[%base] : buffer -> view<1xf32>
-  %loaded = view.load<root_in_bounds> %view[0] : view<1xf32> -> f32
-  test.use %loaded : f32
-  func.return
-}
-
-// ====
-
-// Atomic source accesses carry the same root promise without weakening their
-// ordering or logical-coordinate contracts.
-func.def @allocated_dense_view_accepts_promised_atomic_root_access(%base: offset) {
-  %byte_length = index.constant 64 : offset
-  %scratch = buffer.alloca<workgroup> align(16) %byte_length : buffer
-  %view = buffer.view %scratch[%base] : buffer -> view<1xi32>
-  %loaded = view.atomic.load<root_in_bounds> %view[0] {ordering = relaxed, scope = workgroup} : view<1xi32> -> i32
-  test.use %loaded : i32
-  func.return
-}
-
-// ====
-
 // The root promise does not weaken the logical view-coordinate contract.
 func.def @allocated_dense_view_root_promise_rejects_logical_overflow() {
   %byte_length = index.constant 128 : offset
@@ -404,21 +341,6 @@ func.def @allocated_dense_view_root_promise_rejects_logical_overflow() {
 
 // ====
 
-func.def @allocated_strided_view_rejects_root_overflow() {
-  %byte_length = index.constant 27 : offset
-  %base = index.constant 0 : offset
-  %stride = index.constant 8 : index
-  %layout = encoding.layout.strided [1, %stride] : encoding<layout>
-  %scratch = buffer.alloca<workgroup> align(16) %byte_length : buffer
-  %view = buffer.view %scratch[%base] : buffer -> view<4x4xi8, %layout>
-  // ERROR@+1: SUBRANGE/026 {op_name="vector.load", maximum_access_byte_end="28", root_byte_extent="27"}
-  %loaded = vector.load %view[3, 3] : view<4x4xi8, %layout> -> vector<1xi8>
-  test.use %loaded : vector<1xi8>
-  func.return
-}
-
-// ====
-
 func.def @fragment_load_in_bounds(%buffer: buffer, %base: offset) {
   %layout = encoding.layout.dense : encoding<layout>
   %m = index.constant 16 : index
@@ -426,47 +348,6 @@ func.def @fragment_load_in_bounds(%buffer: buffer, %base: offset) {
   %view = buffer.view %buffer[%base] : buffer -> view<16x16xf32, %layout>
   %loaded = vector.fragment.load<init> %view[0, 0] shape [%m, %n] : view<16x16xf32, %layout> -> vector<8xf32>
   test.use %loaded : vector<8xf32>
-  func.return
-}
-
-// ====
-
-func.def @fragment_load_rejects_storage_root_overflow() {
-  %byte_length = index.constant 1020 : offset
-  %base = index.constant 0 : offset
-  %m = index.constant 16 : index
-  %n = index.constant 16 : index
-  %scratch = buffer.alloca<workgroup> align(16) %byte_length : buffer
-  %view = buffer.view %scratch[%base] : buffer -> view<16x16xf32>
-  // ERROR@+1: SUBRANGE/026 {op_name="vector.fragment.load", maximum_access_byte_end="1024", root_byte_extent="1020"}
-  %loaded = vector.fragment.load<init> %view[0, 0] shape [%m, %n] : view<16x16xf32> -> vector<8xf32>
-  test.use %loaded : vector<8xf32>
-  func.return
-}
-
-// ====
-
-func.def @strided_fragment_rejects_subgroup_dependent_root_overflow(%subgroup0: index, %pair0: index) {
-  %subgroup = index.assume %subgroup0 [range(%subgroup0, 0, 3)] : index
-  %pair = index.assume %pair0 [range(%pair0, 0, 1)] : index
-  %subgroups_per_quadrant = index.constant 2 : index
-  %fragment_columns = index.constant 16 : index
-  %fragment_k = index.constant 32 : index
-  %row_bias = index.constant 48 : index
-  %row_wave_stride = index.constant 64 : index
-  %stride = index.constant 72 : index
-  %byte_length = index.constant 16384 : offset
-  %base = index.constant 0 : offset
-  %row_quadrant = index.div %subgroup, %subgroups_per_quadrant : index
-  %row_wave_offset = index.mul %row_quadrant, %row_wave_stride : index
-  %row_origin = index.add %row_wave_offset, %row_bias : index
-  %k_origin = index.mul %pair, %fragment_k : index
-  %layout = encoding.layout.strided [1, %stride] : encoding<layout>
-  %scratch = buffer.alloca<workgroup> align(16) %byte_length : buffer
-  %view = buffer.view %scratch[%base] : buffer -> view<64x128xbf16, %layout>
-  // ERROR@+1: SUBRANGE/026 {op_name="vector.fragment.load", maximum_access_byte_end="18416", root_byte_extent="16384"}
-  %loaded = vector.fragment.load<rhs> %view[%k_origin, %row_origin] shape [%fragment_k, %fragment_columns] : view<64x128xbf16, %layout> -> vector<16xbf16>
-  test.use %loaded : vector<16xbf16>
   func.return
 }
 
@@ -577,21 +458,6 @@ func.def @fixed_record_lhs_fragment_load_rejects_physical_tail(%buffer: buffer, 
   %view = buffer.view %buffer[%base] : buffer -> view<2x175xi8, #encoding.storage<layout=#encoding.layout.dense, schema=#ggml.q5_k>>
   // ERROR@+1: SUBRANGE/010 {op_name="vector.fragment.load", view_axis="1", vector_axis="1", vector_extent="176", view_bound="175", required_origin_upper_bound="-1", constraint_key="vector_footprint.full_vector_upper_bound"}
   %loaded = vector.fragment.load<lhs> %view[0, 0] shape [%m, %k] : view<2x175xi8, #encoding.storage<layout=#encoding.layout.dense, schema=#ggml.q5_k>> -> vector<64xi8>
-  test.use %loaded : vector<64xi8>
-  func.return
-}
-
-// ====
-
-func.def @fixed_record_fragment_load_rejects_storage_root_overflow() {
-  %byte_length = index.constant 351 : offset
-  %base = index.constant 0 : offset
-  %m = index.constant 2 : index
-  %k = index.constant 256 : index
-  %scratch = buffer.alloca<workgroup> align(16) %byte_length : buffer
-  %view = buffer.view %scratch[%base] : buffer -> view<2x176xi8, #encoding.storage<layout=#encoding.layout.dense, schema=#ggml.q5_k>>
-  // ERROR@+1: SUBRANGE/026 {op_name="vector.fragment.load", maximum_access_byte_end="352", root_byte_extent="351"}
-  %loaded = vector.fragment.load<lhs> %view[0, 0] shape [%m, %k] : view<2x176xi8, #encoding.storage<layout=#encoding.layout.dense, schema=#ggml.q5_k>> -> vector<64xi8>
   test.use %loaded : vector<64xi8>
   func.return
 }
@@ -1641,52 +1507,13 @@ func.def @expand_compress_tail_uses_upper_bound(%buffer: buffer, %base: offset, 
 
 // ====
 
-func.def @masked_tail_uses_active_storage_root_end() {
-  %byte_length = index.constant 40 : offset
-  %base = index.constant 0 : offset
-  %origin = index.constant 8 : index
-  %limit = index.constant 10 : index
-  %step = index.constant 1 : index
-  %old = vector.splatf 0.0 : vector<4xf32>
-  %scratch = buffer.alloca<workgroup> align(16) %byte_length : buffer
-  %view = buffer.view %scratch[%base] : buffer -> view<16xf32>
-  %mask = vector.mask.range [%origin to %limit step %step] : index -> vector<4xi1>
-  %loaded = vector.load.mask %view[%origin], %mask, %old : view<16xf32>, vector<4xi1>, vector<4xf32>
-  test.use %loaded : vector<4xf32>
-  func.return
-}
-
-// ====
-
-func.def @masked_tail_rejects_active_storage_root_overflow() {
-  %byte_length = index.constant 40 : offset
-  %base = index.constant 0 : offset
-  %origin = index.constant 8 : index
-  %limit = index.constant 11 : index
-  %step = index.constant 1 : index
-  %old = vector.splatf 0.0 : vector<4xf32>
-  %scratch = buffer.alloca<workgroup> align(16) %byte_length : buffer
-  %view = buffer.view %scratch[%base] : buffer -> view<16xf32>
-  %mask = vector.mask.range [%origin to %limit step %step] : index -> vector<4xi1>
-  // ERROR@+1: SUBRANGE/026 {op_name="vector.load.mask", maximum_access_byte_end="44", root_byte_extent="40"}
-  %loaded = vector.load.mask %view[%origin], %mask, %old : view<16xf32>, vector<4xi1>, vector<4xf32>
-  test.use %loaded : vector<4xf32>
-  func.return
-}
-
-// ====
-
-func.def @saturated_tail_clamps_to_vector_extent() {
-  %byte_length = index.constant 48 : offset
-  %base = index.constant 0 : offset
+func.def @saturated_tail_clamps_to_vector_extent(%view: view<12xf32>) {
   %origin = index.constant 8 : index
   %limit = index.constant 100 : index
   %step = index.constant 1 : index
   %old = vector.splatf 0.0 : vector<4xf32>
-  %scratch = buffer.alloca<workgroup> align(16) %byte_length : buffer
-  %view = buffer.view %scratch[%base] : buffer -> view<32xf32>
   %mask = vector.mask.range [%origin to %limit step %step] : index -> vector<4xi1>
-  %loaded = vector.load.mask %view[%origin], %mask, %old : view<32xf32>, vector<4xi1>, vector<4xf32>
+  %loaded = vector.load.mask %view[%origin], %mask, %old : view<12xf32>, vector<4xi1>, vector<4xf32>
   test.use %loaded : vector<4xf32>
   func.return
 }
@@ -1713,31 +1540,15 @@ func.def @dynamic_empty_tail_skips_access(%origin0: index, %limit0: index, %old:
 
 // ====
 
-func.def @opaque_mask_requires_full_storage_root_footprint(%mask: vector<4xi1>, %old: vector<4xf32>) {
-  %byte_length = index.constant 40 : offset
-  %base = index.constant 0 : offset
-  %origin = index.constant 8 : index
-  %scratch = buffer.alloca<workgroup> align(16) %byte_length : buffer
-  %view = buffer.view %scratch[%base] : buffer -> view<16xf32>
-  // ERROR@+1: SUBRANGE/026 {op_name="vector.load.mask", maximum_access_byte_end="48", root_byte_extent="40"}
-  %loaded = vector.load.mask %view[%origin], %mask, %old : view<16xf32>, vector<4xi1>, vector<4xf32>
-  test.use %loaded : vector<4xf32>
-  func.return
-}
-
-// ====
-
-func.def @opaque_gather_mask_requires_full_storage_root_footprint(%mask: vector<4xi1>, %old: vector<4xf32>) {
-  %byte_length = index.constant 16 : offset
-  %base = index.constant 4 : offset
+// An unknown mask can activate the fourth lane of either transfer.
+func.def @opaque_mask_requires_full_view_footprint(%view: view<3xf32>, %mask: vector<4xi1>, %old: vector<4xf32>) {
   %c0 = index.constant 0 : index
   %c1 = index.constant 1 : index
-  %scratch = buffer.alloca<workgroup> align(16) %byte_length : buffer
-  %view = buffer.view %scratch[%base] : buffer -> view<4xf32>
   %offsets = vector.iota %c0 step %c1 : vector<4xindex>
-  // ERROR@+1: SUBRANGE/026 {op_name="vector.gather.mask", maximum_access_byte_end="20", root_byte_extent="16"}
-  %loaded = vector.gather.mask %view[%c0][%offsets], %mask, %old : view<4xf32>, vector<4xindex>, vector<4xi1>, vector<4xf32>
-  test.use %loaded : vector<4xf32>
+  // ERROR@+1: SUBRANGE/010 {op_name="vector.load.mask", view_bound="3"}
+  %loaded = vector.load.mask %view[%c0], %mask, %old : view<3xf32>, vector<4xi1>, vector<4xf32>
+  // ERROR@+1: SUBRANGE/016 {op_name="vector.gather.mask"}
+  %gathered = vector.gather.mask %view[%c0][%offsets], %mask, %old : view<3xf32>, vector<4xindex>, vector<4xi1>, vector<4xf32>
   func.return
 }
 
@@ -1750,22 +1561,6 @@ func.def @iota_gather_in_bounds(%buffer: buffer, %base: offset) {
   %view = buffer.view %buffer[%base] : buffer -> view<4xf32, %layout>
   %offsets = vector.iota %c0 step %c1 : vector<4xindex>
   %loaded = vector.gather %view[%c0][%offsets] : view<4xf32, %layout>, vector<4xindex> -> vector<4xf32>
-  func.return
-}
-
-// ====
-
-func.def @iota_gather_rejects_storage_root_overflow() {
-  %byte_length = index.constant 16 : offset
-  %base = index.constant 4 : offset
-  %c0 = index.constant 0 : index
-  %c1 = index.constant 1 : index
-  %scratch = buffer.alloca<workgroup> align(16) %byte_length : buffer
-  %view = buffer.view %scratch[%base] : buffer -> view<4xf32>
-  %offsets = vector.iota %c0 step %c1 : vector<4xindex>
-  // ERROR@+1: SUBRANGE/026 {op_name="vector.gather", maximum_access_byte_end="20", root_byte_extent="16"}
-  %loaded = vector.gather %view[%c0][%offsets] : view<4xf32>, vector<4xindex> -> vector<4xf32>
-  test.use %loaded : vector<4xf32>
   func.return
 }
 
