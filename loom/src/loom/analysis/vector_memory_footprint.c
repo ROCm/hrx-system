@@ -1588,13 +1588,8 @@ typedef struct loom_vector_memory_footprint_frame_t {
   union {
     // Region waiting to expand into block frames.
     loom_region_t* region;
-    // Block scan state.
-    struct {
-      // Block being scanned.
-      loom_block_t* block;
-      // Next operation to visit in block.
-      loom_op_t* op;
-    } block;
+    // Next operation to visit in a block frame.
+    loom_op_t* op;
   };
 } loom_vector_memory_footprint_frame_t;
 
@@ -1695,17 +1690,24 @@ static iree_status_t loom_vector_memory_footprint_push_block(
     IREE_RETURN_IF_ERROR(loom_control_participant_table_append(
         state->options->participants, block, participant_zeros));
   }
+  // Only an explicit memory access or a nested region can use a proof scope.
+  // Opaque calls may have memory effects but have no footprint to check here.
+  // Resume the scan at the first such op instead of revisiting the prefix.
+  loom_op_t* op = block->first_op;
+  while (op && !op->region_count &&
+         !loom_memory_access_isa(loom_memory_access_cast(state->module, op))) {
+    op = op->next_op;
+  }
+  if (!op) {
+    return iree_ok_status();
+  }
   return loom_vector_memory_footprint_stack_push(
       state->arena, stack,
       (loom_vector_memory_footprint_frame_t){
           .kind = LOOM_VECTOR_MEMORY_FOOTPRINT_FRAME_BLOCK,
           .condition_scope = condition_scope,
           .participant_zeros = participant_zeros,
-          .block =
-              {
-                  .block = block,
-                  .op = block->first_op,
-              },
+          .op = op,
       });
 }
 
@@ -1743,6 +1745,39 @@ static iree_status_t loom_vector_memory_footprint_push_cfg_blocks(
   state->expression_context.condition_scope = NULL;
   loom_symbolic_expr_context_reset(&state->expression_context);
 
+  // Participants need only the assertions on individual edges. Keep their
+  // derivations for the memory proof if a reachable block requests one.
+  loom_cfg_condition_edge_facts_t* edge_facts = NULL;
+  loom_control_participant_zeros_t* block_zeros = NULL;
+  if (state->options->participants) {
+    IREE_RETURN_IF_ERROR(loom_cfg_condition_derive_edges(
+        state->module, graph, state->fact_table, state->value_domain,
+        state->derivation_arena, &edge_facts));
+    IREE_RETURN_IF_ERROR(loom_control_participant_zeros_for_cfg(
+        graph, edge_facts, &state->expression_context, state->derivation_arena,
+        &block_zeros));
+  }
+
+  const iree_host_size_t first_frame = stack->count;
+  for (iree_host_size_t i = graph->block_count; i > 0; --i) {
+    const uint16_t block_index = (uint16_t)(i - 1);
+    if (!loom_cfg_graph_block_is_reachable(graph, block_index)) {
+      continue;
+    }
+    loom_block_t* block = (loom_block_t*)graph->blocks[block_index].block;
+    const loom_control_participant_zeros_t zeros =
+        participant_zeros | (block_zeros ? block_zeros[block_index] : 0);
+    IREE_RETURN_IF_ERROR(loom_vector_memory_footprint_push_block(
+        state, stack, block, condition_scope, zeros));
+  }
+
+  // Blocks are pushed in reverse order. If even the first scheduled block
+  // is the entry, no scheduled block can observe incoming path relations.
+  if (stack->count == first_frame ||
+      stack->frames[first_frame].op->parent_block->region_index == 0) {
+    iree_arena_reset(state->derivation_arena);
+    return iree_ok_status();
+  }
   loom_cfg_condition_relation_table_t* condition_table = NULL;
   IREE_RETURN_IF_ERROR(iree_arena_allocate(
       state->arena, sizeof(*condition_table), (void**)&condition_table));
@@ -1750,40 +1785,24 @@ static iree_status_t loom_vector_memory_footprint_push_cfg_blocks(
       .user_data = &state->expression_context,
       .query = loom_vector_memory_footprint_query_relation_anchors,
   };
-  iree_arena_reset(state->derivation_arena);
-  loom_cfg_condition_edge_facts_t* edge_facts = NULL;
-  IREE_RETURN_IF_ERROR(loom_cfg_condition_derive_edges(
-      state->module, graph, state->fact_table, state->value_domain,
-      state->derivation_arena, &edge_facts));
+  if (!edge_facts) {
+    IREE_RETURN_IF_ERROR(loom_cfg_condition_derive_edges(
+        state->module, graph, state->fact_table, state->value_domain,
+        state->derivation_arena, &edge_facts));
+  }
   IREE_RETURN_IF_ERROR(loom_cfg_condition_relation_table_compute_from_edges(
       state->module, graph, state->fact_table, &state->dominance,
       state->value_domain, &state->value_identities, &anchor_provider,
       edge_facts, state->derivation_arena, state->arena, condition_table));
-  loom_control_participant_zeros_t* block_zeros = NULL;
-  if (state->options->participants) {
-    IREE_RETURN_IF_ERROR(loom_control_participant_zeros_for_cfg(
-        graph, edge_facts, &state->expression_context, state->derivation_arena,
-        &block_zeros));
-  }
-  for (iree_host_size_t i = graph->block_count; i > 0; --i) {
-    uint16_t block_index = (uint16_t)(i - 1);
-    if (!loom_cfg_graph_block_is_reachable(graph, block_index)) {
-      continue;
-    }
-    loom_block_t* block = (loom_block_t*)graph->blocks[block_index].block;
-    if (!block) {
-      continue;
-    }
-    const loom_control_participant_zeros_t zeros =
-        participant_zeros | (block_zeros ? block_zeros[block_index] : 0);
+  for (iree_host_size_t i = first_frame; i < stack->count; ++i) {
+    loom_vector_memory_footprint_frame_t* frame = &stack->frames[i];
     const loom_cfg_condition_relation_view_t* block_view =
-        loom_cfg_condition_relation_table_block(condition_table, block_index);
+        loom_cfg_condition_relation_table_block(
+            condition_table, frame->op->parent_block->region_index);
     if (block_view == NULL ||
         (block_view->integer_relations.entry_count == 0 &&
          block_view->boolean_values[0] == LOOM_CONDITION_RELATION_SET_EMPTY &&
          block_view->boolean_values[1] == LOOM_CONDITION_RELATION_SET_EMPTY)) {
-      IREE_RETURN_IF_ERROR(loom_vector_memory_footprint_push_block(
-          state, stack, block, condition_scope, zeros));
       continue;
     }
     loom_condition_fact_scope_t* block_scope = NULL;
@@ -1791,8 +1810,7 @@ static iree_status_t loom_vector_memory_footprint_push_cfg_blocks(
                                              (void**)&block_scope));
     loom_condition_fact_scope_initialize_indexed(
         condition_scope, condition_table, block_view, block_scope);
-    IREE_RETURN_IF_ERROR(loom_vector_memory_footprint_push_block(
-        state, stack, block, block_scope, zeros));
+    frame->condition_scope = block_scope;
   }
   // All surviving proofs own their storage, and block summaries are copied.
   iree_arena_reset(state->derivation_arena);
@@ -1887,12 +1905,12 @@ static iree_status_t loom_vector_memory_footprint_check_with_stack(
       continue;
     }
 
-    loom_op_t* op = frame->block.op;
+    loom_op_t* op = frame->op;
     if (!op) {
       loom_vector_memory_footprint_stack_pop(&stack);
       continue;
     }
-    frame->block.op = op->next_op;
+    frame->op = op->next_op;
 
     loom_vector_memory_footprint_t footprint;
     if (loom_vector_memory_footprint_describe_op(state, op, &footprint)) {
