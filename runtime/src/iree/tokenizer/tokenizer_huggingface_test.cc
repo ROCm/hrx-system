@@ -383,7 +383,8 @@ TEST(AddedTokenSearchTest, MetaspaceRetainsSpellingAndUndecidedSpaces) {
       iree_make_cstring_view(json.c_str()), iree_allocator_system(),
       &tokenizer));
   TokenizerPtr owner(tokenizer);
-  auto check = [&](std::string text, std::vector<int32_t> expected) {
+  auto check = [&](const std::string& text,
+                   const std::vector<int32_t>& expected) {
     IREE_ASSERT_OK_AND_ASSIGN(
         auto ids,
         EncodeStreaming(tokenizer, iree_make_cstring_view(text.c_str()), 16, 0,
@@ -392,10 +393,11 @@ TEST(AddedTokenSearchTest, MetaspaceRetainsSpellingAndUndecidedSpaces) {
   };
   // The spelling fits the 512-byte window but its last neighbor byte does
   // not. The released prefix must make room for the entire neighbor.
-  std::vector<int32_t> expected = {2};
-  expected.insert(expected.end(), 254, 0);
+  const std::string padding(254, '!');
+  std::vector<int32_t> expected(1 + padding.size(), 0);
+  expected.front() = 2;  // Prepended Metaspace marker.
   expected.insert(expected.end(), {4, 2, 1});
-  check(std::string(254, '!') + spelling + "🙂", expected);
+  check(padding + spelling + "🙂", expected);
 
   // A run longer than the window produces tentative markers. Only the
   // right neighbor decides whether any of them may reach the segmenter.
