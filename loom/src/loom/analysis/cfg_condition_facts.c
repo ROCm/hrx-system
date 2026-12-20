@@ -656,6 +656,7 @@ loom_cfg_condition_relation_build_operand_domain(
            (iree_host_size_t)local_value_count * sizeof(*builder.value_flags));
   }
 
+  loom_scalar_type_set_t order_bound_types = LOOM_SCALAR_TYPE_SET_NONE;
   for (loom_cfg_edge_index_t edge_index = 0;
        edge_index < solver->graph->edge_count; ++edge_index) {
     const loom_cfg_condition_edge_state_t* edge = &solver->edges[edge_index];
@@ -675,6 +676,26 @@ loom_cfg_condition_relation_build_operand_domain(
           &builder, relation->left));
       IREE_RETURN_IF_ERROR(loom_cfg_condition_operand_builder_add_operand(
           &builder, relation->right));
+      // Private strict comparisons can project onto one endpoint of the
+      // shared scalar domain. Intern those literals once per type.
+      if (solver->queries == LOOM_CFG_CONDITION_QUERIES_IR &&
+          (relation->relation == LOOM_SYMBOLIC_INTEGER_RELATION_LT ||
+           relation->relation == LOOM_SYMBOLIC_INTEGER_RELATION_GT) &&
+          relation->left.kind == LOOM_CONDITION_INTEGER_OPERAND_VALUE &&
+          relation->right.kind == LOOM_CONDITION_INTEGER_OPERAND_VALUE) {
+        const loom_scalar_type_t scalar = loom_type_element_type(
+            loom_module_value_type(solver->module, relation->left.value_id));
+        int64_t lo = 0;
+        int64_t hi = 0;
+        if (!loom_scalar_type_set_contains(order_bound_types, scalar) &&
+            loom_value_facts_scalar_type_domain(scalar, &lo, &hi)) {
+          order_bound_types |= (loom_scalar_type_set_t)(1u << scalar);
+          IREE_RETURN_IF_ERROR(
+              loom_cfg_condition_operand_builder_add_constant(&builder, lo));
+          IREE_RETURN_IF_ERROR(
+              loom_cfg_condition_operand_builder_add_constant(&builder, hi));
+        }
+      }
     }
     for (uint32_t i = 0; i < facts->boolean_fact_count; ++i) {
       loom_cfg_condition_operand_builder_mark_value(
@@ -1329,31 +1350,28 @@ loom_cfg_condition_relation_build_edges(
     loom_condition_relation_matrix_builder_reset(&solver->matrix_builder);
     for (uint32_t relation_index = 0;
          relation_index < facts->integer_relation_count; ++relation_index) {
-      const loom_condition_integer_relation_t* relation =
-          &facts->integer_relations[relation_index];
+      loom_condition_integer_relation_t relation =
+          facts->integer_relations[relation_index];
       if (loom_cfg_condition_relation_is_boolean_truth(solver->module,
-                                                       relation)) {
+                                                       &relation)) {
         continue;
       }
-      // Filter individual assertions, including those implied by Boolean
+      // Project individual assertions, including those implied by Boolean
       // composition and arithmetic. A relation can refine either operand.
       if (private_selector &&
-          !loom_cfg_condition_operand_observed(
-              solver->value_domain, solver->value_flags, dominance, cfg_edge,
-              private_selector, relation->left) &&
-          !loom_cfg_condition_operand_observed(
-              solver->value_domain, solver->value_flags, dominance, cfg_edge,
-              private_selector, relation->right)) {
+          !loom_cfg_condition_project_private_relation(
+              &solver->operand_domain, solver->value_flags, solver->fact_table,
+              dominance, cfg_edge, private_selector, &relation)) {
         continue;
       }
       loom_cfg_condition_operand_t left_variants[2];
       loom_cfg_condition_operand_t right_variants[2];
+      loom_cfg_condition_relation_solver_operand_variants(solver, relation.left,
+                                                          left_variants);
       loom_cfg_condition_relation_solver_operand_variants(
-          solver, relation->left, left_variants);
-      loom_cfg_condition_relation_solver_operand_variants(
-          solver, relation->right, right_variants);
+          solver, relation.right, right_variants);
       const loom_integer_order_outcome_bits_t exclusions =
-          loom_cfg_condition_relation_exclusions(relation->relation);
+          loom_cfg_condition_relation_exclusions(relation.relation);
       for (uint8_t left_index = 0; left_index < 2; ++left_index) {
         if (left_variants[left_index] == LOOM_CFG_CONDITION_OPERAND_INVALID) {
           continue;

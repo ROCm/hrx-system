@@ -333,9 +333,16 @@ TEST_F(CfgConditionFactsTest, PrivateGuardsOnlyPropagateAlongTheirPayloadArms) {
     BuildBranch(failure, {sample});
     SetBlock(next);
   }
-  BuildExit();
+  // The literal is itself a payload. Returning success and failure through
+  // a common block must not make all preceding comparisons live again.
+  loom_block_t* done = AppendBlock();
+  loom_value_id_t result = AddBlockArg(done);
+  BuildBranch(done, {zero});
   SetBlock(failure);
   BuildIndexCompare(LOOM_INDEX_CMP_PREDICATE_NE, cause, zero);
+  BuildBranch(done, {cause});
+  SetBlock(done);
+  BuildIndexCompare(LOOM_INDEX_CMP_PREDICATE_NE, result, zero);
   BuildExit();
 
   const auto table = ComputeForIRUses();
@@ -352,6 +359,70 @@ TEST_F(CfgConditionFactsTest, PrivateGuardsOnlyPropagateAlongTheirPayloadArms) {
   ASSERT_NE(rejected, nullptr);
   EXPECT_TRUE(HasRelation(&table, rejected, LOOM_SYMBOLIC_INTEGER_RELATION_NE,
                           cause, zero));
+  const auto* joined =
+      loom_cfg_condition_relation_table_block(&table, done->region_index);
+  EXPECT_FALSE(HasRelation(&table, joined, LOOM_SYMBOLIC_INTEGER_RELATION_NE,
+                           result, zero));
+}
+
+TEST_F(CfgConditionFactsTest, PrivateStrictComparisonsKeepBothDomainBounds) {
+  auto* entry = loom_region_entry_block(body_);
+  auto* failure = AppendBlock();
+  const auto input = AddBlockArg(entry);
+  const auto limit = AddBlockArg(entry);
+  const auto minimum = BuildIndexConstant(INT64_MIN);
+  const auto maximum = BuildIndexConstant(INT64_MAX);
+  loom_block_t* guarded = nullptr;
+  for (int i = 0; i < 16; ++i) {
+    const auto sample = BuildSample(input);
+    guarded = AppendBlock();
+    // Both orientations of a strict order exclude one endpoint of limit.
+    const auto condition =
+        i % 2 == 0
+            ? BuildIndexCompare(LOOM_INDEX_CMP_PREDICATE_SLT, sample, limit)
+            : BuildIndexCompare(LOOM_INDEX_CMP_PREDICATE_SLT, limit, sample);
+    BuildConditionalBranch(condition, guarded, failure);
+    SetBlock(guarded);
+  }
+  BuildIndexCompare(LOOM_INDEX_CMP_PREDICATE_SLT, minimum, limit);
+  BuildIndexCompare(LOOM_INDEX_CMP_PREDICATE_SLT, limit, maximum);
+
+  // A private value with an independent guarantee still contributes it
+  // across equality. Its range alone does not describe its numeric facts.
+  const auto even = BuildSample(input);
+  IREE_ASSERT_OK(loom_value_fact_table_define(
+      &fact_table_, even, loom_value_facts_make(INT64_MIN, INT64_MAX, 2)));
+  auto* matched = AppendBlock();
+  BuildConditionalBranch(
+      BuildIndexCompare(LOOM_INDEX_CMP_PREDICATE_EQ, limit, even), matched,
+      failure);
+  SetBlock(matched);
+  BuildExit();
+  SetBlock(failure);
+  BuildExit();
+
+  const auto table = ComputeForIRUses();
+  const auto* bounds =
+      loom_cfg_condition_relation_table_block(&table, guarded->region_index);
+  ASSERT_NE(bounds, nullptr);
+  size_t relation_count = 0;
+  EXPECT_TRUE(loom_cfg_condition_relation_view_for_each_while(
+      &table, bounds, &fact_table_,
+      {.kind = LOOM_CONDITION_INTEGER_OPERAND_VALUE, .value_id = limit},
+      [](void* user_data, const loom_condition_integer_relation_t*) {
+        ++*static_cast<size_t*>(user_data);
+        return true;
+      },
+      &relation_count));
+  EXPECT_EQ(relation_count, 2u);
+  EXPECT_TRUE(HasRelation(&table, bounds, LOOM_SYMBOLIC_INTEGER_RELATION_LT,
+                          minimum, limit));
+  EXPECT_TRUE(HasRelation(&table, bounds, LOOM_SYMBOLIC_INTEGER_RELATION_LT,
+                          limit, maximum));
+  const auto* match =
+      loom_cfg_condition_relation_table_block(&table, matched->region_index);
+  EXPECT_TRUE(HasRelation(&table, match, LOOM_SYMBOLIC_INTEGER_RELATION_EQ,
+                          limit, even));
 }
 
 TEST_F(CfgConditionFactsTest, OmitsViewsWhenNoPathFactsAreDerived) {

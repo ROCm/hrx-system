@@ -58,13 +58,15 @@ typedef struct loom_cfg_condition_operand_domain_t {
 const loom_op_t* loom_cfg_condition_private_selector(
     const loom_module_t* module, const loom_cfg_edge_info_t* edge);
 
-// Returns whether an edge assertion can refine this operand or a use of it.
-// Literals matter only through the other operand. Requires a private selector
-// and the completed domain and semantic anchors.
-bool loom_cfg_condition_operand_observed(
-    const loom_local_value_domain_t* domain, const uint8_t* value_flags,
+// Projects a private branch assertion onto uses reachable through this edge.
+// Returns false if neither operand gains information. Strict comparisons
+// against a dead, unconstrained value can reduce to a type endpoint.
+// Requires the completed operand domain and semantic anchors.
+bool loom_cfg_condition_project_private_relation(
+    const loom_cfg_condition_operand_domain_t* operands,
+    const uint8_t* value_flags, const loom_value_fact_table_t* fact_table,
     const loom_cfg_dominance_t* dominance, const loom_cfg_edge_info_t* edge,
-    const loom_op_t* selector, loom_condition_integer_operand_t operand);
+    const loom_op_t* selector, loom_condition_integer_relation_t* relation);
 
 // Returns the total number of dense operands in |domain|.
 uint32_t loom_cfg_condition_operand_domain_size(

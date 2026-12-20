@@ -296,3 +296,36 @@ func.def @recheck_at_join(%input: buffer, %yes: i32, %no: i32) -> (i32) {
   test.use %no : i32
   func.return %no : i32
 }
+
+// ====
+
+// Even when the sampled integer dies at the first check, its strict order
+// excludes the smallest possible limit on the continuing arm.
+func.decl import("reader") nothrow @next(%input: buffer) -> (i32)
+
+func.def @strict_guard_narrows_limit(%input: buffer, %limit: i32, %rejected: i32) -> (i32) {
+  %value = func.call @next(%input) : (buffer) -> (i32)
+  %valid = scalar.cmpi slt, %value, %limit : i32
+  cfg.cond_br %valid, ^check, ^failed
+^check:
+  %minimum = scalar.constant -2147483648 : i32
+  %at_min = scalar.cmpi eq, %limit, %minimum : i32
+  cfg.cond_br %at_min, ^failed, ^ok
+^ok:
+  func.return %limit : i32
+^failed:
+  func.return %rejected : i32
+}
+
+// ----
+func.decl import("reader") nothrow @next(%input: buffer) -> (i32)
+
+func.def @strict_guard_narrows_limit(%input: buffer, %limit: i32, %rejected: i32) -> (i32) {
+  %value = func.call @next(%input) : (buffer) -> (i32)
+  %valid = scalar.cmpi slt, %value, %limit : i32
+  cfg.cond_br %valid, ^ok, ^failed
+^ok:
+  func.return %limit : i32
+^failed:
+  func.return %rejected : i32
+}
