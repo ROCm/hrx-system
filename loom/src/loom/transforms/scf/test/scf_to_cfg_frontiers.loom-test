@@ -395,3 +395,33 @@ func.def @zero_based_induction_stride(%limit: index) {
   }
   func.return
 }
+
+// ====
+
+// RUN: pass scf-to-cfg,cfg-simplify
+
+// The solver omits the unreachable induction. Its unit step is still
+// known from the entry block.
+func.decl import("worker") @record(%i: index)
+
+func.def public @walk(%limit: index) {
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  cfg.br ^done
+^done:
+  func.return
+^unused:
+  scf.for %i = [%c0 to %limit step %c1] {
+    func.call @record(%i) : (index)
+  }
+  cfg.br ^done
+}
+
+// ----
+func.decl import("worker") @record(%i: index)
+
+func.def public @walk(%limit: index) {
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  func.return
+}

@@ -4,6 +4,7 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+#include "loom/analysis/error_flow.h"
 #include "loom/error/error_catalog.h"
 #include "loom/ops/buffer/ops.h"
 #include "loom/ops/callable_effects.h"
@@ -480,10 +481,16 @@ static loom_value_id_t loom_outcome_cause(const loom_outcome_source_t* source) {
              : loom_op_const_results(source->op)[source->raised];
 }
 
-static iree_status_t loom_outcome_seed(loom_outcome_proof_t* proof) {
+static iree_status_t loom_outcome_seed(loom_outcome_proof_t* proof,
+                                       const loom_error_flow_t* flow) {
   loom_outcome_requirement_t* work = NULL;
   const loom_outcome_source_t* sources = proof->state->outcomes.sources;
   for (const loom_outcome_source_t* s = sources; s; s = s->next) {
+    if (loom_func_call_isa(s->op) &&
+        loom_error_flow_returns_empty_raise(
+            flow, loom_func_call_callee(s->op).symbol_id)) {
+      continue;
+    }
     const loom_value_id_t cause = loom_outcome_cause(s);
     if (s->raised == UINT16_MAX) {
       if (!s->op->result_count || s->op->tied_result_count) {
@@ -689,7 +696,8 @@ static void loom_outcome_check_references(loom_outcome_proof_t* proof,
   }
 }
 
-iree_status_t loom_verify_outcomes(loom_verify_state_t* state) {
+iree_status_t loom_verify_outcomes(loom_verify_state_t* state,
+                                   const loom_error_flow_t* flow) {
   loom_outcome_proof_t proof = {.module = state->module, .state = state};
   const iree_host_size_t page_count = iree_host_size_ceil_div(
       state->module->values.count, LOOM_OUTCOME_PAGE_SIZE);
@@ -700,7 +708,7 @@ iree_status_t loom_verify_outcomes(loom_verify_state_t* state) {
        cfg = cfg->next) {
     IREE_RETURN_IF_ERROR(loom_outcome_index_cfg(&proof, cfg));
   }
-  IREE_RETURN_IF_ERROR(loom_outcome_seed(&proof));
+  IREE_RETURN_IF_ERROR(loom_outcome_seed(&proof, flow));
   for (iree_host_size_t i = 0;
        i < proof.count && !loom_verify_at_error_limit(state); ++i) {
     IREE_RETURN_IF_ERROR(loom_outcome_follow(&proof, proof.fields[i]));

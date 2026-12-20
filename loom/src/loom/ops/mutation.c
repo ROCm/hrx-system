@@ -116,6 +116,25 @@ bool loom_op_is_trivially_dead(const loom_module_t* module,
          loom_op_results_unused(module, op);
 }
 
+void loom_op_transfer_regions(loom_op_t* source, loom_op_t* replacement) {
+  // A different enclosing block would require propagating nested effects
+  // between ancestors. Only the immediate children here change parents.
+  IREE_ASSERT(source->parent_block == replacement->parent_block);
+  for (uint8_t i = 0; i < source->region_count; ++i) {
+    loom_region_t* region = loom_op_regions(source)[i];
+    if (!region) {
+      continue;
+    }
+    loom_op_set_region(source, i, NULL);
+    loom_op_set_region(replacement, i, region);
+    loom_block_t* block = NULL;
+    loom_region_for_each_block(region, block) {
+      loom_op_t* child = NULL;
+      loom_block_for_each_op(block, child) { child->parent_op = replacement; }
+    }
+  }
+}
+
 iree_status_t loom_op_remove_results(loom_module_t* module, loom_op_t* op,
                                      const bool* remove_results,
                                      iree_arena_allocator_t* scratch_arena,

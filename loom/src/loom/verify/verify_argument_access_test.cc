@@ -11,6 +11,7 @@
 #include "iree/testing/status_matchers.h"
 #include "loom/format/bytecode/reader.h"
 #include "loom/format/bytecode/writer.h"
+#include "loom/format/text/parser.h"
 #include "loom/ir/context.h"
 #include "loom/ir/module.h"
 #include "loom/ops/func/ops.h"
@@ -20,6 +21,39 @@
 
 namespace loom {
 namespace {
+
+// Incremental verification selects only the edited caller. Its dependency
+// still supplies the proof that the ordinary result is always available.
+TEST(CallableSignatureTest, SelectedCallerCanUseVisibleEmptyRaiseProof) {
+  const auto source = IREE_SV(R"(
+func.def public @read(%row: i32) -> (i32, error {role = raised}) {
+  %ok = error.none : error
+  func.return %row, %ok : i32, error
+}
+func.def @caller(%row: i32) -> (i32) {
+  %value, %cause = func.call @read(%row) : (i32) -> (i32, error {role = raised})
+  func.return %value : i32
+}
+)");
+  iree_arena_block_pool_t pool;
+  iree_arena_block_pool_initialize(4096, iree_allocator_system(), &pool);
+  loom_context_t context;
+  loom_context_initialize(iree_allocator_system(), &context);
+  IREE_ASSERT_OK(loom_op_registry_register_all_dialects(&context));
+  IREE_ASSERT_OK(loom_context_finalize(&context));
+  loom_module_t* module = nullptr;
+  IREE_ASSERT_OK(loom_text_parse(source, IREE_SV("caller.loom"), &context,
+                                 &pool, nullptr, &module));
+  ASSERT_NE(module, nullptr);
+  const auto caller =
+      loom_func_like_cast(module, loom_module_block(module)->last_op);
+  loom_verify_result_t result = {};
+  IREE_ASSERT_OK(loom_verify_function(module, caller, nullptr, &result));
+  EXPECT_EQ(result.error_count, 0u);
+  loom_module_free(module);
+  loom_context_deinitialize(&context);
+  iree_arena_block_pool_deinitialize(&pool);
+}
 
 // Text syntax produces aligned arrays by construction. API-created IR and
 // serialized declarations must independently establish that same invariant.

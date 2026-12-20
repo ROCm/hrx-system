@@ -276,8 +276,12 @@ iree_status_t loom_verify_record_outcome_cfg(
     loom_verify_state_t* state, const loom_cfg_graph_t* graph,
     const loom_cfg_dominance_t* dominance);
 
-// Checks observation and forwarding using structurally verified SSA uses.
-iree_status_t loom_verify_outcomes(loom_verify_state_t* state);
+struct loom_error_flow_t;
+
+// Checks observation and forwarding using verified SSA uses and the shared
+// proof of which visible definitions always return an empty raised field.
+iree_status_t loom_verify_outcomes(loom_verify_state_t* state,
+                                   const struct loom_error_flow_t* flow);
 
 // Includes the enclosing definition in the verifier's shared escape proof.
 iree_status_t loom_verify_require_error_flow(loom_verify_state_t* state,

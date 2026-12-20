@@ -18,9 +18,12 @@ loom_cc_library(
     hdrs = ["error_flow.h"],
     deps = [
         "//loom/src/loom/ops:callable_effects",
+        "//loom/src/loom/ops:core_type_builders",
         "//loom/src/loom/ops:op_defs",
+        "//loom/src/loom/ops/error:op_defs",
         "//loom/src/loom/ops/scf:op_defs",
         "//loom/src/loom/util:call_graph",
+        "//runtime/src/iree/base",
     ],
 )
 

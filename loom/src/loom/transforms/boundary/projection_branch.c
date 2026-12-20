@@ -10,6 +10,7 @@
 
 #include "loom/ir/context.h"
 #include "loom/ir/module.h"
+#include "loom/ops/mutation.h"
 #include "loom/rewrite/remap.h"
 
 static loom_boundary_projection_slot_t* loom_boundary_projection_branch_slot(
@@ -285,22 +286,7 @@ static iree_status_t loom_boundary_projection_apply_branch(
     memcpy(loom_op_results(replacement), branch->result_ids,
            branch->result_count * sizeof(loom_value_id_t));
   }
-  // Both owners occupy the same enclosing block. Transferring each region
-  // intact preserves its argument definitions, comments, and counted effects
-  // in every ancestor. Only immediate children change parent.
-  for (uint8_t i = 0; i < source->region_count; ++i) {
-    loom_region_t* region = loom_op_regions(source)[i];
-    if (!region) {
-      continue;
-    }
-    loom_op_set_region(source, i, NULL);
-    loom_op_set_region(replacement, i, region);
-    loom_block_t* block = NULL;
-    loom_region_for_each_block(region, block) {
-      loom_op_t* child = NULL;
-      loom_block_for_each_op(block, child) { child->parent_op = replacement; }
-    }
-  }
+  loom_op_transfer_regions(source, replacement);
   IREE_RETURN_IF_ERROR(loom_builder_finalize_op(builder, replacement));
   IREE_RETURN_IF_ERROR(loom_boundary_projection_branch_copy_comments(
       plan->module, source, replacement));

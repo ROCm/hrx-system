@@ -853,6 +853,11 @@ loom_verify_op(loom_verify_state_t* state, const loom_op_t* op,
     const loom_func_like_t function = {.op = (loom_op_t*)op,
                                        .vtable = vtable->func_like};
     IREE_RETURN_IF_ERROR(loom_verify_argument_access_record(state, function));
+    if (loom_func_like_body(function) &&
+        loom_func_like_raised_result(function) != UINT16_MAX) {
+      IREE_RETURN_IF_ERROR(loom_verify_require_error_flow(
+          state, loom_func_like_callee(function).symbol_id));
+    }
   }
   return iree_ok_status();
 }
@@ -861,17 +866,16 @@ loom_verify_op(loom_verify_state_t* state, const loom_op_t* op,
 // follow the declared contract even if a visible body never raises.
 static iree_status_t loom_verify_callable_contracts(
     loom_verify_state_t* state) {
+  loom_error_flow_t flow = {0};
+  if (state->error_flow.count) {
+    IREE_RETURN_IF_ERROR(
+        loom_error_flow_build(state->module, state->error_flow.roots,
+                              state->error_flow.count, &state->arena, &flow));
+  }
   if (state->outcomes.sources) {
-    IREE_RETURN_IF_ERROR(loom_verify_outcomes(state));
+    IREE_RETURN_IF_ERROR(loom_verify_outcomes(state, &flow));
   }
   IREE_RETURN_IF_ERROR(loom_verify_argument_access_check(state));
-  if (!state->error_flow.count || loom_verify_at_error_limit(state)) {
-    return iree_ok_status();
-  }
-  loom_error_flow_t flow;
-  IREE_RETURN_IF_ERROR(
-      loom_error_flow_build(state->module, state->error_flow.roots,
-                            state->error_flow.count, &state->arena, &flow));
   if (state->error_flow.checks_returns) {
     state->error_flow.scopes = flow.scopes;
   }
@@ -1186,7 +1190,15 @@ iree_status_t loom_verify_functions(const loom_module_t* module,
       const loom_op_t* op = functions[i].op;
       const loom_op_vtable_t* vtable =
           loom_verify_lookup_vtable(&state, op->kind);
+      const struct loom_outcome_source_t* previous = state.outcomes.sources;
       verify_status = loom_verify_op(&state, op, vtable);
+      // A module walk roots every marked definition. A partial walk may see
+      // only its caller, whose proof also needs those visible dependencies.
+      if (iree_status_is_ok(verify_status) && out_result->error_count == 0 &&
+          state.outcomes.sources != previous) {
+        verify_status = loom_verify_require_error_flow(
+            &state, loom_func_like_callee(functions[i]).symbol_id);
+      }
     }
   }
 

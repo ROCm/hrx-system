@@ -496,6 +496,11 @@ static const loom_pass_descriptor_t kBuiltinPassDescriptors[] = {
         .function_run = loom_decompose_view_transports_run,
     },
     {
+        .key = IREE_SVL("expand-raises"),
+        .info = loom_expand_raises_pass_info,
+        .module_run = loom_expand_raises_run,
+    },
+    {
         .key = IREE_SVL("inline-callables"),
         .info = loom_inline_callables_pass_info,
         .module_run = loom_inline_callables_run,
