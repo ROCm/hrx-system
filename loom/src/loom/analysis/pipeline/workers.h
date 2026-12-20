@@ -314,8 +314,8 @@ typedef struct loom_pipeline_transport_t {
   // repeated body; NULL for straight-line or nonuniform scoped execution.
   // Borrowed from the worker's retained CFG snapshot.
   const loom_value_fact_induction_t* induction;
-  // External source roots stay stable until this worker completes, including
-  // the effects of every strand whose construction can coexist with it.
+  // Every external source byte read by this worker stays stable across all
+  // constructions that can coexist with it. Other bytes may be outputs.
   bool sources_stable;
   // Each output record has sole access to its external bytes until this
   // construction joins. External writes must finish before that join.

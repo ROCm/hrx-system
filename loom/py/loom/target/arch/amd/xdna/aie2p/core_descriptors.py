@@ -24,6 +24,7 @@ from loom.target.arch.amd.xdna.aie.descriptor import (
     lock_issue_separation,
     pipeline_issue_uses,
     schedule_latency,
+    validate_jump_predicates,
 )
 from loom.target.arch.amd.xdna.aie.encoding import EncodingTable
 from loom.target.arch.amd.xdna.aie.machine import (
@@ -2110,6 +2111,7 @@ def _validate_control_issue_timing(descriptor_set: DescriptorSet) -> None:
                 f"{descriptor.key}: control tail placement requires read-only "
                 "registers and control effects"
             )
+    validate_jump_predicates(descriptor_set, tail_controls[1:])
     control_resources = {
         use.resource
         for descriptor in window_controls

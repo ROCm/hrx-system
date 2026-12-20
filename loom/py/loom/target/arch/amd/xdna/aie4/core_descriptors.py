@@ -25,6 +25,7 @@ from loom.target.arch.amd.xdna.aie.descriptor import (
     lock_issue_separation,
     pipeline_issue_uses,
     schedule_latency,
+    validate_jump_predicates,
 )
 from loom.target.arch.amd.xdna.aie.machine import (
     MachineOperandKind,
@@ -1892,4 +1893,37 @@ def _descriptors():
     return spec, tuple(instructions)
 
 
+def _validate_jump_timing(
+    spec: d.DescriptorSet, instructions: tuple[Instruction, ...]
+) -> None:
+    jumps = {
+        op: native
+        for op, native in zip(spec.descriptors, instructions, strict=True)
+        if op.mnemonic in ("jump", "jz", "jnz")
+    }
+    validate_jump_predicates(spec, jumps)
+    classes = {row.name: row for row in spec.schedule_classes}
+    groups = {row.name: row.contention_group_id or row.name for row in spec.resources}
+    ports = set()
+    for op, native in jumps.items():
+        if op.effects:
+            raise ValueError(f"{op.key}: immediate jump has side effects")
+        for choice in native.choices:
+            row = classes[choice]
+            if row.latency_cycles > 1 + _ENCODINGS[native.form].delay_slot_count:
+                raise ValueError(f"{choice}: jump outlives its delay slots")
+            for use in row.issue_uses:
+                if use.stage != 1 or use.cycles != 1:
+                    raise ValueError(f"{choice}: expected a single stage-one jump port")
+                ports.add(groups[use.resource])
+    # Earlier packets have finished by the jump's stage one. A packet
+    # shifted into its first delay slot must not take that same port yet.
+    for row in spec.schedule_classes:
+        if any(
+            use.stage == 0 and groups[use.resource] in ports for use in row.issue_uses
+        ):
+            raise ValueError(f"{row.name}: stage-zero use of a jump port")
+
+
 AIE4_CORE_DESCRIPTOR_SET, AIE4_CORE_INSTRUCTIONS = _descriptors()
+_validate_jump_timing(AIE4_CORE_DESCRIPTOR_SET, AIE4_CORE_INSTRUCTIONS)

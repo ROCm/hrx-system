@@ -15,7 +15,7 @@
 #include "loom/ir/module.h"
 #include "loom/ir/types.h"
 #include "loom/ops/low/ops.h"
-#include "loom/target/arch/amd/xdna/aie/loop_issue.h"
+#include "loom/target/arch/amd/xdna/aie/control_issue.h"
 #include "loom/target/arch/amd/xdna/aie2p/core_structure.h"
 #include "loom/target/arch/amd/xdna/aie2p/descriptors/core_descriptors.h"
 #include "loom/target/arch/amd/xdna/aie2p/descriptors/encoding.h"
@@ -132,6 +132,8 @@ typedef struct loom_aie2p_bundle_plan_builder_t {
   // First issue cycle in the current synchronous execution segment. A segment
   // may begin in an implicit timing gap with no bundle at this cycle.
   uint32_t execution_issue_cycle;
+  // First packet that can be delayed as part of an ordered suffix.
+  uint32_t first_movable_cycle;
   // Bounded encoded-packet history matching shared physical admission.
   struct {
     // Scratch ring indexed by absolute issue cycle modulo |capacity|.
@@ -784,6 +786,8 @@ static iree_status_t loom_aie2p_bundle_plan_admit_instruction(
   } while (format == LOOM_AIE2P_BUNDLE_FORMAT_ID_INVALID);
   IREE_RETURN_IF_ERROR(
       loom_aie2p_bundle_plan_commit_instruction_group(builder, 1, cycle));
+  loom_aie_update_branch_tail(&builder->issue, cycle,
+                              &builder->first_movable_cycle);
   if (slot.scheduled_packet_index != LOOM_AIE2P_BUNDLE_PLAN_PACKET_NONE) {
     loom_low_physical_issue_commit_source(&builder->issue,
                                           slot.scheduled_packet_index, cycle);
@@ -822,6 +826,20 @@ static void loom_aie2p_bundle_plan_append_idle(
   loom_aie2p_bundle_plan_append_bundle(builder, logical_issue_cycle, slot_start,
                                        idle.slot_count, idle.format,
                                        builder->next_issue_cycle);
+}
+
+static void loom_aie2p_bundle_plan_insert_control_slot(
+    loom_aie2p_bundle_plan_builder_t* builder, iree_host_size_t index,
+    iree_host_size_t end, loom_aie2p_planned_slot_t control, uint32_t ordinal) {
+  const iree_host_size_t count = end - index;
+  memmove(&builder->slots[index + 1], &builder->slots[index],
+          count * sizeof(*builder->slots));
+  memmove(&builder->slot_realizations[index + 1],
+          &builder->slot_realizations[index],
+          count * sizeof(*builder->slot_realizations));
+  builder->slots[index] = control;
+  builder->slot_realizations[index] =
+      (loom_aie2p_slot_realization_t){.descriptor_ordinal = ordinal};
 }
 
 static iree_status_t loom_aie2p_bundle_plan_try_place_control(
@@ -922,17 +940,9 @@ static iree_status_t loom_aie2p_bundle_plan_try_place_control(
     builder->slot_realizations[candidate_slot_start].descriptor_ordinal =
         descriptor_ordinal;
   } else {
-    const iree_host_size_t insert_index =
-        candidate_slot_start + retained_slot_count;
-    memmove(&builder->slots[insert_index + 1], &builder->slots[insert_index],
-            (builder->slot_count - insert_index) * sizeof(*builder->slots));
-    builder->slots[insert_index] = control_slot;
-    memmove(&builder->slot_realizations[insert_index + 1],
-            &builder->slot_realizations[insert_index],
-            (builder->slot_count - insert_index) *
-                sizeof(*builder->slot_realizations));
-    builder->slot_realizations[insert_index].descriptor_ordinal =
-        descriptor_ordinal;
+    loom_aie2p_bundle_plan_insert_control_slot(
+        builder, candidate_slot_start + retained_slot_count,
+        builder->slot_count, control_slot, descriptor_ordinal);
     ++builder->slot_count;
   }
   const int32_t byte_delta =
@@ -965,6 +975,45 @@ static iree_status_t loom_aie2p_bundle_plan_try_place_control(
       builder, &builder->instructions[retained_slot_count], 1);
   *out_placed = true;
   return iree_ok_status();
+}
+
+// Slide the final standalone jump ahead of complete adjacent packets. Keep
+// both the sparse bundle rows and their packed slot ranges chronological.
+// Address relocations identify source packets. The caller records the jump's
+// bundle index only after its final position is known.
+static uint32_t loom_aie2p_bundle_plan_fill_branch_delay(
+    loom_aie2p_bundle_plan_builder_t* builder, uint32_t first, uint64_t retire,
+    uint32_t window) {
+  uint32_t index = (uint32_t)builder->bundle_count - 1;
+  loom_aie2p_planned_bundle_t jump = builder->bundles[index];
+  const uint32_t earlier =
+      loom_aie_branch_tail_cycle(&builder->issue, &builder->instructions[0],
+                                 iree_max(first, builder->first_movable_cycle),
+                                 retire, window, jump.issue_cycle);
+  const uint32_t width =
+      (uint32_t)builder->encoded_byte_length - jump.byte_offset;
+  while (jump.issue_cycle > earlier &&
+         index > builder->execution_bundle_start) {
+    loom_aie2p_planned_bundle_t previous = builder->bundles[index - 1];
+    if (previous.issue_cycle + 1 != jump.issue_cycle) {
+      break;
+    }
+    jump.issue_cycle = previous.issue_cycle;
+    jump.byte_offset = previous.byte_offset;
+    jump.slot_start = previous.slot_start;
+    ++previous.issue_cycle;
+    ++previous.slot_start;
+    previous.byte_offset += width;
+    builder->bundles[index--] = previous;
+  }
+  if (index + 1 < builder->bundle_count) {
+    builder->bundles[index] = jump;
+    const iree_host_size_t last = builder->slot_count - 1;
+    loom_aie2p_bundle_plan_insert_control_slot(
+        builder, jump.slot_start, last, builder->slots[last],
+        builder->instructions[0].descriptor_ordinal);
+  }
+  return index;
 }
 
 static loom_aie2p_encoded_slot_t loom_aie2p_bundle_plan_encode_branch(
@@ -1426,9 +1475,16 @@ static iree_status_t loom_aie2p_bundle_plan_append_control(
   *out_bundle_index = (uint32_t)builder->bundle_count;
   IREE_RETURN_IF_ERROR(loom_aie2p_bundle_plan_append_single_slot(
       builder, logical_issue_cycle, control_slot_start));
+  if (descriptor_ordinal == AIE2P_CORE_DESCRIPTOR_REF_BRANCH_DIRECT ||
+      descriptor_ordinal == AIE2P_CORE_DESCRIPTOR_REF_BRANCH_ZERO ||
+      descriptor_ordinal == AIE2P_CORE_DESCRIPTOR_REF_BRANCH_NONZERO) {
+    *out_bundle_index = loom_aie2p_bundle_plan_fill_branch_delay(
+        builder, minimum_issue_cycle, retire_cycle, control_cycles);
+  }
   if (close_delay_window) {
     loom_aie2p_bundle_plan_advance(
-        builder, (uint64_t)builder->next_issue_cycle + delay_slot_count);
+        builder, (uint64_t)builder->bundles[*out_bundle_index].issue_cycle +
+                     control_cycles);
   }
   return iree_ok_status();
 }
@@ -1789,6 +1845,7 @@ static void loom_aie2p_bundle_plan_begin_block(
     uint32_t block_byte_offset) {
   builder->current_block_index = block_index;
   builder->block_issue_cycle = builder->next_issue_cycle;
+  builder->first_movable_cycle = builder->next_issue_cycle;
   builder->execution_bundle_start = builder->bundle_count;
   builder->execution_issue_cycle =
       iree_max(builder->execution_issue_cycle, builder->next_issue_cycle);

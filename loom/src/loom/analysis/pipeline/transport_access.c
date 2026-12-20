@@ -98,6 +98,8 @@ typedef struct loom_pipeline_modifiers_t {
   loom_pipeline_modifier_t* rows;
   // Number of occupied rows.
   iree_host_size_t count;
+  // An unpartitioned source may alias any of these scoped modifications.
+  loom_memory_space_mask_t scoped_spaces;
 } loom_pipeline_modifiers_t;
 
 static const loom_pipeline_lifetime_ancestry_t* loom_pipeline_worker_order(
@@ -130,6 +132,9 @@ static void loom_pipeline_add_partition_modifiers(
     loom_pipeline_modifiers_t* modifiers,
     loom_value_fact_alias_scope_id_t identity, loom_memory_space_mask_t spaces,
     loom_pipeline_lifetime_ancestry_t ancestry) {
+  if (identity != LOOM_VALUE_FACT_ALIAS_SCOPE_ID_NONE) {
+    modifiers->scoped_spaces |= spaces;
+  }
   while (spaces) {
     const uint32_t space = iree_math_count_trailing_zeros_u32(spaces);
     loom_pipeline_add_modifier(
@@ -180,9 +185,8 @@ static bool loom_pipeline_has_modifier(
           rows[begin].suffix_minimum <= reader.concurrent_preorder);
 }
 
-// Index identities claimed by output copies. A noalias scope is itself an
-// SSA identity, usually the backing root. An unscoped access can reach all
-// claims in overlapping memory spaces.
+// Compare complete external record sequences in the shared construction
+// domain. Neither the FIFO slot nor the first record alone bounds a transfer.
 typedef struct loom_pipeline_output_identity_t {
   // Backing or partition SSA identity, or a memory space for unscoped uses.
   uint32_t id;
@@ -190,9 +194,17 @@ typedef struct loom_pipeline_output_identity_t {
   bool space;
   // Set on the first row of a contested identity in a concurrent graph.
   bool contested;
-  // Worker publishing a sequence of records to this identity.
-  loom_pipeline_worker_t* writer;
+  // Transport owning the publication or observing input records.
+  loom_pipeline_worker_t* worker;
+  // Whole transfer sequence in the ordering and geometry proofs.
+  const loom_pipeline_transport_phase_t* phase;
 } loom_pipeline_output_identity_t;
+
+static const loom_movement_endpoint_t* loom_pipeline_record_endpoint(
+    const loom_pipeline_output_identity_t* row) {
+  const loom_movement_request_t* request = &row->phase->transfer->request;
+  return row->worker->transport.output ? &request->dest : &request->source;
+}
 
 static uint64_t loom_pipeline_output_space_key(uint32_t space) {
   return (UINT64_C(1) << 32) | space;
@@ -204,7 +216,7 @@ static uint64_t loom_pipeline_output_key(
 }
 
 typedef struct loom_pipeline_observations_t {
-  // Both construction orders of the candidate writer.
+  // Both construction orders of the transport.
   const loom_pipeline_lifetime_ancestry_t* order;
   // In the preceding gap, greatest second ordinal including equal owners.
   iree_host_size_t maximum;
@@ -213,7 +225,7 @@ typedef struct loom_pipeline_observations_t {
 } loom_pipeline_observations_t;
 
 typedef struct loom_pipeline_outputs_t {
-  // Sorted identities claimed by scoped outputs.
+  // Sorted external claims and accesses to their records.
   loom_pipeline_output_identity_t* identities;
   // Number of occupied rows.
   iree_host_size_t count;
@@ -221,10 +233,14 @@ typedef struct loom_pipeline_outputs_t {
   loom_pipeline_observations_t* observations;
   // Complete invocation inventory for ordered graphs.
   const loom_pipeline_invocations_t* invocations;
-  // Origin of the writer pointers in the invocation inventory.
+  // Origin of the worker pointers in the invocation inventory.
   const loom_pipeline_worker_t* workers;
-  // Memory spaces with scoped output claims.
+  // Memory spaces with output claims.
   loom_memory_space_mask_t spaces;
+  // Spaces where one root accounts for every unpartitioned observation.
+  loom_memory_space_mask_t single_root_spaces;
+  // Candidate backing identity in each of those spaces.
+  loom_value_id_t roots[LOOM_VALUE_FACT_MEMORY_SPACE_COUNT_];
 } loom_pipeline_outputs_t;
 
 static const loom_pipeline_lifetime_ancestry_t* loom_pipeline_output_order(
@@ -232,7 +248,7 @@ static const loom_pipeline_lifetime_ancestry_t* loom_pipeline_output_order(
     const loom_pipeline_output_identity_t* row) {
   const loom_pipeline_invocations_t* invocations = outputs->invocations;
   return loom_pipeline_worker_order(invocations,
-                                    row->writer - outputs->workers);
+                                    row->worker - outputs->workers);
 }
 
 static bool loom_pipeline_output_identity_less(
@@ -248,8 +264,7 @@ static bool loom_pipeline_output_identity_less(
     return loom_pipeline_output_order(ordered, left)->preorder <
            loom_pipeline_output_order(ordered, right)->preorder;
   }
-  return left->writer->transport.output->base_byte_offset <
-         right->writer->transport.output->base_byte_offset;
+  return left->phase->base_byte_offset < right->phase->base_byte_offset;
 }
 
 LOOM_DEFINE_ADAPTIVE_SORT_WITH_CONTEXT(loom_pipeline_sort_output_identities,
@@ -258,8 +273,8 @@ LOOM_DEFINE_ADAPTIVE_SORT_WITH_CONTEXT(loom_pipeline_sort_output_identities,
                                        loom_pipeline_output_identity_less)
 
 // Record observations in gaps between claims of one identity. Two extrema
-// suffice even for an arbitrary number of accesses between the same writers.
-// The first writer with equal preorder receives the observation, so it also
+// suffice even for an arbitrary number of accesses between claims.
+// The first claim with equal preorder receives the observation, so it also
 // affects other strands of the same construction.
 static void loom_pipeline_contest_output(
     loom_pipeline_outputs_t* outputs, uint64_t key,
@@ -292,45 +307,69 @@ static void loom_pipeline_contest_output(
   }
 }
 
-// Only the destination operand of the claimed copy participates in the
-// geometry proof. All other uses contest their known identities.
+// Direct async operands participate in the record proof. Ordinary
+// observations, including indexed selectors, still contest the whole root.
 static void loom_pipeline_observe_output(
     loom_pipeline_outputs_t* outputs,
     loom_pipeline_lifetime_ancestry_t observer,
-    const loom_pipeline_transport_phase_t* output,
-    const loom_storage_access_use_t* use, loom_storage_access_effects_t effects,
+    loom_storage_access_effects_t effects,
+    loom_storage_access_effects_t record_effects,
     loom_pipeline_storage_reference_t reference,
-    loom_memory_space_mask_t* unscoped) {
-  if (output &&
-      reference.alias_scope_id != LOOM_VALUE_FACT_ALIAS_SCOPE_ID_NONE &&
-      use->operation == output->transfer->request.op &&
-      use->value_id == output->transfer->request.dest.value_id &&
-      effects == (LOOM_STORAGE_ACCESS_WRITE | LOOM_STORAGE_ACCESS_ASYNC)) {
+    loom_memory_space_mask_t conflicts, loom_memory_space_mask_t* unscoped) {
+  // Reading immutable storage cannot observe a legal write to another root.
+  if (reference.memory_space != LOOM_VALUE_FACT_MEMORY_SPACE_CONSTANT ||
+      iree_any_bit_set(
+          effects, LOOM_STORAGE_ACCESS_WRITE | LOOM_STORAGE_ACCESS_ESCAPE)) {
+    loom_memory_space_mask_t reachable =
+        conflicts & outputs->single_root_spaces;
+    for (; reachable; reachable &= reachable - 1) {
+      const uint32_t space = iree_math_count_trailing_zeros_u32(reachable);
+      if (reference.root_value_id != outputs->roots[space]) {
+        outputs->single_root_spaces &= ~(1u << space);
+      }
+    }
+    if (reference.alias_scope_id == LOOM_VALUE_FACT_ALIAS_SCOPE_ID_NONE) {
+      *unscoped |= 1u << reference.memory_space;
+    }
+  }
+  if (effects == record_effects) {
     return;
   }
   loom_pipeline_contest_output(outputs, reference.root_value_id, observer);
-  if (reference.alias_scope_id == LOOM_VALUE_FACT_ALIAS_SCOPE_ID_NONE) {
-    // Constant bytes can reside in global memory, but reading them cannot
-    // observe a legal write to another root. Writes and escapes still count.
-    if (reference.memory_space != LOOM_VALUE_FACT_MEMORY_SPACE_CONSTANT ||
-        iree_any_bit_set(
-            effects, LOOM_STORAGE_ACCESS_WRITE | LOOM_STORAGE_ACCESS_ESCAPE)) {
-      *unscoped |= 1u << reference.memory_space;
-    }
-  } else if (reference.alias_scope_id != reference.root_value_id) {
+  if (reference.alias_scope_id != LOOM_VALUE_FACT_ALIAS_SCOPE_ID_NONE &&
+      reference.alias_scope_id != reference.root_value_id) {
     loom_pipeline_contest_output(outputs, reference.alias_scope_id, observer);
   }
 }
 
-static const loom_movement_endpoint_t* loom_pipeline_scoped_output(
-    const loom_pipeline_worker_t* worker) {
-  if (!worker->transport.output) {
-    return NULL;
+typedef struct loom_pipeline_external_phases_t {
+  // Transfers whose external byte origins are in the construction domain.
+  const loom_pipeline_transport_phase_t* phases;
+  // One per async copy site, independent of the number of visits.
+  iree_host_size_t count;
+} loom_pipeline_external_phases_t;
+
+// A classified worker accounts for every direct async copy. A held input
+// record instead has FIFO-relative offsets. An indexed output with several
+// independently selected origins has no exclusive output claim.
+static loom_pipeline_external_phases_t loom_pipeline_external_phases(
+    const loom_pipeline_transport_t* transport) {
+  if (transport->input && !transport->input->acquisition) {
+    return (loom_pipeline_external_phases_t){
+        .phases = transport->input->phases,
+        .count = transport->input->phase_count};
   }
-  const loom_movement_endpoint_t* dest =
-      &worker->transport.output->transfer->request.dest;
-  return dest->alias_scope_id != LOOM_VALUE_FACT_ALIAS_SCOPE_ID_NONE ? dest
-                                                                     : NULL;
+  const loom_pipeline_transport_phase_t* phase =
+      transport->indexed && transport->stream_count ? &transport->indexed->phase
+                                                    : transport->output;
+  return (loom_pipeline_external_phases_t){.phases = phase,
+                                           .count = phase != NULL};
+}
+
+static bool loom_pipeline_has_distinct_partition(
+    const loom_movement_endpoint_t* endpoint) {
+  return endpoint->alias_scope_id != LOOM_VALUE_FACT_ALIAS_SCOPE_ID_NONE &&
+         endpoint->alias_scope_id != endpoint->root_value_id;
 }
 
 // Repeated sources can read ahead. A single input record can also be read
@@ -345,24 +384,28 @@ static loom_memory_space_mask_t loom_pipeline_transport_access_demand(
   loom_memory_space_mask_t single_inputs = 0;
   bool forwards_inputs = false;
   *out_identity_count = 0;
+  bool has_output = false;
   for (iree_host_size_t i = 0; i < worker_count; ++i) {
     const loom_pipeline_worker_t* worker = &workers[i];
     forwards_inputs |= worker->transport.cohort_count != 0;
-    if (worker->transport.output) {
-      const loom_movement_endpoint_t* dest =
-          loom_pipeline_scoped_output(worker);
-      if (dest) {
-        *out_identity_count +=
-            1 + ordered + (dest->root_value_id != dest->alias_scope_id);
+    const loom_pipeline_external_phases_t records =
+        loom_pipeline_external_phases(&worker->transport);
+    for (iree_host_size_t j = 0; j < records.count; ++j) {
+      const loom_movement_request_t* request =
+          &records.phases[j].transfer->request;
+      const loom_movement_endpoint_t* external =
+          worker->transport.output ? &request->dest : &request->source;
+      *out_identity_count += 1 + loom_pipeline_has_distinct_partition(external);
+      if (worker->transport.output) {
+        has_output = true;
+        *out_identity_count += ordered;
+      } else if (worker->graph->has_cycles || worker->transport.indexed) {
+        spaces |= 1u << external->memory_space;
+      } else if (records.count == 1) {
+        single_inputs |= 1u << external->memory_space;
       }
-      continue;
     }
-    if (!worker->graph->has_cycles && !worker->transport.indexed) {
-      const loom_pipeline_transport_phase_t* phase =
-          loom_pipeline_transport_single_phase(&worker->transport);
-      if (phase) {
-        single_inputs |= 1u << phase->transfer->request.source.memory_space;
-      }
+    if (records.count || !worker->graph->has_cycles) {
       continue;
     }
     for (iree_host_size_t j = 0; j < worker->transport.stream_count; ++j) {
@@ -372,8 +415,49 @@ static loom_memory_space_mask_t loom_pipeline_transport_access_demand(
       }
     }
   }
+  if (!has_output) {
+    *out_identity_count = 0;
+  }
   *out_forwards_inputs = forwards_inputs;
   return spaces | (forwards_inputs ? single_inputs : 0);
+}
+
+// The root index covers an unpartitioned transport when the entire
+// inventory names the same backing identity in every reachable space.
+// Seed one candidate per space. All observations, including these claims,
+// participate in the subsequent common-root proof.
+static void loom_pipeline_claim_records(loom_pipeline_outputs_t* outputs,
+                                        loom_pipeline_worker_t* worker) {
+  const loom_pipeline_external_phases_t records =
+      loom_pipeline_external_phases(&worker->transport);
+  for (iree_host_size_t i = 0; i < records.count; ++i) {
+    loom_pipeline_output_identity_t row = {.worker = worker,
+                                           .phase = &records.phases[i]};
+    const loom_movement_endpoint_t* endpoint =
+        loom_pipeline_record_endpoint(&row);
+    row.id = endpoint->root_value_id;
+    outputs->identities[outputs->count++] = row;
+    if (loom_pipeline_has_distinct_partition(endpoint)) {
+      row.id = endpoint->alias_scope_id;
+      outputs->identities[outputs->count++] = row;
+    } else if (endpoint->alias_scope_id ==
+               LOOM_VALUE_FACT_ALIAS_SCOPE_ID_NONE) {
+      outputs->single_root_spaces |= 1u << endpoint->memory_space;
+      outputs->roots[endpoint->memory_space] = endpoint->root_value_id;
+    }
+    if (worker->transport.output) {
+      worker->transport.destination_exclusive =
+          loom_local_value_domain_ordinal(worker->value_domain,
+                                          endpoint->root_value_id) >=
+          worker->value_domain->definition_count;
+      outputs->spaces |= 1u << endpoint->memory_space;
+      if (outputs->observations) {
+        row.id = endpoint->memory_space;
+        row.space = true;
+        outputs->identities[outputs->count++] = row;
+      }
+    }
+  }
 }
 
 static bool loom_pipeline_worker_sources_stable(
@@ -386,19 +470,27 @@ static bool loom_pipeline_worker_sources_stable(
       const loom_movement_endpoint_t* source =
           &stream->transfers[k].request.source;
       if (source->kind != LOOM_MOVEMENT_ENDPOINT_VIEW ||
-          source->alias_scope_id == LOOM_VALUE_FACT_ALIAS_SCOPE_ID_NONE ||
           loom_local_value_domain_ordinal(worker->value_domain,
                                           source->root_value_id) <
               worker->value_domain->definition_count) {
         return false;
       }
+      if (source->alias_scope_id == LOOM_VALUE_FACT_ALIAS_SCOPE_ID_NONE) {
+        // Only enclosing reads participate in the byte proof. A borrowed
+        // FIFO view can refer to different payloads at each admission.
+        if (!loom_pipeline_external_phases(&worker->transport).count ||
+            (modifiers->scoped_spaces & (1u << source->memory_space))) {
+          return false;
+        }
+      } else if (loom_pipeline_has_modifier(
+                     modifiers,
+                     loom_pipeline_partition_key(source->alias_scope_id,
+                                                 source->memory_space),
+                     reader)) {
+        return false;
+      }
       if (loom_pipeline_has_modifier(modifiers, source->root_value_id,
                                      reader) ||
-          loom_pipeline_has_modifier(
-              modifiers,
-              loom_pipeline_partition_key(source->alias_scope_id,
-                                          source->memory_space),
-              reader) ||
           loom_pipeline_has_modifier(
               modifiers,
               loom_pipeline_partition_key(LOOM_VALUE_FACT_ALIAS_SCOPE_ID_NONE,
@@ -411,17 +503,15 @@ static bool loom_pipeline_worker_sources_stable(
   return true;
 }
 
-// A writer can interleave its own records within a row, or advance by
-// whole rows while other writers occupy the gaps in each record. Keep the
+// Records can interleave within a row, or advance by whole rows while
+// other transfers occupy the gaps in each record. Keep the
 // interval proof when the entire record fits within |strip_limit| bytes.
-static bool loom_pipeline_output_band(const loom_module_t* module,
-                                      const loom_pipeline_worker_t* worker,
-                                      uint64_t period, uint64_t stride,
-                                      uint64_t strip_limit,
-                                      loom_storage_geometry_band_t* out_band) {
-  const loom_pipeline_transport_phase_t* phase = worker->transport.output;
-  const loom_movement_endpoint_t* dest = &phase->transfer->request.dest;
-  const uint64_t span = (uint64_t)dest->static_byte_length;
+static bool loom_pipeline_record_band(
+    const loom_module_t* module, const loom_pipeline_output_identity_t* row,
+    uint64_t period, uint64_t stride, uint64_t strip_limit,
+    loom_storage_geometry_band_t* out_band) {
+  const loom_movement_endpoint_t* endpoint = loom_pipeline_record_endpoint(row);
+  const uint64_t span = (uint64_t)endpoint->static_byte_length;
   const bool separate = period == 1 || stride >= span;
   if (separate && span <= strip_limit) {
     *out_band = (loom_storage_geometry_band_t){
@@ -430,8 +520,8 @@ static bool loom_pipeline_output_band(const loom_module_t* module,
   }
   loom_storage_geometry_t geometry;
   if (span > UINT64_MAX / 8 ||
-      !loom_storage_geometry_query(&worker->facts->context, module, dest->type,
-                                   &geometry)) {
+      !loom_storage_geometry_query(&row->worker->facts->context, module,
+                                   endpoint->type, &geometry)) {
     return false;
   }
   const uint16_t bits = geometry.element_bit_count;
@@ -452,8 +542,8 @@ static bool loom_pipeline_output_band(const loom_module_t* module,
     // Both the row pitch and the record stride translate the same strip.
     out_band->period = iree_math_gcd_u64(out_band->period, stride);
   } else if (!separate && out_band->width > strip_limit) {
-    // Interleave proved that this writer's copies fit side by side. Another
-    // writer can occupy the gaps between them. Bound a single copy modulo
+    // Interleave proved that these copies fit side by side. Another
+    // transfer can occupy the gaps between them. Bound a single copy modulo
     // the common divisor of both translations to expose those gaps.
     out_band->width -= (count - 1) * stride;
     out_band->period = iree_math_gcd_u64(out_band->period, stride);
@@ -462,22 +552,25 @@ static bool loom_pipeline_output_band(const loom_module_t* module,
 }
 
 // Origins are sorted. Nonintersecting envelopes start independent groups.
-// Within each group the writers must fit, in order, inside a single common
-// period. Every later row repeats the same separation. No work depends on
-// the number of rows, payload elements or phase repetitions.
+// Within an overlapping group, track the ends of all accesses and just the
+// writes in one common period. Readers may share a strip. Every later row
+// repeats the same separation, independent of when each worker visits it.
 static bool loom_pipeline_output_records_disjoint(
     const loom_module_t* module, const loom_pipeline_output_identity_t* rows,
     iree_host_size_t count) {
   const loom_value_id_t root =
-      rows[0].writer->transport.output->transfer->request.dest.root_value_id;
+      loom_pipeline_record_endpoint(rows)->root_value_id;
   uint64_t end = 0, origin = 0;
+  uint64_t written = 0;
   uint64_t outer_stride = 0;
   loom_storage_geometry_band_t cover = {0};
   for (iree_host_size_t i = 0; i < count; ++i) {
-    const loom_pipeline_worker_t* worker = rows[i].writer;
-    const loom_pipeline_transport_phase_t* phase = worker->transport.output;
-    const loom_movement_endpoint_t* dest = &phase->transfer->request.dest;
-    if (dest->root_value_id != root) {
+    const loom_pipeline_worker_t* worker = rows[i].worker;
+    const bool writing = worker->transport.output != NULL;
+    const loom_pipeline_transport_phase_t* phase = rows[i].phase;
+    const loom_movement_endpoint_t* endpoint =
+        loom_pipeline_record_endpoint(&rows[i]);
+    if (endpoint->root_value_id != root) {
       return false;
     }
     // A partition shared only by this root delegates geometry to the root.
@@ -489,9 +582,13 @@ static bool loom_pipeline_output_records_disjoint(
         worker->transport.indexed;
     uint64_t period = phase->period;
     uint64_t stride = (uint64_t)phase->byte_stride;
+    if (!period) {
+      return false;
+    }
     if (window) {
-      if (window->periods != 1 || window->byte_stride <= 0 ||
-          phase->transfers / period != window->count) {
+      if (window->byte_stride <= 0 ||
+          (writing && (window->periods != 1 ||
+                       phase->transfers / period != window->count))) {
         return false;
       }
       // A fixed window visits the Cartesian product of two translations.
@@ -507,91 +604,112 @@ static bool loom_pipeline_output_records_disjoint(
         return false;
       }
       outer_stride = outer;
-    } else if (!period || period != phase->transfers) {
+    } else if (writing && period != phase->transfers) {
       return false;
     }
     if (count == 1 && !window &&
         (phase->transfers == 1 ||
-         phase->byte_stride >= dest->byte_length.facts.range_hi)) {
+         phase->byte_stride >= endpoint->byte_length.facts.range_hi)) {
       return true;
     }
     if (phase->capture_count || phase->base_byte_offset < 0 ||
-        phase->byte_stride < 0 || dest->byte_origin_value_id != root ||
-        !iree_any_bit_set(dest->flags, LOOM_MOVEMENT_ENDPOINT_STATIC_LENGTH)) {
+        phase->byte_stride < 0 || endpoint->byte_origin_value_id != root ||
+        !iree_any_bit_set(endpoint->flags,
+                          LOOM_MOVEMENT_ENDPOINT_STATIC_LENGTH)) {
       return false;
     }
+    // Replaying the same input leaves its footprint unchanged.
+    if (!writing && !stride) {
+      period = 1;
+    }
     const uint64_t begin = (uint64_t)phase->base_byte_offset;
-    // The first writer has room up to the next origin. Later writers must
-    // fit inside the period established by the first.
+    // Overlapping readers can use their entire width. A neighboring write
+    // may need the finer strip inside a strided record.
     uint64_t strip_limit = UINT64_MAX;
     if (begin < end) {
       strip_limit = cover.period;
-    } else if (i + 1 < count) {
-      const loom_pipeline_transport_phase_t* next =
-          rows[i + 1].writer->transport.output;
+    } else if (i + 1 < count &&
+               (writing || rows[i + 1].worker->transport.output)) {
+      const loom_pipeline_transport_phase_t* next = rows[i + 1].phase;
       strip_limit = (uint64_t)next->base_byte_offset - begin;
     }
     uint64_t limit = 0;
     loom_storage_geometry_band_t band;
     if (!iree_checked_mul_u64(period - 1, stride, &limit) ||
-        !iree_checked_add_u64(limit, begin + dest->static_byte_length,
+        !iree_checked_add_u64(limit, begin + endpoint->static_byte_length,
                               &limit)) {
       return false;
     }
     if (indexed) {
-      // The device selects a single origin. Reserve its whole envelope:
-      // another writer cannot use the holes between these records without
-      // knowing the selected origin.
+      // Reserve every possible device-selected displacement.
       if (indexed->minimum < 0 ||
-          (phase->period > 1 &&
-           phase->byte_stride < dest->static_byte_length) ||
+          (writing && phase->period > 1 &&
+           phase->byte_stride < endpoint->static_byte_length) ||
           !iree_checked_add_u64(limit, (uint64_t)indexed->maximum, &limit)) {
         return false;
       }
       band = (loom_storage_geometry_band_t){.width = limit - begin};
-    } else if (!loom_pipeline_output_band(module, worker, period, stride,
+    } else if (!loom_pipeline_record_band(module, &rows[i], period, stride,
                                           strip_limit, &band)) {
-      return false;
+      if (writing) {
+        return false;
+      }
+      // Even overlapping reads of one record fit inside this envelope.
+      band = (loom_storage_geometry_band_t){.width = limit - begin};
     }
     if (begin >= end) {
       origin = begin;
       cover = band;
-    } else if (!loom_storage_geometry_band_append(&cover, begin - origin,
-                                                  band)) {
-      return false;
+      written = 0;
+    } else {
+      loom_storage_geometry_band_t prior = cover;
+      if (!writing) {
+        prior.width = written;
+      }
+      if (loom_storage_geometry_band_append(&prior, begin - origin, band)) {
+        cover.width = iree_max(cover.width, prior.width);
+      } else if (writing || written) {
+        return false;
+      } else {
+        // Read-only envelopes with different pitches have no common gap.
+        cover = (loom_storage_geometry_band_t){.width = iree_max(end, limit) -
+                                                        origin};
+      }
+    }
+    if (writing) {
+      written = cover.width;
     }
     end = iree_max(end, limit);
   }
   return !outer_stride ||
-         end - (uint64_t)rows[0].writer->transport.output->base_byte_offset <=
-             outer_stride;
+         end - (uint64_t)rows[0].phase->base_byte_offset <= outer_stride;
 }
 
 // Split at exactly the boundaries where all earlier claims precede all
-// later claims in both lifetime orders. A concurrent outer writer bridges
+// later claims in both lifetime orders. A concurrent outer claim bridges
 // the boundary even if its immediate neighbors are ordered. Inside a
 // group the spatial proof conservatively treats every pair as concurrent.
 static void loom_pipeline_prove_output_identity(
     const loom_module_t* module, loom_pipeline_output_identity_t* rows,
     loom_pipeline_observations_t* bounds, iree_host_size_t count) {
   iree_host_size_t least_observer = IREE_HOST_SIZE_MAX;
-  iree_host_size_t least_writer = IREE_HOST_SIZE_MAX;
+  iree_host_size_t least_claim = IREE_HOST_SIZE_MAX;
   if (bounds) {
     for (iree_host_size_t i = count; i-- > 0;) {
       const iree_host_size_t order = bounds[i].order->concurrent_preorder;
       least_observer = iree_min(least_observer, bounds[i].minimum);
       if (least_observer <= order) {
-        rows[i].writer->transport.destination_exclusive = false;
+        rows[i].worker->transport.destination_exclusive = false;
       }
-      // Reuse the consumed observer bound for the writer suffix.
-      least_writer = iree_min(least_writer, order);
-      bounds[i].minimum = least_writer;
+      // Reuse the consumed observer bound for the claim suffix.
+      least_claim = iree_min(least_claim, order);
+      bounds[i].minimum = least_claim;
     }
   }
   // In an ordered graph every construction owner is below the root,
   // so a zero maximum denotes an empty prefix.
   iree_host_size_t greatest_observer = 0;
-  iree_host_size_t greatest_writer = 0;
+  iree_host_size_t greatest_claim = 0;
   for (iree_host_size_t first = 0; first < count;) {
     iree_host_size_t end = count;
     if (bounds) {
@@ -600,11 +718,11 @@ static void loom_pipeline_prove_output_identity(
         const iree_host_size_t order = bounds[end].order->concurrent_preorder;
         greatest_observer = iree_max(greatest_observer, bounds[end].maximum);
         if (greatest_observer >= order) {
-          rows[end].writer->transport.destination_exclusive = false;
+          rows[end].worker->transport.destination_exclusive = false;
         }
-        greatest_writer = iree_max(greatest_writer, order);
+        greatest_claim = iree_max(greatest_claim, order);
         ++end;
-      } while (end < count && greatest_writer >= bounds[end].minimum);
+      } while (end < count && greatest_claim >= bounds[end].minimum);
       if (!rows[first].space) {
         loom_pipeline_sort_output_identities(NULL, rows + first, end - first);
       }
@@ -613,7 +731,7 @@ static void loom_pipeline_prove_output_identity(
         (!rows[first].space && !loom_pipeline_output_records_disjoint(
                                    module, rows + first, end - first))) {
       for (iree_host_size_t i = first; i < end; ++i) {
-        rows[i].writer->transport.destination_exclusive = false;
+        rows[i].worker->transport.destination_exclusive = false;
       }
     }
     first = end;
@@ -662,28 +780,13 @@ iree_status_t loom_pipeline_prove_transport_access(
   for (iree_host_size_t i = 0; i < worker_count; ++i) {
     loom_pipeline_worker_t* worker = &workers[i];
     loom_local_value_domain_restore(worker->value_domain);
-    const loom_movement_endpoint_t* dest = loom_pipeline_scoped_output(worker);
-    worker->transport.destination_exclusive =
-        dest && loom_local_value_domain_ordinal(worker->value_domain,
-                                                dest->root_value_id) >=
-                    worker->value_domain->definition_count;
+    if (identity_count) {
+      loom_pipeline_claim_records(&outputs, worker);
+    }
     iree_status_t status = loom_storage_access_require_function(
         storage_access, worker->function, worker->value_domain, &accesses[i]);
     loom_local_value_domain_release(worker->value_domain);
     IREE_RETURN_IF_ERROR(status);
-    if (dest) {
-      outputs.spaces |= 1u << dest->memory_space;
-      if (ordered) {
-        outputs.identities[outputs.count++] = (loom_pipeline_output_identity_t){
-            .id = dest->memory_space, .space = true, .writer = worker};
-      }
-      outputs.identities[outputs.count++] = (loom_pipeline_output_identity_t){
-          .id = dest->root_value_id, .writer = worker};
-      if (dest->alias_scope_id != dest->root_value_id) {
-        outputs.identities[outputs.count++] = (loom_pipeline_output_identity_t){
-            .id = dest->alias_scope_id, .writer = worker};
-      }
-    }
     if (!source_spaces) {
       continue;
     }
@@ -738,6 +841,15 @@ iree_status_t loom_pipeline_prove_transport_access(
     loom_memory_space_mask_t unscoped =
         (access->unbounded_read_spaces & ~immutable_spaces) |
         access->unbounded_write_spaces;
+    outputs.single_root_spaces &=
+        ~loom_pipeline_reachable_spaces(conflicts, unscoped);
+    const loom_pipeline_transport_t* transport = &workers[i].transport;
+    const loom_storage_access_effects_t record_effects =
+        !outputs.count || !loom_pipeline_external_phases(transport).count
+            ? 0
+            : LOOM_STORAGE_ACCESS_ASYNC |
+                  (transport->output ? LOOM_STORAGE_ACCESS_WRITE
+                                     : LOOM_STORAGE_ACCESS_READ);
     for (const loom_storage_access_use_t* use = access->uses; use;
          use = use->next_in_function) {
       const loom_storage_access_effects_t effects =
@@ -752,11 +864,11 @@ iree_status_t loom_pipeline_prove_transport_access(
           loom_pipeline_storage_reference_from_facts(workers[i].facts,
                                                      use->value_id);
       if (outputs.count) {
-        loom_pipeline_observe_output(&outputs, writer,
-                                     workers[i].transport.output, use, effects,
-                                     reference, &unscoped);
+        loom_pipeline_observe_output(
+            &outputs, writer, effects, record_effects, reference,
+            conflicts[reference.memory_space], &unscoped);
       }
-      if (source_spaces &&
+      if (source_spaces && effects != record_effects &&
           loom_pipeline_storage_reference_may_modify(effects, &reference)) {
         loom_pipeline_add_modifier(&modifiers, reference.root_value_id, writer);
         loom_pipeline_add_partition_modifiers(
@@ -779,31 +891,54 @@ iree_status_t loom_pipeline_prove_transport_access(
   for (iree_host_size_t first = 0; first < outputs.count;) {
     loom_pipeline_output_identity_t* row = &outputs.identities[first];
     const uint64_t key = loom_pipeline_output_key(row);
-    iree_host_size_t end = first + 1;
-    while (end < outputs.count &&
-           loom_pipeline_output_key(&outputs.identities[end]) == key) {
+    iree_host_size_t end = first;
+    bool has_output = false;
+    do {
+      has_output |= outputs.identities[end].worker->transport.output != NULL;
       ++end;
+    } while (end < outputs.count &&
+             loom_pipeline_output_key(&outputs.identities[end]) == key);
+    if (has_output &&
+        !(row->space && (outputs.single_root_spaces & (1u << row->id)))) {
+      loom_pipeline_prove_output_identity(
+          storage_access->module, row,
+          ordered ? &outputs.observations[first] : NULL, end - first);
     }
-    loom_pipeline_prove_output_identity(
-        storage_access->module, row,
-        ordered ? &outputs.observations[first] : NULL, end - first);
     first = end;
   }
-  loom_pipeline_index_modifiers(&modifiers);
   const loom_memory_space_mask_t contested_spaces =
-      loom_pipeline_reachable_spaces(conflicts, concurrent_unscoped);
-  for (iree_host_size_t i = 0; i < worker_count; ++i) {
-    loom_pipeline_worker_t* worker = &workers[i];
-    if (worker->transport.output) {
+      loom_pipeline_reachable_spaces(conflicts, concurrent_unscoped) &
+      ~outputs.single_root_spaces;
+  // An exclusive destination cannot invalidate any concurrent source. Only
+  // unproven publications enter the whole-root modification index.
+  if (contested_spaces || (outputs.count && source_spaces)) {
+    for (iree_host_size_t i = 0; i < worker_count; ++i) {
+      loom_pipeline_worker_t* worker = &workers[i];
+      if (!worker->transport.output) {
+        continue;
+      }
       const loom_movement_endpoint_t* dest =
           &worker->transport.output->transfer->request.dest;
       if (contested_spaces & (1u << dest->memory_space)) {
         worker->transport.destination_exclusive = false;
       }
-    } else if (worker->transport.stream_count &&
-               (worker->graph->has_cycles || worker->transport.indexed ||
-                (forwards_inputs &&
-                 loom_pipeline_transport_single_phase(&worker->transport)))) {
+      if (source_spaces && !worker->transport.destination_exclusive) {
+        const loom_pipeline_lifetime_ancestry_t writer =
+            loom_pipeline_worker_ancestry(invocations, i);
+        loom_pipeline_add_modifier(&modifiers, dest->root_value_id, writer);
+        loom_pipeline_add_partition_modifiers(
+            &modifiers, dest->alias_scope_id,
+            conflicts[dest->memory_space] & source_spaces, writer);
+      }
+    }
+  }
+  loom_pipeline_index_modifiers(&modifiers);
+  for (iree_host_size_t i = 0; i < worker_count; ++i) {
+    loom_pipeline_worker_t* worker = &workers[i];
+    if (!worker->transport.output && worker->transport.stream_count &&
+        (worker->graph->has_cycles || worker->transport.indexed ||
+         (forwards_inputs &&
+          loom_pipeline_transport_single_phase(&worker->transport)))) {
       loom_local_value_domain_restore(worker->value_domain);
       worker->transport.sources_stable = loom_pipeline_worker_sources_stable(
           worker, &modifiers, loom_pipeline_worker_ancestry(invocations, i));

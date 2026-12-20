@@ -104,6 +104,10 @@ loom_test(
     execution_profiles = [XDNA_PORTABLE_HARDWARE_PROFILE],
     workloads = {
         "default": {},
+        "positions": {
+            "case": "mask_counts",
+            "config": {"sum_positions": "true"},
+        },
         "runs": {
             "case": "mask_counts",
             "config": {"count_runs": "true"},

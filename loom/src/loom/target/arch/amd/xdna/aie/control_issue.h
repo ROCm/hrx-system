@@ -4,10 +4,46 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-#ifndef LOOM_TARGET_ARCH_AMD_XDNA_AIE_LOOP_ISSUE_H_
-#define LOOM_TARGET_ARCH_AMD_XDNA_AIE_LOOP_ISSUE_H_
+#ifndef LOOM_TARGET_ARCH_AMD_XDNA_AIE_CONTROL_ISSUE_H_
+#define LOOM_TARGET_ARCH_AMD_XDNA_AIE_CONTROL_ISSUE_H_
 
 #include "loom/codegen/low/schedule/physical_issue.h"
+
+// Inserting a cycle must not split a pair issued in reverse semantic order
+// or move a packet into a delayed port use. Inside the remaining suffix
+// every reservation ends by issue + 2. A one-cycle gap therefore separates
+// all prefix ports from the delayed suffix. The generated models confine
+// AIE2P jump ports to issue and AIE4 jump ports to the following cycle, with
+// no earlier competing use. The jump itself fits the gap on either core.
+static inline void loom_aie_update_branch_tail(
+    const loom_low_physical_issue_t* issue, uint32_t cycle,
+    uint32_t* first_movable_cycle) {
+  const uint32_t latest = issue->resources.issue_cycle_high_water;
+  const uint64_t end = issue->resources.quiescent_cycle;
+  if (cycle < latest || end > (uint64_t)cycle + 2) {
+    *first_movable_cycle = (uint32_t)iree_max((uint64_t)latest + 1, end);
+  }
+}
+
+// A standalone jump can open a cycle earlier in its own block. All displaced
+// packets execute on both outcomes, one cycle later in their original order.
+// Cover both their delayed retirement and the already committed jump history
+// before entering either successor. No history needs to be rebuilt.
+static inline uint32_t loom_aie_branch_tail_cycle(
+    const loom_low_physical_issue_t* issue,
+    const loom_low_physical_instruction_t* jump, uint32_t first,
+    uint64_t retire, uint32_t window, uint32_t cycle) {
+  const uint64_t end =
+      iree_max(retire + 1, loom_low_physical_issue_quiescent_cycle(issue));
+  first = iree_max(first, (uint32_t)(iree_max(end, window) - window));
+  if (first >= cycle) {
+    return cycle;
+  }
+  // The generated models require positive separation from every writer of
+  // the predicate. This includes edge copies into the loop header register.
+  return iree_max(first,
+                  loom_low_physical_issue_register_ready_cycle(issue, jump, 1));
+}
 
 // A fixed body has already passed intra-iteration admission. Its terminator
 // owns cross-iteration effect ordering. Only the following prefix can issue
@@ -58,4 +94,4 @@ static inline bool loom_aie_loop_instruction_can_repeat(
   return true;
 }
 
-#endif  // LOOM_TARGET_ARCH_AMD_XDNA_AIE_LOOP_ISSUE_H_
+#endif  // LOOM_TARGET_ARCH_AMD_XDNA_AIE_CONTROL_ISSUE_H_
