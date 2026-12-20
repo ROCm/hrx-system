@@ -55,13 +55,12 @@ static void iree_tokenizer_word_level_state_initialize(
   *out_state = state;
 }
 
-// Open words can only be ruled out. Defer any possible match.
-static iree_tokenizer_token_id_t iree_tokenizer_word_level_lookup(
+// Returns an empty view if the spelling is already too long to match.
+static iree_string_view_t iree_tokenizer_word_level_spelling(
     const iree_tokenizer_word_level_model_t* model,
-    iree_tokenizer_word_level_state_t* state, iree_string_view_t spelling,
-    bool partial) {
+    iree_tokenizer_word_level_state_t* state, iree_string_view_t spelling) {
   if (spelling.size > model->max_length) {
-    return model->unknown;
+    return iree_string_view_empty();
   }
   if (model->byte_level_input) {
     // Each byte maps to one or two UTF-8 bytes. Once the mapped spelling
@@ -71,17 +70,13 @@ static iree_tokenizer_token_id_t iree_tokenizer_word_level_lookup(
     for (iree_host_size_t i = 0; i < spelling.size; ++i) {
       uint8_t byte = (uint8_t)spelling.data[i];
       if (iree_tokenizer_byte_level_width(byte) > model->max_length - length) {
-        return model->unknown;
+        return iree_string_view_empty();
       }
       length += iree_tokenizer_byte_level_encode_byte(byte, mapped + length);
     }
     spelling = iree_make_string_view(mapped, length);
   }
-  if (partial) {
-    return IREE_TOKENIZER_TOKEN_ID_INVALID;
-  }
-  int32_t id = iree_tokenizer_vocab_lookup_model_token(model->vocab, spelling);
-  return id >= 0 ? id : model->unknown;
+  return spelling;
 }
 
 static iree_status_t iree_tokenizer_word_level_state_encode(
@@ -96,6 +91,12 @@ static iree_status_t iree_tokenizer_word_level_state_encode(
   iree_tokenizer_word_level_state_t* state =
       (iree_tokenizer_word_level_state_t*)base_state;
   iree_status_t status = iree_ok_status();
+  // A rejection carried into the batch belongs to the first word. Once that
+  // word closes, only the last word can require streaming state.
+  const iree_host_size_t complete_count =
+      segments.count - (segments.last_is_partial && segments.count != 0);
+  iree_host_size_t next_open =
+      state->unknown_start == IREE_HOST_SIZE_MAX ? complete_count : 0;
   iree_host_size_t consumed = 0;
   iree_host_size_t written = 0;
   while (consumed < segments.count && written < output.capacity) {
@@ -106,40 +107,43 @@ static iree_status_t iree_tokenizer_word_level_state_encode(
                                 "WordLevel segment outside transform buffer");
       break;
     }
-    const bool partial =
-        segments.last_is_partial && consumed + 1 == segments.count;
-    const bool rejected = state->unknown_start != IREE_HOST_SIZE_MAX;
-    iree_tokenizer_token_id_t id = model->unknown;
-    if (!rejected) {
-      if (segment.start == segment.end) {
-        if (partial) {
-          base_state->input_position = segment.start;
-          break;
+    iree_host_size_t start = segment.start;
+    iree_host_size_t length = segment.end - start;
+    iree_string_view_t text =
+        length ? iree_make_string_view((const char*)transform_buffer.data +
+                                           (start - segments.buffer_offset),
+                                       length)
+               : iree_string_view_empty();
+    iree_tokenizer_token_id_t id = IREE_TOKENIZER_TOKEN_ID_INVALID;
+    if (IREE_UNLIKELY(consumed == next_open)) {
+      if (consumed == complete_count) {
+        if (state->unknown_start == IREE_HOST_SIZE_MAX && length &&
+            !iree_tokenizer_word_level_spelling(model, state, text).size) {
+          state->unknown_start = start;
         }
+        base_state->input_position =
+            state->unknown_start == IREE_HOST_SIZE_MAX ? start : segment.end;
+        break;
+      }
+      start = state->unknown_start;
+      state->unknown_start = IREE_HOST_SIZE_MAX;
+      next_open = complete_count;
+    } else {
+      if (!length) {
         ++consumed;
         continue;
       }
-      iree_string_view_t text =
-          iree_make_string_view((const char*)transform_buffer.data +
-                                    (segment.start - segments.buffer_offset),
-                                segment.end - segment.start);
-      id = iree_tokenizer_word_level_lookup(model, state, text, partial);
-    }
-    if (partial) {
-      if (id == model->unknown && !rejected) {
-        state->unknown_start = segment.start;
+      iree_string_view_t spelling =
+          iree_tokenizer_word_level_spelling(model, state, text);
+      if (spelling.size) {
+        id = iree_tokenizer_vocab_lookup_model_token(model->vocab, spelling);
       }
-      base_state->input_position =
-          id == model->unknown ? segment.end : segment.start;
-      break;
     }
-    output.token_ids[written] = id;
+    output.token_ids[written] = id >= 0 ? id : model->unknown;
     if (output.token_offsets) {
-      output.token_offsets[written].start =
-          rejected ? state->unknown_start : segment.start;
-      output.token_offsets[written].end = segment.end;
+      output.token_offsets[written] =
+          (iree_tokenizer_offset_t){start, segment.end};
     }
-    state->unknown_start = IREE_HOST_SIZE_MAX;
     ++written;
     ++consumed;
   }

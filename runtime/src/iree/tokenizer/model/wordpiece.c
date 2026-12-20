@@ -272,6 +272,12 @@ static iree_status_t iree_tokenizer_wordpiece_state_encode(
   const iree_tokenizer_wordpiece_model_t* model =
       (const iree_tokenizer_wordpiece_model_t*)base_state->model;
 
+  // Only the first word can continue an earlier rejection, and only the
+  // last can still be open. Ordinary complete words need neither check.
+  const iree_host_size_t complete_count =
+      segments.count - (segments.last_is_partial && segments.count != 0);
+  iree_host_size_t next_open =
+      state->unknown_start == IREE_HOST_SIZE_MAX ? complete_count : 0;
   iree_host_size_t index = 0, count = 0;
   iree_status_t status = iree_ok_status();
   while (index < segments.count && count < output.capacity) {
@@ -287,31 +293,43 @@ static iree_status_t iree_tokenizer_wordpiece_state_encode(
                            transform_buffer.data_length);
       break;
     }
-    const bool partial =
-        segments.last_is_partial && index + 1 == segments.count;
-    const bool rejected = state->unknown_start != IREE_HOST_SIZE_MAX;
-    if (segment->start == segment->end && !rejected && !partial) {
+    iree_host_size_t length = segment->end - segment->start;
+    if (IREE_UNLIKELY(index == next_open)) {
+      if (index == complete_count) {
+        if (state->unknown_start == IREE_HOST_SIZE_MAX && length &&
+            iree_tokenizer_wordpiece_exceeds_limit(
+                transform_buffer.data +
+                    (segment->start - segments.buffer_offset),
+                length, model->max_input_chars_per_word, true)) {
+          state->unknown_start = segment->start;
+        }
+        base_state->input_position = state->unknown_start == IREE_HOST_SIZE_MAX
+                                         ? segment->start
+                                         : segment->end;
+        break;
+      }
+      output.token_ids[count] = model->unk_token_id;
+      if (output.token_offsets) {
+        output.token_offsets[count] =
+            (iree_tokenizer_offset_t){state->unknown_start, segment->end};
+      }
+      state->unknown_start = IREE_HOST_SIZE_MAX;
+      next_open = complete_count;
+      ++count;
       ++index;
       continue;
     }
-    iree_host_size_t length = segment->end - segment->start;
-    const uint8_t* data = length ? transform_buffer.data +
-                                       (segment->start - segments.buffer_offset)
-                                 : NULL;
+    if (!length) {
+      ++index;
+      continue;
+    }
+    const uint8_t* data =
+        transform_buffer.data + (segment->start - segments.buffer_offset);
     iree_host_size_t position = state->next_byte;
     bool verified = position != 0;
-    bool matched = verified ||
-                   (!rejected && !iree_tokenizer_wordpiece_exceeds_limit(
-                                     data, length,
-                                     model->max_input_chars_per_word, partial));
-    if (partial) {
-      // Once over limit only the original start and true end matter.
-      if (!matched && !rejected) {
-        state->unknown_start = segment->start;
-      }
-      base_state->input_position = matched ? segment->start : segment->end;
-      break;
-    }
+    bool matched =
+        verified || !iree_tokenizer_wordpiece_exceeds_limit(
+                        data, length, model->max_input_chars_per_word, false);
 
     // Verify past the end of the caller's buffer on the first pass only.
     // A late miss replaces all provisional IDs with one unknown token.
@@ -356,16 +374,14 @@ static iree_status_t iree_tokenizer_wordpiece_state_encode(
             (iree_tokenizer_offset_t){end - width, end};
         end -= width;
       }
-      output.token_offsets[word_start] = (iree_tokenizer_offset_t){
-          rejected ? state->unknown_start : segment->start + state->next_byte,
-          end};
+      output.token_offsets[word_start] =
+          (iree_tokenizer_offset_t){segment->start + state->next_byte, end};
     }
     if (written_end < length) {
       state->next_byte = written_end;
       break;  // The caller retains and resubmits the same complete segment.
     }
     state->next_byte = 0;
-    state->unknown_start = IREE_HOST_SIZE_MAX;
     ++index;
   }
 

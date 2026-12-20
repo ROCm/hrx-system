@@ -14,7 +14,7 @@
 // - Varied vocabulary sizes with mixed prefixed/unprefixed tokens
 // - Limited output capacity with pending token resume
 //
-// Compare IDs and logical spans from a complete batch and a one-ID stream.
+// Compare IDs and logical spans from a complete batch and a bounded stream.
 // Input may stop inside a character, and reclaimed bytes are no longer
 // accessible in the next view.
 //
@@ -56,43 +56,48 @@ static void CheckEncoding(iree_tokenizer_model_state_t* state,
   }
 
   iree_tokenizer_model_state_reset(state);
-  int32_t id;
-  iree_tokenizer_offset_t offset;
-  auto output = iree_tokenizer_make_token_output(&id, &offset, nullptr, 1);
-  const size_t step = 1 + (schedule >> 2);
-  size_t emitted = 0;
-  for (const auto& word : words) {
-    iree_tokenizer_segment_t segment = {word.start, word.start};
-    auto list = iree_tokenizer_make_segment_list(&segment, 1);
-    consumed = 0;
-    while (!consumed) {
-      list.last_is_partial = segment.end < word.end;
-      segment.end = std::min(segment.end + step, word.end);
-      list.buffer_offset = segment.start;
-      auto buffer = iree_make_const_byte_span(input.data + segment.start,
-                                              segment.end - segment.start);
-      size_t count = 0;
-      IREE_CHECK_OK(iree_tokenizer_model_state_encode(
-          state, buffer, list, output, &consumed, &count));
-      if (list.last_is_partial) {
-        // Neither model can publish until it knows the whole word span.
-        if (count || consumed || state->input_position < segment.start ||
-            state->input_position > segment.end) {
-          iree_abort();
-        }
-        if (schedule & 2) {
-          segment.start = state->input_position;
-        }
-      } else if ((!consumed && !count) || consumed > 1 || count > 1) {
+  int32_t streamed_ids[2];
+  iree_tokenizer_offset_t streamed_offsets[2];
+  auto output = iree_tokenizer_make_token_output(
+      streamed_ids, streamed_offsets, nullptr, (schedule & 4) ? 2 : 1);
+  const size_t step = 1 + (schedule >> 3);
+  size_t first = 0, emitted = 0;
+  for (size_t end = step; first < 2; end += step) {
+    // Crossing the split closes one word and opens the next in the same
+    // batch. A word ending exactly at the window edge is still open.
+    const size_t last = end <= split ? 0 : 1;
+    words[0].end = std::min(end, split);
+    words[1].end = std::min(end, input.data_length);
+    auto list =
+        iree_tokenizer_make_segment_list(words + first, last - first + 1);
+    list.last_is_partial = end <= input.data_length;
+    list.buffer_offset = words[first].start;
+    auto buffer = iree_make_const_byte_span(
+        input.data + list.buffer_offset, words[last].end - list.buffer_offset);
+    size_t count = 0;
+    IREE_CHECK_OK(iree_tokenizer_model_state_encode(state, buffer, list, output,
+                                                    &consumed, &count));
+    const size_t complete = list.count - list.last_is_partial;
+    if (consumed > complete || count > output.capacity ||
+        (!complete && count) ||
+        (count < output.capacity && consumed != complete)) {
+      iree_abort();
+    }
+    first += consumed;
+    if (list.last_is_partial && count < output.capacity) {
+      if (state->input_position < words[last].start ||
+          state->input_position > words[last].end) {
         iree_abort();
       }
-      if (count) {
-        if (emitted >= expected_count || id != ids[emitted] ||
-            offset.start != offsets[emitted].start ||
-            offset.end != offsets[emitted].end) {
-          iree_abort();
-        }
-        ++emitted;
+      if (schedule & 2) {
+        words[last].start = state->input_position;
+      }
+    }
+    for (size_t i = 0; i < count; ++i, ++emitted) {
+      if (emitted >= expected_count || streamed_ids[i] != ids[emitted] ||
+          streamed_offsets[i].start != offsets[emitted].start ||
+          streamed_offsets[i].end != offsets[emitted].end) {
+        iree_abort();
       }
     }
   }
