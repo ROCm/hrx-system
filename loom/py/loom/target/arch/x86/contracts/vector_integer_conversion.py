@@ -24,6 +24,7 @@ from loom.target.contracts import (
     ContractEmit,
     DescriptorResultType,
     DescriptorRule,
+    EmitDescriptorOp,
     EmitRegisterCopy,
     Guard,
     ReadOnlyDataLiteral,
@@ -132,25 +133,50 @@ def _temporary(prefix: str, name: str) -> ValueRef:
     return ValueRef.temporary(f"{prefix}_{name}" if prefix else name)
 
 
-def avx2_integer_narrowing_emits(
+def integer_narrowing_family(
+    source_bit_width: int, result_bit_width: int
+) -> VectorIntegerNarrowingFamily:
+    return next(
+        family
+        for family in X86_VECTOR_INTEGER_NARROWING_FAMILIES
+        if family.source.bit_width == source_bit_width
+        and family.result.bit_width == result_bit_width
+    )
+
+
+def integer_narrowing_emits(
     family: VectorIntegerNarrowingFamily,
     lane_count: int,
     descriptor_lookup: _DescriptorLookup,
     *,
+    evex: bool,
     source: ValueRef,
     result: ValueRef,
     result_type: ResultTypeBinding | None,
-    temporary_prefix: str,
-) -> tuple[tuple[ContractEmit, ...], tuple[Descriptor, ...]]:
+    temporary_prefix: str = "",
+) -> tuple[tuple[EmitDescriptorOp, ...], tuple[Descriptor, ...]]:
     """Packs the low bits of each integer lane into one narrower carrier."""
 
     source_vector_bit_width = lane_count * family.source.bit_width
-    physical_source_bit_width = max(128, source_vector_bit_width)
     source_suffix = _physical_register_suffix(source_vector_bit_width)
+    if evex:
+        result_suffix = _physical_register_suffix(lane_count * family.result.bit_width)
+        descriptor = descriptor_lookup(
+            f"x86.avx512.{family.mnemonic}.{result_suffix}.{source_suffix}"
+        )
+        emit = _op_emit(
+            descriptor=descriptor,
+            operands={"source": source},
+            results={"dst": result},
+            result_types=None if result_type is None else {"dst": result_type},
+        )
+        return (emit,), (descriptor,)
+
+    physical_source_bit_width = max(128, source_vector_bit_width)
     load = descriptor_lookup(f"x86.avx2.vmovdqu.rodata.{source_suffix}")
     shuffle = descriptor_lookup(f"x86.avx2.vpshufb.{source_suffix}")
     control = _temporary(temporary_prefix, "control")
-    emits: list[ContractEmit] = [
+    emits: list[EmitDescriptorOp] = [
         _op_emit(
             descriptor=load,
             results={"dst": control},
@@ -285,16 +311,11 @@ def avx2_signed_integer_conversion_emits(
             result_type=result_type,
         )
 
-    family = next(
-        family
-        for family in X86_VECTOR_INTEGER_NARROWING_FAMILIES
-        if family.source.bit_width == source_element_bit_width
-        and family.result.bit_width == result_element_bit_width
-    )
-    return avx2_integer_narrowing_emits(
-        family,
+    return integer_narrowing_emits(
+        integer_narrowing_family(source_element_bit_width, result_element_bit_width),
         lane_count,
         descriptor_lookup,
+        evex=False,
         source=source,
         result=result,
         result_type=result_type,
@@ -367,14 +388,14 @@ def _avx2_vector_integer_narrowing_rule(
     lane_count = source_vector_bit_width // family.source.bit_width
     source_type = Vector(family.source.name, lanes=lane_count)
     result_type = Vector(family.result.name, lanes=lane_count)
-    emits, descriptors = avx2_integer_narrowing_emits(
+    emits, descriptors = integer_narrowing_emits(
         family,
         lane_count,
         descriptor_lookup,
+        evex=False,
         source=ValueRef.operand("input"),
         result=ValueRef.result("result"),
         result_type=None,
-        temporary_prefix="",
     )
     primary_descriptor = descriptors[0]
 
@@ -411,37 +432,6 @@ def avx2_vector_integer_narrowing_rules(
     )
 
 
-def avx512_integer_narrowing_emits(
-    family: VectorIntegerNarrowingFamily,
-    lane_count: int,
-    descriptor_lookup: _DescriptorLookup,
-    *,
-    source: ValueRef,
-    result: ValueRef,
-    result_type: ResultTypeBinding | None,
-) -> tuple[tuple[ContractEmit, ...], tuple[Descriptor, ...]]:
-    """Natively narrows one AVX-512 register of integer lanes."""
-
-    source_vector_bit_width = lane_count * family.source.bit_width
-    result_vector_bit_width = lane_count * family.result.bit_width
-    descriptor = descriptor_lookup(
-        f"x86.avx512.{family.mnemonic}."
-        f"{_physical_register_suffix(result_vector_bit_width)}."
-        f"{_physical_register_suffix(source_vector_bit_width)}"
-    )
-    return (
-        (
-            _op_emit(
-                descriptor=descriptor,
-                operands={"source": source},
-                results={"dst": result},
-                result_types=(None if result_type is None else {"dst": result_type}),
-            ),
-        ),
-        (descriptor,),
-    )
-
-
 def avx512_vector_integer_narrowing_rules(
     descriptor_lookup: _DescriptorLookup,
 ) -> tuple[DescriptorRule, ...]:
@@ -456,10 +446,11 @@ def avx512_vector_integer_narrowing_rules(
             result_vector_bit_width = lane_count * family.result.bit_width
             if result_vector_bit_width not in AVX512_CARRIER_VECTOR_BIT_WIDTHS:
                 continue
-            emits, descriptors = avx512_integer_narrowing_emits(
+            emits, descriptors = integer_narrowing_emits(
                 family,
                 lane_count,
                 descriptor_lookup,
+                evex=True,
                 source=ValueRef.operand("input"),
                 result=ValueRef.result("result"),
                 result_type=None,

@@ -16,8 +16,8 @@ from loom.target.arch.x86.contracts.rule_builders import (
     emit_descriptor_op,
 )
 from loom.target.arch.x86.contracts.vector_integer_conversion import (
-    avx2_integer_narrowing_emits,
-    avx512_integer_narrowing_emits,
+    integer_narrowing_emits,
+    integer_narrowing_family,
 )
 from loom.target.arch.x86.native_conversion import (
     scalar_float_integer_mnemonic,
@@ -28,7 +28,6 @@ from loom.target.arch.x86.vector_families import (
     AVX512_FLOAT_INTEGER_I32_FORMS,
     AVX512_FLOAT_INTEGER_I64_FORMS,
     FLOAT_ELEMENTS,
-    X86_VECTOR_INTEGER_NARROWING_FAMILIES,
     FloatIntegerVectorForm,
 )
 from loom.target.contracts import (
@@ -429,14 +428,6 @@ def _vector_direct_rule(
     )
 
 
-def _narrowing_family(result_bit_width: int):
-    return next(
-        family
-        for family in X86_VECTOR_INTEGER_NARROWING_FAMILIES
-        if family.source.bit_width == 32 and family.result.bit_width == result_bit_width
-    )
-
-
 def _vector_narrow_rule(
     source_op: Op,
     form: FloatIntegerVectorForm,
@@ -452,26 +443,16 @@ def _vector_narrow_rule(
     )
     converted = ValueRef.temporary("converted")
     converted_type = Vector("i32", lanes=form.lane_count)
-    family = _narrowing_family(result_bit_width)
-    if avx512_narrow:
-        narrowing_emits, narrowing_descriptors = avx512_integer_narrowing_emits(
-            family,
-            form.lane_count,
-            descriptor_lookup,
-            source=converted,
-            result=ValueRef.result("result"),
-            result_type=None,
-        )
-    else:
-        narrowing_emits, narrowing_descriptors = avx2_integer_narrowing_emits(
-            family,
-            form.lane_count,
-            descriptor_lookup,
-            source=converted,
-            result=ValueRef.result("result"),
-            result_type=None,
-            temporary_prefix="float_integer",
-        )
+    narrowing_emits, narrowing_descriptors = integer_narrowing_emits(
+        integer_narrowing_family(32, result_bit_width),
+        form.lane_count,
+        descriptor_lookup,
+        evex=avx512_narrow,
+        source=converted,
+        result=ValueRef.result("result"),
+        result_type=None,
+        temporary_prefix="float_integer",
+    )
     return DescriptorRule(
         source_op=source_op,
         descriptor=convert,

@@ -12,25 +12,26 @@ from dataclasses import replace
 from loom.dialect.scalar import conversion as scalar_conversion
 from loom.dialect.vector import defs as vector
 from loom.target.arch.x86.contracts.rule_builders import (
+    SimdProgram,
     VectorCarrier,
     emit_descriptor_op,
     vector_carriers,
 )
 from loom.target.arch.x86.contracts.vector_integer_conversion import (
-    avx2_integer_narrowing_emits,
+    integer_narrowing_emits,
+    integer_narrowing_family,
 )
 from loom.target.arch.x86.vector_families import (
     AVX2_CARRIER_VECTOR_BIT_WIDTHS,
     AVX512_CARRIER_VECTOR_BIT_WIDTHS,
     FLOAT_ELEMENTS,
-    X86_VECTOR_INTEGER_NARROWING_FAMILIES,
+    FP16_ELEMENT,
 )
 from loom.target.contracts import (
     DescriptorResultType,
     DescriptorRule,
     EmitDescriptorOp,
     Guard,
-    ReadOnlyDataLiteral,
     Scalar,
     TypePattern,
     ValueRef,
@@ -69,169 +70,124 @@ _VARIABLE_SHIFT_DESCRIPTOR_KEYS = frozenset(
 )
 
 
-def _packed_f32_to_bf16_rule(
+def _packed_fraction_rule(
     descriptor_lookup: _DescriptorLookup,
     carrier: VectorCarrier,
+    source: BinaryFloatFormat,
+    destination: NarrowFloatFormat,
+    element: str,
+    report_key: str,
     *,
     evex: bool,
     preserve_nan: bool,
 ) -> DescriptorRule:
-    suffix = carrier.descriptor_suffix
-    feature = "avx512" if evex else "avx2"
-    prefix = f"x86.{feature}"
-    # XMM/YMM arithmetic uses compact VEX forms even when the final narrowing
-    # and NaN selection use AVX-512 registers and predicates.
-    arithmetic_prefix = "x86.avx512" if suffix == "zmm" else "x86.avx2"
+    program = SimdProgram(descriptor_lookup, carrier.register_bit_width)
+    suffix = program.suffix
+    lanes = program.width // source.bit_width
+    unit = {16: "w", 32: "d"}[source.bit_width]
+    shift = source.mantissa_bits - destination.mantissa_bits
     bitwise_and = "vpandd" if suffix == "zmm" else "vpand"
     bitwise_or = "vpord" if suffix == "zmm" else "vpor"
-    load_key = (
-        "x86.avx512.vmovdqu64.rodata.zmm"
-        if suffix == "zmm"
-        else f"x86.avx2.vmovdqu.rodata.{suffix}"
-    )
-    emits = []
-    literals = [("one", 1), ("rounding_bias", 0x7FFF)]
-    if preserve_nan:
-        literals.extend(
-            [
-                ("nonsign_mask", 0x7FFFFFFF),
-                ("infinity_bits", 0x7F800000),
-                ("quiet_nan_bit", 0x0040),
-            ]
-        )
-    for name, value in literals:
-        emits.append(
-            emit_descriptor_op(
-                descriptor=descriptor_lookup(load_key),
-                results={"dst": ValueRef.temporary(name)},
-                result_types={"dst": DescriptorResultType()},
-                immediates={
-                    "data": ReadOnlyDataLiteral(
-                        value.to_bytes(4, "little") * (carrier.register_bit_width // 32)
-                    )
-                },
-            )
+
+    def splat(name: str, value: int) -> ValueRef:
+        return program.literal(
+            name, value.to_bytes(source.bit_width // 8, "little") * lanes
         )
 
-    def operation(
-        name: str,
-        key: str,
-        operands: dict[str, ValueRef],
-        immediates: dict[str, int] | None = None,
-    ) -> ValueRef:
-        result = ValueRef.temporary(name)
-        emits.append(
-            emit_descriptor_op(
-                descriptor=descriptor_lookup(key),
-                operands=operands,
-                results={"dst": result},
-                result_types={"dst": DescriptorResultType()},
-                immediates=immediates,
-            )
-        )
-        return result
-
-    input_bits = ValueRef.operand("input")
-    shift_key = f"{arithmetic_prefix}.vpsrld.{suffix}"
-    upper = operation("upper", shift_key, {"source": input_bits}, {"shift": 16})
-    retained_lsb = operation(
-        "retained_lsb",
-        f"{arithmetic_prefix}.{bitwise_and}.{suffix}",
-        {"lhs": upper, "rhs": ValueRef.temporary("one")},
-    )
-    bias = operation(
-        "bias",
-        f"{arithmetic_prefix}.vpaddd.{suffix}",
-        {"lhs": retained_lsb, "rhs": ValueRef.temporary("rounding_bias")},
-    )
-    rounded = operation(
-        "rounded",
-        f"{arithmetic_prefix}.vpaddd.{suffix}",
-        {"lhs": input_bits, "rhs": bias},
-    )
-    selected = operation("finite", shift_key, {"source": rounded}, {"shift": 16})
+    one = splat("one", 1)
+    halfway = splat("rounding_bias", (1 << (shift - 1)) - 1)
     if preserve_nan:
-        # Clearing the sign makes a signed comparison valid. NaNs retain
-        # their sign and high payload bits, with the quiet bit set.
-        magnitude = operation(
-            "magnitude",
-            f"{arithmetic_prefix}.{bitwise_and}.{suffix}",
-            {"lhs": input_bits, "rhs": ValueRef.temporary("nonsign_mask")},
+        signless = splat("nonsign_mask", source.sign_mask - 1)
+        infinity = splat("infinity_bits", source.infinity_bits)
+        fraction = splat("quiet_nan_bits", destination.nan_fraction_mask)
+
+    # The exponent range and bias are unchanged. Round the signed encoding
+    # at the retained low bit, for both normal and subnormal inputs.
+    bits = ValueRef.operand("input")
+    upper = program.shift("upper", f"vpsrl{unit}", bits, shift)
+    odd = program.binary("retained_lsb", bitwise_and, upper, one)
+    bias = program.binary("bias", f"vpadd{unit}", odd, halfway)
+    rounded = program.binary("rounded", f"vpadd{unit}", bits, bias)
+    selected = program.shift("finite", f"vpsrl{unit}", rounded, shift)
+    if preserve_nan:
+        # Removing the sign makes a signed comparison valid. Form NaNs from
+        # the original high bits so rounding cannot carry into the sign.
+        magnitude = program.binary("magnitude", bitwise_and, bits, signless)
+        compare = (
+            descriptor_lookup(f"x86.avx512.vpcmp{unit}.{suffix}")
+            if evex
+            else program.instruction(f"vpcmpgt{unit}")
         )
-        is_nan = operation(
+        is_nan = program.emit(
             "is_nan",
-            f"{prefix}.{'vpcmpd' if evex else 'vpcmpgtd'}.{suffix}",
-            {"lhs": magnitude, "rhs": ValueRef.temporary("infinity_bits")},
+            compare,
+            {"lhs": magnitude, "rhs": infinity},
             {"predicate": 6} if evex else None,
         )
-        nan = operation(
-            "nan",
-            f"{arithmetic_prefix}.{bitwise_or}.{suffix}",
-            {"lhs": upper, "rhs": ValueRef.temporary("quiet_nan_bit")},
+        nan = program.binary("nan", bitwise_or, upper, fraction)
+        blend = (
+            descriptor_lookup(f"x86.avx512.vpblendm{unit}.{suffix}")
+            if evex
+            else program.instruction("vpblendvb")
         )
-        selected = operation(
+        selected = program.emit(
             "selected",
-            f"{prefix}.{'vpblendmd' if evex else 'vpblendvb'}.{suffix}",
+            blend,
             {"mask": is_nan, "true_value": nan, "false_value": selected},
         )
-    if evex:
-        result_suffix = "ymm" if suffix == "zmm" else "xmm"
-        narrowing = descriptor_lookup(f"{prefix}.vpmovdw.{result_suffix}.{suffix}")
-        emits.append(
-            emit_descriptor_op(
-                descriptor=narrowing,
-                operands={"source": selected},
-                results={"dst": ValueRef.result("result")},
-            )
-        )
-    else:
-        family = next(
-            family
-            for family in X86_VECTOR_INTEGER_NARROWING_FAMILIES
-            if family.source.bit_width == 32 and family.result.bit_width == 16
-        )
-        packing, _ = avx2_integer_narrowing_emits(
-            family,
-            carrier.register_bit_width // 32,
-            descriptor_lookup,
-            source=selected,
-            result=ValueRef.result("result"),
-            result_type=None,
-            temporary_prefix="pack",
-        )
-        emits.extend(packing)
-        narrowing = packing[-1].descriptor
+
+    packing, _ = integer_narrowing_emits(
+        integer_narrowing_family(source.bit_width, destination.bit_width),
+        lanes,
+        descriptor_lookup,
+        evex=evex,
+        source=selected,
+        result=ValueRef.result("result"),
+        result_type=None,
+        temporary_prefix="pack",
+    )
     return DescriptorRule(
         source_op=vector.vector_fptrunc,
-        descriptor=narrowing,
+        descriptor=packing[-1].descriptor,
         guards=(
             Guard.value_type("input", carrier.value_type),
             Guard.low_value_register_class("input", carrier.register_class),
             Guard.value_type(
-                "result", replace(carrier.value_type, element=None, elements=("bf16",))
+                "result", replace(carrier.value_type, element=None, elements=(element,))
             ),
             Guard.value_static_element_count_eq("input", "result"),
             *((Guard.value_not_nan("input"),) if not preserve_nan else ()),
         ),
-        emit=tuple(emits),
+        emit=(*program.emits, *packing),
         priority=int(evex),
-        report_key="exact_packed_binary32_to_bfloat16",
+        report_key=report_key,
     )
 
 
-def packed_bfloat_narrowing_rules(
+def packed_fraction_narrowing_rules(
     descriptor_lookup: _DescriptorLookup, *, evex: bool
 ) -> tuple[DescriptorRule, ...]:
-    """Rounds F32 lanes directly into BF16 storage without scalar extraction."""
+    """Keeps equal-exponent conversions in packed integer lanes."""
 
     widths = (
         AVX512_CARRIER_VECTOR_BIT_WIDTHS if evex else AVX2_CARRIER_VECTOR_BIT_WIDTHS
     )
     return tuple(
-        _packed_f32_to_bf16_rule(
-            descriptor_lookup, carrier, evex=evex, preserve_nan=preserve_nan
+        _packed_fraction_rule(
+            descriptor_lookup,
+            carrier,
+            source,
+            destination,
+            result,
+            f"exact_packed_binary{source.bit_width}_to_{name}",
+            evex=evex,
+            preserve_nan=preserve_nan,
         )
-        for carrier in vector_carriers(FLOAT_ELEMENTS[0], widths)
+        for element, source, destination, result, name in (
+            (FLOAT_ELEMENTS[0], F32_FORMAT, BF16_FORMAT, "bf16", "bfloat16"),
+            (FP16_ELEMENT, F16_SOURCE_FORMAT, F8E5M2_FORMAT, "f8E5M2", "float8_e5m2"),
+        )
+        for carrier in vector_carriers(element, widths)
         for preserve_nan in (False, True)
     )
 

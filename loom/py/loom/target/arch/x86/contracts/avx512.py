@@ -21,7 +21,9 @@ from loom.target.arch.x86.contracts.float_integer import (
     avx512_scalar_float_integer_rules,
     avx512_vector_float_integer_rules,
 )
-from loom.target.arch.x86.contracts.float_narrowing import packed_bfloat_narrowing_rules
+from loom.target.arch.x86.contracts.float_narrowing import (
+    packed_fraction_narrowing_rules,
+)
 from loom.target.arch.x86.contracts.float_roots import (
     scalar_float_root_rules,
     vector_float_root_rules,
@@ -143,7 +145,7 @@ def _cases() -> Sequence[ContractCase]:
         *avx512_scalar_float_integer_rules(_descriptor),
         *avx512_vector_float_integer_rules(_descriptor),
         *float_conversion_rules(_descriptor, evex=True),
-        *packed_bfloat_narrowing_rules(_descriptor, evex=True),
+        *packed_fraction_narrowing_rules(_descriptor, evex=True),
         *half_conversion_rules(_descriptor, evex=True),
         *avx512_vector_construction_rules(_descriptor),
         *interleave_rules(_descriptor, evex=True),
