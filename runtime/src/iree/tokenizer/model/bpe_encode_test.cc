@@ -362,6 +362,8 @@ TEST(BPEEncodeTest, CharacterAtomsDoNotSplitIntoRawByteTokens) {
                       "a\xC3"
                       "a",
                       {0, 1, 0}, false);
+  // Repeating an invalid lead byte stops where it forms a complete é.
+  testing::TestEncode(model.get(), "\xC3\xC3\xC3\xA9", {1, 1}, false);
 }
 
 TEST(BPEEncodeTest, BacktrackPrefixesEndAtAtomBoundaries) {

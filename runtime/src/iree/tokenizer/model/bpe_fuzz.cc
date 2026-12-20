@@ -8,8 +8,8 @@
 //
 // Builds dense and sparse vocabularies with overlapping merges, including
 // explicit rank ties. Compares token IDs across cache reuse, partial words,
-// and interrupted output for both whole and segmented input. Compare
-// interior cuts against one rank-ordered merge of the unsplit input.
+// and interrupted output for both whole and segmented input. Checks
+// backtracking against one rank-ordered merge of the unsplit input.
 //
 // See https://iree.dev/developers/debugging/fuzzing/ for build and run info.
 
@@ -50,10 +50,14 @@ static void CheckEncoding(iree_tokenizer_model_state_t* state,
       iree_abort();
     }
   }
-  // A spelling longer than every vocabulary entry has no whole-word
-  // override, even under ignore_merges.
+  // Compare even short runs against global merge ordering unless a
+  // whole-word override could bypass it.
+  const auto* model =
+      reinterpret_cast<const iree_tokenizer_bpe_model_t*>(state->model);
   const bool check_merges =
-      segments.count == 1 && input.data_length > kMaxTokenLength;
+      segments.count == 1 &&
+      (!iree_any_bit_set(model->flags, IREE_TOKENIZER_BPE_FLAG_IGNORE_MERGES) ||
+       input.data_length > iree_tokenizer_vocab_max_token_length(model->vocab));
   const bool check_offsets = split || check_merges;
   std::vector<iree_tokenizer_offset_t> offsets(check_offsets ? capacity : 0);
   size_t consumed = 0, count = 0;
@@ -79,7 +83,7 @@ static void CheckEncoding(iree_tokenizer_model_state_t* state,
   if (check_merges) {
     auto* bpe = reinterpret_cast<iree_tokenizer_bpe_state_t*>(state);
     IREE_CHECK_OK(iree_tokenizer_bpe_encode_symbols(
-        reinterpret_cast<const iree_tokenizer_bpe_model_t*>(state->model), bpe,
+        model, bpe,
         iree_make_string_view(reinterpret_cast<const char*>(input.data),
                               input.data_length)));
     size_t index = 0;

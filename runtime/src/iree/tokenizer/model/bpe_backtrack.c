@@ -4,6 +4,8 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+#include <string.h>
+
 #include "iree/base/internal/math.h"
 #include "iree/tokenizer/byte_level_alphabet.h"
 #include "iree/tokenizer/model/bpe_state.h"
@@ -205,6 +207,25 @@ iree_host_size_t iree_tokenizer_bpe_find_split(
   return 0;
 }
 
+// Tests whether a literal ending at |position| can repeat on the stack.
+static bool iree_tokenizer_bpe_can_repeat(
+    const iree_tokenizer_bpe_model_t* model, const uint64_t* bitfield,
+    const uint8_t* data, iree_host_size_t size, iree_host_size_t position,
+    uint32_t length) {
+  const iree_host_size_t end = position + length;
+  if (end > size || !iree_tokenizer_bpe_bitfield_is_set(bitfield, end)) {
+    return false;
+  }
+  // In character mode a continuation byte could complete a scalar that
+  // was malformed at the end of the previous copy.
+  if (end < size && (data[end] & 0xC0) == 0x80 &&
+      !iree_any_bit_set(model->flags,
+                        IREE_TOKENIZER_BPE_FLAG_BYTE_LEVEL_INPUT)) {
+    return false;
+  }
+  return memcmp(data + position - length, data + position, length) == 0;
+}
+
 bool iree_tokenizer_bpe_backtrack_encode(
     const iree_tokenizer_bpe_model_t* model, iree_tokenizer_bpe_state_t* state,
     const uint8_t* segment_data, iree_host_size_t segment_size,
@@ -245,18 +266,28 @@ bool iree_tokenizer_bpe_backtrack_encode(
       committed = count;
       accepted = true;
     }
+    const int32_t previous =
+        count == committed ? -1 : stack[count - 1].token_id;
     while (candidate.token_id >= 0) {
-      iree_host_size_t end = position + candidate.length;
-      if (iree_tokenizer_bpe_bitfield_is_set(bitfield, end) &&
-          (count == committed ||
-           iree_tokenizer_bpe_cached_pair(
-               model, state, stack[count - 1].token_id, candidate.token_id))) {
-        stack[count++] = (iree_tokenizer_bpe_backtrack_entry_t){
-            .token_id = candidate.token_id,
-            .start_byte = (uint16_t)position,
-            .end_byte = (uint16_t)end,
-        };
-        position = end;
+      if (iree_tokenizer_bpe_bitfield_is_set(bitfield,
+                                             position + candidate.length) &&
+          (previous < 0 || iree_tokenizer_bpe_cached_pair(
+                               model, state, previous, candidate.token_id))) {
+        // Two identical literal neighbors prove the pair compatible.
+        // Each additional copy stays provisional on the stack, so a
+        // later merge can still change the last token of the run.
+        do {
+          const iree_host_size_t start = position;
+          position += candidate.length;
+          stack[count++] = (iree_tokenizer_bpe_backtrack_entry_t){
+              .token_id = candidate.token_id,
+              .start_byte = (uint16_t)start,
+              .end_byte = (uint16_t)position,
+          };
+        } while (IREE_UNLIKELY(previous == candidate.token_id) &&
+                 iree_tokenizer_bpe_can_repeat(model, bitfield, segment_data,
+                                               segment_size, position,
+                                               candidate.length));
         accepted = true;
         break;
       }
@@ -266,14 +297,18 @@ bool iree_tokenizer_bpe_backtrack_encode(
     if (!accepted) {
       iree_tokenizer_bpe_bitfield_clear(bitfield, &state->backtrack_dirty_mask,
                                         position);
-      if (count > committed) {
-        --count;
-        position = stack[count].start_byte;
-        candidate.token_id = stack[count].token_id;
-        candidate.length = stack[count].end_byte - stack[count].start_byte;
+      if (count == committed) {
+        return false;
+      }
+      const iree_tokenizer_bpe_backtrack_entry_t last = stack[--count];
+      position = last.start_byte;
+      // A repeated token may have skipped longer matches. Start again at
+      // the longest prefix in that case. Its failed endpoint stays clear.
+      if (count == committed || stack[count - 1].token_id != last.token_id) {
+        candidate.token_id = last.token_id;
+        candidate.length = last.end_byte - last.start_byte;
         continue;
       }
-      return false;
     }
     if (position < segment_size) {
       candidate = iree_tokenizer_bpe_match_prefix(
