@@ -68,18 +68,24 @@ void ExpectStream(iree_tokenizer_model_t* model, const std::string& text,
   EXPECT_FALSE(iree_tokenizer_model_state_has_pending(state));
 }
 
-TEST(UnigramStreamingTest, AmbiguousPathsSurviveInputReclamation) {
+TEST(UnigramStreamingTest, CompactOnlyUnbranchedRepeats) {
   ScopedVocabBuilder builder;
-  builder.AddTokenWithScore(0, "<unk>", 0.0);
+  builder.AddTokenWithScore(0, "?", 0.0);
   builder.AddTokenWithScore(1, "a", -1.0);
   builder.AddTokenWithScore(2, "aa", -1.5);
+  builder.AddTokenWithScore(3, "aab", -1.0);
+  builder.AddTokenWithScore(4, "abc", -1.0);
+  builder.AddTokenWithScore(5, "bcd", -1.0);
+  builder.AddTokenWithScore(6, "cd", -1.0);
   ScopedVocab vocab(builder.Build());
   iree_tokenizer_model_t* raw_model = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_unigram_model_allocate(
       vocab.get(), 0, -11.5, IREE_TOKENIZER_UNIGRAM_FLAG_NO_BYTE_FALLBACK,
       iree_allocator_system(), &raw_model));
   ScopedModel model(raw_model);
-  for (size_t length : {257, 258}) {
+  // An odd length puts the single 'a' first. Until the true end both
+  // paths must survive even when the caller discards all input bytes.
+  for (size_t length : {17, 18}) {
     std::vector<int32_t> ids;
     std::vector<iree_tokenizer_offset_t> offsets;
     size_t position = 0;
@@ -98,10 +104,14 @@ TEST(UnigramStreamingTest, AmbiguousPathsSurviveInputReclamation) {
         SCOPED_TRACE(width);
         SCOPED_TRACE(credit);
         ExpectStream(model.get(), std::string(length, 'a'), ids, offsets, width,
-                     credit, /*ambiguous=*/true);
+                     credit, /*ambiguous=*/true, iree_allocator_null());
       }
     }
   }
+  // After 'aa aa', byte 2 still owns the 'aab' edge. The 'abc' and 'bcd'
+  // edges keep other paths live until 'cd' makes 'aa aab cd' the winner.
+  ExpectStream(model.get(), "aaaabcd", {2, 3, 6}, {{0, 2}, {2, 5}, {5, 7}},
+               /*input_width=*/1, /*credit=*/1, /*ambiguous=*/false);
 }
 
 TEST(UnigramStreamingTest, LongestPieceWrapsFrontierAcrossSplitScalars) {
@@ -297,19 +307,26 @@ TEST(UnigramStreamingTest, GrowthFailureResetAndCancellationReleaseWorkspace) {
   builder.AddTokenWithScore(0, "<unk>", 0.0);
   builder.AddTokenWithScore(1, "a", -1.0);
   builder.AddTokenWithScore(2, "aa", -1.5);
+  builder.AddTokenWithScore(3, "ab", -1.5);
+  builder.AddTokenWithScore(4, "ba", -1.5);
   // A late missing byte could still replace every 'x' with one unknown ID.
-  builder.AddToken(3, "<0x78>");
+  builder.AddToken(5, "<0x78>");
   ScopedVocab vocab(builder.Build());
   iree_tokenizer_model_t* raw_model = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_unigram_model_allocate(
       vocab.get(), 0, -11.5, 0, iree_allocator_system(), &raw_model));
   ScopedModel model(raw_model);
-  for (char character : {'a', 'x'}) {
+  // Both ways of pairing 'aab' repeats alternate IDs, so the competing
+  // paths need more nodes. The 'x' case grows the unknown spelling buffer.
+  std::string ambiguous;
+  for (size_t i = 0; i < 16; ++i) {
+    ambiguous += "aab";
+  }
+  for (const auto& text : {ambiguous, std::string(257, 'x')}) {
     for (size_t fail_at : {1, 2, 3}) {
       Workspace workspace;
       {
         ScopedModelState state(model.get(), workspace.allocator());
-        std::string text(257, character);
         iree_tokenizer_segment_t segment = {0, text.size()};
         auto segments = iree_tokenizer_make_segment_list(&segment, 1);
         std::array<int32_t, 258> tokens;
