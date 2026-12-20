@@ -141,10 +141,22 @@ loom_cc_test(
 )
 
 loom_cc_library(
+    name = "control",
+    srcs = ["control.c"],
+    hdrs = ["control.h"],
+    deps = [
+        "//loom/src/loom/runtime/program",
+        "//runtime/src/iree/hal/vm:types",
+        "//runtime/src/iree/vm",
+    ],
+)
+
+loom_cc_library(
     name = "model",
     srcs = ["model.c"],
     hdrs = ["model.h"],
     deps = [
+        ":control",
         ":generator",
         "//loom/binding/c:loomc",
         "//loom/src/loom/model:card",
