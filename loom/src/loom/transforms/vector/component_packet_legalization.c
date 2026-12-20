@@ -717,6 +717,20 @@ static void loom_vector_component_enqueue_retained_record(
   worklist[(*worklist_count)++] = record_index;
 }
 
+// With a fixed register bank, defer multi-packet stores until linearization
+// exposes the ranges. A disjoint store can then retire packets as they arrive
+// instead of keeping the whole result live.
+static bool loom_vector_component_spans_registers(
+    const loom_target_vector_packet_policy_t* policy,
+    const loom_vector_component_record_t* record, loom_type_t type) {
+  if (!policy->packet_register_count) {
+    return false;
+  }
+  const uint32_t bits = loom_vector_packet_element_bit_count(
+      policy, loom_type_element_type(type));
+  return (uint64_t)record->lane_count * bits > policy->native_bit_counts[0];
+}
+
 // Expands from rejected roots through every edge that cannot preserve an
 // authored aggregate. A retained result reaches both its direct producers and
 // consumers; a retained load reaches all decomposable consumers that share its
@@ -727,9 +741,9 @@ static iree_status_t loom_vector_component_expand_retained_packet_closures(
   if (plan->producer_closures == NULL) {
     return iree_ok_status();
   }
-  const bool defer_shaped_memory =
-      plan->callbacks.deferrals && loom_vector_packet_retains_compute_width(
-                                       plan->context->vector_packet_policy);
+  const loom_target_vector_packet_policy_t* policy =
+      plan->context->vector_packet_policy;
+  const bool retain_width = loom_vector_packet_retains_compute_width(policy);
 
   uint32_t* worklist = NULL;
   IREE_RETURN_IF_ERROR(
@@ -780,12 +794,11 @@ static iree_status_t loom_vector_component_expand_retained_packet_closures(
           iree_min(closure->first_load_ordinal, load_ordinal);
       const loom_value_t* load_value =
           loom_module_value(plan->context->module, operand);
-      closure->linearize_memory |=
-          defer_shaped_memory && loom_type_rank(load_value->type) > 1;
+      closure->linearize_memory |= plan->callbacks.deferrals && retain_width &&
+                                   loom_type_rank(load_value->type) > 1;
       IREE_RETURN_IF_ERROR(loom_vector_packet_load_candidate_bits(
-          plan->context, loom_value_def_op(load_value),
-          plan->context->vector_packet_policy, load_value->type,
-          &retained_load->candidate_bits));
+          plan->context, loom_value_def_op(load_value), policy,
+          load_value->type, &retained_load->candidate_bits));
       const loom_use_t* use = NULL;
       loom_value_for_each_use(load_value, use) {
         const loom_op_t* user_op = loom_use_user_op(*use);
@@ -814,8 +827,11 @@ static iree_status_t loom_vector_component_expand_retained_packet_closures(
     loom_value_for_each_use(result_value, use) {
       const loom_op_t* user_op = loom_use_user_op(*use);
       if (user_op->result_count != 1) {
-        if (defer_shaped_memory && loom_type_rank(result_value->type) > 1 &&
-            loom_vector_store_isa(user_op) && !record->blocked) {
+        if (plan->callbacks.deferrals &&
+            loom_type_rank(result_value->type) > 1 &&
+            loom_vector_store_isa(user_op) && !record->blocked &&
+            (retain_width || loom_vector_component_spans_registers(
+                                 policy, record, result_value->type))) {
           closure->demanded = true;
           closure->linearize_memory = true;
         }

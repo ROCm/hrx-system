@@ -127,22 +127,22 @@ func.def @byte_minimum(%a: vector<3xi8>, %b: vector<3xi8>) -> (vector<3xi8>) {
 
 // ----
 func.def @byte_minimum(%a: vector<3xi8>, %b: vector<3xi8>) -> (vector<3xi8>) {
-  %16 = vector.splati 127 : vector<3xi8>
-  %17 = vector.splati 124 : vector<3xi8>
-  %18 = vector.andi %a, %16 : vector<3xi8>
-  %19 = vector.andi %b, %16 : vector<3xi8>
-  %20 = vector.cmpi sgt, %18, %17 : vector<3xi8> -> vector<3xi1>
-  %21 = vector.cmpi sgt, %19, %17 : vector<3xi8> -> vector<3xi1>
-  %22 = vector.splati -1 : vector<3xi8>
-  %23 = vector.select %20, %22, %a : vector<3xi8>
-  %24 = vector.select %21, %22, %b : vector<3xi8>
-  %25 = vector.splati 0 : vector<3xi8>
-  %26 = vector.andi %23, %24 : vector<3xi8>
-  %27 = vector.cmpi slt, %26, %25 : vector<3xi8> -> vector<3xi1>
-  %28 = vector.cmpi slt, %23, %24 : vector<3xi8> -> vector<3xi1>
-  %29 = vector.xori %28, %27 : vector<3xi1>
-  %30 = vector.select %29, %23, %24 : vector<3xi8>
-  func.return %30 : vector<3xi8>
+  %9 = vector.splati 127 : vector<3xi8>
+  %10 = vector.splati 124 : vector<3xi8>
+  %11 = vector.andi %a, %9 : vector<3xi8>
+  %12 = vector.andi %b, %9 : vector<3xi8>
+  %13 = vector.cmpi sgt, %11, %10 : vector<3xi8> -> vector<3xi1>
+  %14 = vector.cmpi sgt, %12, %10 : vector<3xi8> -> vector<3xi1>
+  %15 = vector.splati -1 : vector<3xi8>
+  %16 = vector.select %13, %15, %a : vector<3xi8>
+  %17 = vector.select %14, %15, %b : vector<3xi8>
+  %18 = vector.splati 0 : vector<3xi8>
+  %19 = vector.andi %16, %17 : vector<3xi8>
+  %20 = vector.cmpi slt, %19, %18 : vector<3xi8> -> vector<3xi1>
+  %21 = vector.cmpi slt, %16, %17 : vector<3xi8> -> vector<3xi1>
+  %22 = vector.xori %21, %20 : vector<3xi1>
+  %23 = vector.select %22, %16, %17 : vector<3xi8>
+  func.return %23 : vector<3xi8>
 }
 
 // ====

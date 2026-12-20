@@ -200,6 +200,8 @@ static iree_status_t loom_vector_project_constructor(
   loom_builder_set_before(&rewriter->builder, op);
   const loom_value_id_t checkpoint = loom_rewriter_value_checkpoint(rewriter);
   if (loom_type_is_scalar(result_type)) {
+    const loom_scalar_type_t element = loom_type_element_type(source_type);
+    const loom_type_t lane_type = loom_type_scalar(element);
     loom_value_id_t replacement = LOOM_VALUE_ID_INVALID;
     if (loom_vector_from_elements_isa(source_def_op)) {
       replacement =
@@ -211,13 +213,20 @@ static iree_status_t loom_vector_project_constructor(
                     loom_vector_constanti_values(source_def_op)
                         .i64_array[offset])
               : loom_value_facts_exact_float(
-                    loom_type_element_type(result_type),
+                    element,
                     loom_vector_constantf_values(source_def_op).values[offset]);
       IREE_RETURN_IF_ERROR(loom_rewriter_build_constant(
-          rewriter, facts, result_type, op->location, &replacement));
-      IREE_RETURN_IF_ERROR(loom_rewriter_preserve_result_names_on_new_values(
-          rewriter, op, &replacement, 1, checkpoint));
+          rewriter, facts, lane_type, op->location, &replacement));
     }
+    if (element != loom_type_element_type(result_type)) {
+      loom_op_t* cast = NULL;
+      IREE_RETURN_IF_ERROR(
+          loom_scalar_bitcast_build(&rewriter->builder, replacement, lane_type,
+                                    result_type, op->location, &cast));
+      replacement = loom_scalar_bitcast_result(cast);
+    }
+    IREE_RETURN_IF_ERROR(loom_rewriter_preserve_result_names_on_new_values(
+        rewriter, op, &replacement, 1, checkpoint));
     IREE_RETURN_IF_ERROR(loom_vector_replace_single_result_with_value(
         op, rewriter, replacement));
   } else {
@@ -2069,6 +2078,19 @@ iree_status_t loom_vector_project_structure(loom_op_t* op,
   if (loom_vector_is_dense_constructor(producer)) {
     return loom_vector_project_constructor(op, rewriter, producer, source_type,
                                            result_type, out_changed);
+  }
+  if (loom_type_is_scalar(result_type) &&
+      loom_vector_lane_bitcast_isa(rewriter->module, producer, source_type)) {
+    // A lane-preserving bitcast changes the scalar interpretation without
+    // changing the row-major coordinate. Keep scalar transfers scalar.
+    const loom_value_id_t input = loom_vector_bitcast_input(producer);
+    loom_op_t* constructor = loom_rewriter_value_defining_op(rewriter, input);
+    if (constructor && loom_vector_is_dense_constructor(constructor)) {
+      return loom_vector_project_constructor(
+          op, rewriter, constructor,
+          loom_module_value_type(rewriter->module, input), result_type,
+          out_changed);
+    }
   }
   if (loom_vector_slice_isa(producer)) {
     return loom_vector_project_from_slice(op, rewriter, producer, result_type,

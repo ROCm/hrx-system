@@ -20,6 +20,7 @@
 #include "loom/target/arch/wasm/ops/ops.h"
 #include "loom/target/arch/wasm/ops/registry.h"
 #include "loom/target/arch/wasm/records/target_records.h"
+#include "loom/transforms/conversion/target_legalization.h"
 #include "loom/transforms/vector/grouped_packet_legalization.h"
 #include "loom/transforms/vector/packet_insert_legalization.h"
 #include "loom/transforms/vector/packet_legalization.h"
@@ -372,6 +373,12 @@ static bool loom_wasm_match_stored_integer_to_float(
 }
 
 static const loom_target_legalizer_rule_t kLoomWasmLegalizerRules[] = {
+    {
+        .flags = LOOM_TARGET_LEGALIZER_ENTRY_FLAG_REQUIRE_CONTRACT_REJECTION,
+        .root_kind = LOOM_OP_VECTOR_FPTRUNC,
+        .first_operand_element_types = LOOM_SCALAR_TYPE_SET_16BIT_FLOAT,
+        .legalize = loom_conversion_narrow_vector_through_f32,
+    },
     LOOM_VECTOR_UNROLL_LANES_RULE(SITOFP, LOOM_SCALAR_TYPE_SET_INTEGER_PAYLOAD,
                                   loom_wasm_match_stored_integer_to_float),
     LOOM_VECTOR_UNROLL_LANES_RULE(UITOFP, LOOM_SCALAR_TYPE_SET_INTEGER_PAYLOAD,

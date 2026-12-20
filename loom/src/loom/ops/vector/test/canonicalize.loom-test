@@ -172,6 +172,39 @@ func.def @extract_reinterpreted_payload(%payload: f32) -> (i32) {
 
 // ====
 
+// A reinterpretation preserves the coordinates of nonuniform scalar
+// inputs. Select only the payload at the start of the second row.
+func.def @extract_reinterpreted_row(%a: f8E4M3, %b: f8E4M3) -> (i8) {
+  %lanes = vector.from_elements %a, %a, %b, %a : vector<2x2xf8E4M3>
+  %bits = vector.bitcast %lanes : vector<2x2xf8E4M3> to vector<2x2xi8>
+  %result = vector.extract %bits[1, 0] : vector<2x2xi8> -> i8
+  func.return %result : i8
+}
+
+// ----
+func.def @extract_reinterpreted_row(%a: f8E4M3, %b: f8E4M3) -> (i8) {
+  %result = scalar.bitcast %b : f8E4M3 to i8
+  func.return %result : i8
+}
+
+// ====
+
+// The source type determines the bits of a literal before reinterpretation.
+func.def @extract_half_sign() -> (i16) {
+  %lanes = vector.constantf [1.0, -0.0] : vector<2xf16>
+  %bits = vector.bitcast %lanes : vector<2xf16> to vector<2xi16>
+  %sign = vector.extract %bits[1] : vector<2xi16> -> i16
+  func.return %sign : i16
+}
+
+// ----
+func.def @extract_half_sign() -> (i16) {
+  %sign = scalar.constant -32768 : i16
+  func.return %sign : i16
+}
+
+// ====
+
 // Two original payloads contribute to this lane.
 func.def @extract_regrouped_payloads(%payload: i16) -> (i32) {
   %halves = vector.splat %payload : vector<2xi16>

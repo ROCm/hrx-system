@@ -160,3 +160,52 @@ low.func.def target<wasm.core.simd128> abi(wasm_function) @packetized_float8_wid
   %58 = v128.bitselect %55, %36, %56
   return %37, %58
 }
+
+// ====
+
+// RUN: pass target=wasm:simd128 target-legalize{mode=eager},dce
+
+// The FP8 rounding uses four F32 lanes. DAZ applies to the BF16 input
+// and FTZ to the FP8 result.
+func.def @round_narrow_packet(%input: vector<4xbf16>) -> (vector<4xf8E4M3>) {
+  %result = vector.fptrunc<daz|ftz> %input : vector<4xbf16> to vector<4xf8E4M3>
+  func.return %result : vector<4xf8E4M3>
+}
+
+// ----
+func.def @round_narrow_packet(%input: vector<4xbf16>) -> (vector<4xf8E4M3>) {
+  %3 = vector.extf<daz> %input : vector<4xbf16> to vector<4xf32>
+  %result = vector.fptrunc<ftz> %3 : vector<4xf32> to vector<4xf8E4M3>
+  func.return %result : vector<4xf8E4M3>
+}
+
+// ====
+
+// The payload bitcasts flatten and restore the two rows. E5M2 and
+// F16 share an exponent encoding, so only NaNs need a correction.
+// BF16 to F64 goes through F32 without relaxing intermediate subnormals.
+// RUN: pass target=wasm:simd128 target-legalize{mode=eager},dce
+
+func.def @packed_float_extensions(%bytes: vector<2x4xf8E5M2>, %halves: vector<2xbf16>) -> (vector<2x4xf16>, vector<2xf64>) {
+  %half = vector.extf %bytes : vector<2x4xf8E5M2> to vector<2x4xf16>
+  %double = vector.extf<daz|ftz> %halves : vector<2xbf16> to vector<2xf64>
+  func.return %half, %double : vector<2x4xf16>, vector<2xf64>
+}
+
+// ----
+func.def @packed_float_extensions(%bytes: vector<2x4xf8E5M2>, %halves: vector<2xbf16>) -> (vector<2x4xf16>, vector<2xf64>) {
+  %8 = vector.bitcast %bytes : vector<2x4xf8E5M2> to vector<8xi8>
+  %9 = vector.extsi %8 : vector<8xi8> to vector<8xi16>
+  %10 = vector.splati 127 : vector<8xi16>
+  %11 = vector.andi %9, %10 : vector<8xi16>
+  %12 = vector.splati 8 : vector<8xi16>
+  %13 = vector.splati 124 : vector<8xi16>
+  %14 = vector.shli %9, %12 : vector<8xi16>
+  %15 = vector.splati 32256 : vector<8xi16>
+  %16 = vector.cmpi sgt, %11, %13 : vector<8xi16> -> vector<8xi1>
+  %17 = vector.select %16, %15, %14 : vector<8xi16>
+  %half = vector.bitcast %17 : vector<8xi16> to vector<2x4xf16>
+  %6 = vector.extf<daz> %halves : vector<2xbf16> to vector<2xf32>
+  %double = vector.extf<ftz> %6 : vector<2xf32> to vector<2xf64>
+  func.return %half, %double : vector<2x4xf16>, vector<2xf64>
+}

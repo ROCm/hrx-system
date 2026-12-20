@@ -40,17 +40,6 @@ static bool loom_x86_descriptor_features_available(
   return true;
 }
 
-static bool loom_x86_match_vector_float8_extension(
-    const loom_target_legalizer_entry_t* entry,
-    const loom_target_legalization_context_t* context, const loom_op_t* op) {
-  (void)entry;
-  const loom_type_t result_type =
-      loom_module_value_type(context->module, loom_vector_extf_result(op));
-  return loom_scalar_type_set_contains(
-      LOOM_SCALAR_TYPE_SET_16BIT_FLOAT | LOOM_SCALAR_TYPE_SET_F32,
-      loom_type_element_type(result_type));
-}
-
 static bool loom_x86_match_vector_narrow_float_truncation(
     const loom_target_legalizer_entry_t* entry,
     const loom_target_legalization_context_t* context, const loom_op_t* op) {
@@ -269,13 +258,6 @@ static const loom_target_legalizer_rule_t kX86LegalizerRules[] = {
     {
         .root_kind = LOOM_OP_VECTOR_INSERT,
         .legalize = loom_x86_legalize_vector_packets,
-    },
-    {
-        .root_kind = LOOM_OP_VECTOR_EXTF,
-        .first_operand_element_types =
-            LOOM_SCALAR_TYPE_SET_F8E4M3 | LOOM_SCALAR_TYPE_SET_F8E5M2,
-        .match = loom_x86_match_vector_float8_extension,
-        .legalize = loom_x86_legalize_vector_conversion,
     },
     {
         .root_kind = LOOM_OP_VECTOR_FPTRUNC,

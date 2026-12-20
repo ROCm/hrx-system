@@ -195,6 +195,13 @@ def _vector_pattern(vector_type: OrdinaryVectorType) -> TypePattern:
 
 
 def _bit_layout_pattern(layout_type: OrdinaryVectorBitLayoutType) -> TypePattern:
+    # Both FP8 formats share the i8 carrier on every profile. Changing the
+    # lane count still requires the bitcast descriptor's native features.
+    if layout_type.element_type == "i8":
+        return Vector(
+            layout_type.component_type.structural_source_types,
+            lanes=layout_type.lane_count,
+        )
     return Vector(layout_type.element_type, lanes=layout_type.lane_count)
 
 

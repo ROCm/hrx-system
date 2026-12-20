@@ -147,3 +147,38 @@ x86.target<avx2> @target
 func.def target(@target) @unrolled_bank(%replacement: f32) -> (f32) {
   func.return %replacement : f32
 }
+
+// ====
+
+// RUN: pass target-legalize{mode=eager},linearize-view-accesses,canonicalize,dce
+
+x86.target<avx2> @target
+
+// Keep the expression intact until the store can see that the two contiguous
+// ranges are disjoint. Eager expansion would retain sixteen F64 packets.
+func.def target(@target) @ranked_extension(%storage: buffer) {
+  %base = index.constant 0 : offset
+  %end = index.constant 64 : offset
+  %input = buffer.view %storage[%base] : buffer -> view<4x8x2xf8E4M3>
+  %output = buffer.view %storage[%end] : buffer -> view<4x8x2xf64>
+  %x = vector.load %input[0, 0, 0] : view<4x8x2xf8E4M3> -> vector<4x8x2xf8E4M3>
+  %y = vector.extf %x : vector<4x8x2xf8E4M3> to vector<4x8x2xf64>
+  vector.store %y, %output[0, 0, 0] : vector<4x8x2xf64>, view<4x8x2xf64>
+  func.return
+}
+
+// ----
+x86.target<avx2> @target
+
+func.def target(@target) @ranked_extension(%storage: buffer) {
+  %base = index.constant 0 : offset
+  %end = index.constant 64 : offset
+  %input = buffer.view %storage[%base] : buffer -> view<64xf8E4M3>
+  %output = buffer.view %storage[%end] : buffer -> view<64xf64>
+  %8 = vector.load %input[0] : view<64xf8E4M3> -> vector<64xf8E4M3>
+  %x = vector.bitcast %8 : vector<64xf8E4M3> to vector<4x8x2xf8E4M3>
+  %y = vector.extf %x : vector<4x8x2xf8E4M3> to vector<4x8x2xf64>
+  %11 = vector.bitcast %y : vector<4x8x2xf64> to vector<64xf64>
+  vector.store %11, %output[0] : vector<64xf64>, view<64xf64>
+  func.return
+}

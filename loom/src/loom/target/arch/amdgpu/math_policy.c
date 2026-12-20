@@ -512,6 +512,7 @@ static const loom_target_math_policy_table_t kAmdgpuMathPolicyTable = {
     .fma_form_count = IREE_ARRAYSIZE(kAmdgpuMathFmaForms),
     .integer_fma_types = LOOM_SCALAR_TYPE_SET_8BIT_FLOAT,
     .wide_fma_types = LOOM_SCALAR_TYPE_SET_BF16,
+    .f16_extension_types = LOOM_SCALAR_TYPE_SET_F8E5M2,
     .default_constraint = LOOM_AMDGPU_MATH_CONSTRAINT_OP_SUPPORTED,
     .constraints = kAmdgpuMathConstraints,
     .constraint_strings =

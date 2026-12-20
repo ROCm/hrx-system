@@ -122,6 +122,24 @@ bool loom_target_math_policy_match_features(
   return true;
 }
 
+loom_scalar_type_t loom_target_math_policy_encoding_word(
+    const loom_target_math_policy_t* policy,
+    const loom_target_bundle_t* target_bundle,
+    loom_scalar_type_t integer_type) {
+  if (!policy || !policy->table) {
+    return integer_type;
+  }
+  const uint8_t feature_class = integer_type == LOOM_SCALAR_TYPE_I8
+                                    ? policy->table->encoded_i8_feature_class
+                                : integer_type == LOOM_SCALAR_TYPE_I16
+                                    ? policy->table->encoded_i16_feature_class
+                                    : 0;
+  return loom_target_math_policy_match_features(policy, target_bundle,
+                                                feature_class)
+             ? integer_type
+             : LOOM_SCALAR_TYPE_I32;
+}
+
 static bool loom_target_math_policy_match_shape(
     loom_type_t value_type, loom_target_math_lane_domain_t lane_domain,
     const loom_target_math_policy_match_t* match) {

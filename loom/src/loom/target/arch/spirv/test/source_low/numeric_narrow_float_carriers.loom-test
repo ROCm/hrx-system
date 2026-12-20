@@ -462,3 +462,70 @@ low.func.def target<spirv.logical.core>(@target) abi(shader_entry_point) @narrow
   %bits = OpSConvert.i32.i16 %narrow
   return %bits
 }
+
+// ====
+
+// RUN: pass target=spirv:vulkan1.3+bda target-legalize{mode=eager},canonicalize,cse,dce
+
+// This profile can carry BF16 payloads without shaderInt16. Keep both
+// lanes together and perform normalization in shader integer words.
+func.def @expand_float8_without_int16(%bytes: vector<2xf8E5M2>) -> (vector<2xbf16>) {
+  %result = vector.extf %bytes : vector<2xf8E5M2> to vector<2xbf16>
+  func.return %result : vector<2xbf16>
+}
+
+// ----
+func.def @expand_float8_without_int16(%bytes: vector<2xf8E5M2>) -> (vector<2xbf16>) {
+  %3 = vector.bitcast %bytes : vector<2xf8E5M2> to vector<2xi8>
+  %4 = vector.extsi %3 : vector<2xi8> to vector<2xi32>
+  %5 = vector.splati 127 : vector<2xi32>
+  %6 = vector.andi %4, %5 : vector<2xi32>
+  %7 = vector.splati 5 : vector<2xi32>
+  %8 = vector.splati 124 : vector<2xi32>
+  %9 = vector.addi %6, %6 : vector<2xi32>
+  %10 = vector.splati -4 : vector<2xi32>
+  %11 = vector.addi %9, %10 : vector<2xi32>
+  %12 = vector.minsi %6, %11 : vector<2xi32>
+  %13 = vector.addi %12, %12 : vector<2xi32>
+  %14 = vector.minsi %12, %13 : vector<2xi32>
+  %15 = vector.splati 14336 : vector<2xi32>
+  %16 = vector.shli %14, %7 : vector<2xi32>
+  %17 = vector.addi %16, %15 : vector<2xi32>
+  %18 = vector.splati 0 : vector<2xi32>
+  %19 = vector.cmpi eq, %6, %18 : vector<2xi32> -> vector<2xi1>
+  %20 = vector.select %19, %18, %17 : vector<2xi32>
+  %21 = vector.splati 32640 : vector<2xi32>
+  %22 = vector.cmpi eq, %6, %8 : vector<2xi32> -> vector<2xi1>
+  %23 = vector.select %22, %21, %20 : vector<2xi32>
+  %24 = vector.splati -32768 : vector<2xi32>
+  %25 = vector.andi %4, %24 : vector<2xi32>
+  %26 = vector.ori %23, %25 : vector<2xi32>
+  %27 = vector.splati 32704 : vector<2xi32>
+  %28 = vector.cmpi sgt, %6, %8 : vector<2xi32> -> vector<2xi1>
+  %29 = vector.select %28, %27, %26 : vector<2xi32>
+  %30 = vector.trunci %29 : vector<2xi32> to vector<2xi16>
+  %32 = vector.extract %30[0] : vector<2xi16> -> i16
+  %33 = scalar.bitcast %32 : i16 to bf16
+  %34 = vector.extract %30[1] : vector<2xi16> -> i16
+  %35 = scalar.bitcast %34 : i16 to bf16
+  %result = vector.from_elements %33, %35 : vector<2xbf16>
+  func.return %result : vector<2xbf16>
+}
+
+// ====
+// RUN: emit source-low target=spirv:vulkan1.3+bda+extended-types output=low
+
+// A change in lane count uses the native byte layout of the FP8 values.
+func.def @byte_payload_bits(%word: i32) -> (f8E4M3) {
+  %one = vector.splat %word : vector<1xi32>
+  %packed = vector.bitcast %one : vector<1xi32> to vector<4xf8E4M3>
+  %value = vector.extract %packed[2] : vector<4xf8E4M3> -> f8E4M3
+  func.return %value : f8E4M3
+}
+
+// ----
+low.func.def target<spirv.logical.core> abi(shader_entry_point) @byte_payload_bits(%one: reg<spirv.id : i32>) -> (reg<spirv.id : i8>) asm {
+  %packed = OpBitcast.i32.v4i8 %one
+  %value = OpCompositeExtract.v4i8.i8 %packed, 2
+  return %value
+}

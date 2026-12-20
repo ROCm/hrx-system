@@ -153,3 +153,34 @@ low.func.def target<x86.avx2_features.core>(@target) abi(object_function) abi_la
   %result = vcvtph2ps.ymm.xmm %input
   return %result
 }
+
+// ====
+
+// E5M2 has the binary16 exponent. Correct NaNs in the packed
+// halfwords and use F16C to widen the entire packet.
+x86.target<avx2> @target {features = [f16c]}
+
+func.def target(@target) @widen_fp8_packet(%input: vector<8xf8E5M2>) -> (vector<8xf32>) {
+  %result = vector.extf %input : vector<8xf8E5M2> to vector<8xf32>
+  func.return %result : vector<8xf32>
+}
+
+// ----
+low.func.def target<x86.avx2_features.core>(@target) abi(object_function) abi_layout({signature = (vector<8xf8E5M2>) -> (vector<8xf32>)}) @widen_fp8_packet(%input: reg<x86.xmm>) -> (reg<x86.ymm>) asm {
+  %18 = vpmovsxbw.xmm %input
+  %19 = mov.imm32 127
+  %20 = vmovd.xmm.gpr32 %19
+  %21 = vpbroadcastw.xmm %20
+  %22 = vpand.xmm %18, %21
+  %23 = mov.imm32 124
+  %24 = vmovd.xmm.gpr32 %23
+  %25 = vpbroadcastw.xmm %24
+  %26 = vpsllw.xmm %18, 8
+  %27 = mov.imm32 32256
+  %28 = vmovd.xmm.gpr32 %27
+  %29 = vpbroadcastw.xmm %28
+  %30 = vpcmpgtw.xmm %22, %25
+  %31 = vpblendvb.xmm %26, %29, %30
+  %result = vcvtph2ps.ymm.xmm %31
+  return %result
+}

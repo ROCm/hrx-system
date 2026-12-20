@@ -117,19 +117,22 @@ def test_bit_layout_contract_covers_the_exact_generated_matrix() -> None:
         source_pattern = patterns["input"]
         result_pattern = patterns["result"]
         key = (
-            source_pattern.element,
+            source_pattern.elements,
             source_pattern.lanes,
-            result_pattern.element,
+            result_pattern.elements,
             result_pattern.lanes,
         )
         assert key not in actual_cases
         actual_cases[key] = contract_case
 
+    def payloads(element: str) -> tuple[str, ...]:
+        return ("i8", "f8E4M3", "f8E5M2") if element == "i8" else (element,)
+
     expected_cases = {
         (
-            case.source.element_type,
+            payloads(case.source.element_type),
             case.source.lane_count,
-            case.result.element_type,
+            payloads(case.result.element_type),
             case.result.lane_count,
         ): case
         for case in ORDINARY_VECTOR_BIT_LAYOUT_CASES
