@@ -17,8 +17,7 @@
 extern "C" {
 #endif
 
-// A noncontiguous record or a sequence of separated records. Contiguous
-// transfers need only their bounding span.
+// Native address dimensions and periodic gaps in a binding traversal.
 typedef struct loom_aie4_binding_pattern_t {
   // Repeated byte interval covering rows of all records.
   loom_storage_geometry_band_t band;
@@ -199,15 +198,15 @@ iree_string_view_t loom_aie4_attach_stream(loom_aie4_progress_t* cursor,
                                            const loom_pipeline_worker_t* worker,
                                            const loom_xdna_tile_facts_t* tile,
                                            loom_aie4_stream_t* stream,
-                                           iree_host_size_t site);
+                                           iree_host_size_t site,
+                                           uint32_t retired_inputs);
 
 // A read may share any other read. Every write must be disjoint from all
 // concurrent accesses in its address space. FIFO offsets are tile-relative.
 // Different caller bindings can still alias unless their roots are disjoint.
-// With variable origins only the enclosing binding intervals are exact.
+// Any periodic gaps must hold across all selected origins.
 bool loom_aie4_bindings_independent(const loom_aie4_action_t* a,
-                                    const loom_aie4_action_t* b,
-                                    bool fixed_origins);
+                                    const loom_aie4_action_t* b);
 
 // Two writes can share an issue group when the invocation proved exclusive
 // ownership in their bindings' coordinates. Otherwise compare the actual

@@ -837,6 +837,7 @@ static iree_status_t loom_pipeline_transport_address(
         worker->facts, displacement->relation_value_id);
     indexed->minimum = facts.range_lo;
     indexed->maximum = facts.range_hi;
+    indexed->displacement_multiple = (uint64_t)facts.known_divisor;
   }
   phase->base_byte_offset = offset->constant;
   phase->period = phase->transfers;

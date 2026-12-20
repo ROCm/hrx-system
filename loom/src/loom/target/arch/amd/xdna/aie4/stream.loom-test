@@ -357,6 +357,69 @@ pipeline.def<kernel> public @held() run(%destination: buffer) {
 
 // ====
 
+// RUN: emit source-low @still_reading target=amd.xdna.aie4:1x6 output=none
+
+// A completed transfer leaves the core holding the input slot. Two
+// output records cannot recycle that storage until the reader releases it.
+pipeline.def<kernel> public @still_reading() run(%binding: buffer) {
+  %data = buffer.assume.alignment %binding {minimum_alignment = 4} : buffer
+  %pool = pipeline.memory<workgroup>[0, 2] : pool
+  %origin = index.constant 0 : offset
+  %bytes = index.constant 4 : offset
+  %start = index.constant 0 : index
+  %unit = index.constant 1 : index
+  %records = index.constant 2 : index
+  %local = buffer.alloca<workgroup> pool(%pool) align(4) %bytes : buffer
+  %slot = buffer.view %local[%origin] : buffer -> view<1x1xi32>
+  %selector = buffer.alloca<workgroup> pool(%pool) align(4) %bytes : buffer
+  %address = buffer.view %selector[%origin] : buffer -> view<1x1xi32>
+  %index = channel.bind<fifo> %address, %unit : view<1x1xi32>, index -> channel<tile<1xi32>>
+  %input = channel.bind<fifo> %slot, %unit : view<1x1xi32>, index -> channel<tile<1xi32>>
+  %output = channel.bind<fifo> %slot, %unit : view<1x1xi32>, index -> channel<tile<1xi32>>
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+    %r, %src = channel.acquire %input : channel<tile<1xi32>> -> (read<tile<1xi32>>, view<1xi32>)
+    scf.for %i = [%start to %records step %unit] {
+      %value = view.load %src[0] : view<1xi32> -> i32
+      // ERROR@+1: XDNA/051 {requirement="disjoint SRAM slots for simultaneous AIE4 streams"}
+      %w, %dst = channel.reserve %output : channel<tile<1xi32>> -> (write<tile<1xi32>>, view<1xi32>)
+      view.store %value, %dst[0] : i32, view<1xi32>
+      channel.publish %w : write<tile<1xi32>>
+    }
+    channel.release %r : read<tile<1xi32>>
+  }
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+    %w, %id = channel.reserve %index : channel<tile<1xi32>> -> (write<tile<1xi32>>, view<1xi32>)
+    %word = scalar.constant 4 : i32
+    view.store %word, %id[0] : i32, view<1xi32>
+    channel.publish %w : write<tile<1xi32>>
+  }
+  pipeline.strand workers([0, 3], [1, 1], [1, 1]) {
+    %read, %field = channel.acquire %index : channel<tile<1xi32>> -> (read<tile<1xi32>>, view<1xi32>)
+    %at = view.load %field[0] : view<1xi32> -> i32
+    %bounded = scalar.assume %at [range(%at, 0, 16), multiple_of(%at, 4)] : i32
+    %offset = index.cast %bounded : i32 to offset
+    %src = buffer.view %data[%offset] : buffer -> view<1xi32>
+    %w, %dst = channel.reserve %input : channel<tile<1xi32>> -> (write<tile<1xi32>>, view<1xi32>)
+    %copy = kernel.async.copy %src to %dst {cache_scope = workgroup, cache_temporal = regular, direction = global_to_workgroup} : view<1xi32> to view<1xi32> -> kernel.async.token
+    %reads = kernel.async.group %copy : kernel.async.token -> kernel.async.group
+    kernel.async.wait %reads {newer_groups = 0} : kernel.async.group
+    channel.publish %w : write<tile<1xi32>>
+    channel.release %read : read<tile<1xi32>>
+  }
+  pipeline.strand workers([0, 4], [1, 1], [1, 1]) {
+    %dst = buffer.view %data[%origin] : buffer -> view<1xi32>
+    scf.for %i = [%start to %records step %unit] {
+      %r, %src = channel.acquire %output : channel<tile<1xi32>> -> (read<tile<1xi32>>, view<1xi32>)
+      %copy = kernel.async.copy %src to %dst {cache_scope = workgroup, cache_temporal = regular, direction = workgroup_to_global} : view<1xi32> to view<1xi32> -> kernel.async.token
+      %writes = kernel.async.group %copy : kernel.async.token -> kernel.async.group
+      kernel.async.wait %writes {newer_groups = 0} : kernel.async.group
+      channel.release %r : read<tile<1xi32>>
+    }
+  }
+}
+
+// ====
+
 // RUN: emit source-low @overlap target=amd.xdna.aie4:1x6 output=none
 
 // The input reads pairs of words 12 bytes apart. The first output is
@@ -1087,6 +1150,77 @@ pipeline.def<kernel> public retain @writers() run(%a: buffer, %b: buffer, %c: bu
 // ----
 CHECK: program.group 3
 CHECK: fifo.drain 0, 0, 0, 1024 {records = 3072, period = 3072, binding_stride = 2048, capacity = 1, tile_stride = 1024, free_lock = 0, via_offset = 0}
+
+// ====
+
+// RUN: with-checks emit source-low @selected_strips target=amd.xdna.aie4:3x6 output=low
+
+// Independent selectors advance by multiples of 32 bytes. Rows within
+// a selection advance by 64 bytes. Strips at 0 and 8 cannot meet, but
+// the strip at 32 can overwrite the first one even on another column.
+pipeline.def<kernel> @strip(%col: index, %base: index) run(%source: buffer, %output: buffer) {
+  %pool = pipeline.memory<workgroup>[%col, 2] : pool
+  %origin = index.constant 0 : offset
+  %bytes = index.constant 16 : offset
+  %unit = index.constant 1 : index
+  %plan = buffer.alloca<workgroup> pool(%pool) align(4) %bytes : buffer
+  %storage = buffer.alloca<workgroup> pool(%pool) align(4) %bytes : buffer
+  %selector = buffer.view %plan[%origin] : buffer -> view<1x1xi32>
+  %slots = buffer.view %storage[%origin] : buffer -> view<1x4xi32>
+  %addresses = channel.bind<fifo> %selector, %unit : view<1x1xi32>, index -> channel<tile<1xi32>>
+  %records = channel.bind<fifo> %slots, %unit : view<1x4xi32>, index -> channel<tile<4xi32>>
+  pipeline.strand workers([%col, 2], [1, 1], [1, 1]) {
+    %at = index.cast %base : index to offset
+    %value = buffer.view %source[%at] : buffer -> view<1xi32>
+    %write, %slot = channel.reserve %addresses : channel<tile<1xi32>> -> (write<tile<1xi32>>, view<1xi32>)
+    %copy = kernel.async.copy %value to %slot {cache_scope = workgroup, cache_temporal = regular, direction = global_to_workgroup} : view<1xi32> to view<1xi32> -> kernel.async.token
+    %group = kernel.async.group %copy : kernel.async.token -> kernel.async.group
+    kernel.async.wait %group {newer_groups = 0} : kernel.async.group
+    channel.publish %write : write<tile<1xi32>>
+  }
+  pipeline.strand workers([%col, 2], [1, 1], [1, 1]) {
+    %value = index.cast %col : index to i32
+    %write, %slot = channel.reserve %records : channel<tile<4xi32>> -> (write<tile<4xi32>>, view<4xi32>)
+    view.store %value, %slot[0] : i32, view<4xi32>
+    view.store %value, %slot[1] : i32, view<4xi32>
+    view.store %value, %slot[2] : i32, view<4xi32>
+    view.store %value, %slot[3] : i32, view<4xi32>
+    channel.publish %write : write<tile<4xi32>>
+  }
+  pipeline.strand workers([%col, 2], [1, 1], [1, 1]) {
+    %read, %address = channel.acquire %addresses : channel<tile<1xi32>> -> (read<tile<1xi32>>, view<1xi32>)
+    %raw = view.load %address[0] : view<1xi32> -> i32
+    %bounded = scalar.assume %raw [range(%raw, 0, 128), multiple_of(%raw, 32)] : i32
+    %byte = index.cast %bounded : i32 to offset
+    %first = index.cast %base : index to offset
+    %offset = index.add %first, %byte : offset
+    %destination = buffer.view %output[%offset] : buffer -> view<2x2xi32, #encoding.layout.strided<strides=[16, 1]>>
+    %take, %slot = channel.acquire %records : channel<tile<4xi32>> -> (read<tile<4xi32>>, view<4xi32>)
+    %rows = view.bitcast %slot : view<4xi32> -> view<2x2xi32>
+    %copy = kernel.async.copy %rows to %destination {cache_scope = workgroup, cache_temporal = regular, direction = workgroup_to_global} : view<2x2xi32> to view<2x2xi32, #encoding.layout.strided<strides=[16, 1]>> -> kernel.async.token
+    %group = kernel.async.group %copy : kernel.async.token -> kernel.async.group
+    kernel.async.wait %group {newer_groups = 0} : kernel.async.group
+    channel.release %take : read<tile<4xi32>>
+    channel.release %read : read<tile<1xi32>>
+  }
+}
+
+pipeline.def<kernel> public retain @selected_strips() run(%src: buffer, %dst: buffer) {
+  %selectors, %target = buffer.assume.noalias %src, %dst : buffer, buffer
+  %a, %b = buffer.assume.alignment %selectors, %target {minimum_alignment = 4} : buffer, buffer
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %next = index.constant 8 : index
+  %conflict = index.constant 32 : index
+  pipeline.compose @strip[%c0, %c0](%a, %b) : [index, index](buffer, buffer)
+  pipeline.compose @strip[%c1, %next](%a, %b) : [index, index](buffer, buffer)
+  pipeline.compose @strip[%c2, %conflict](%a, %b) : [index, index](buffer, buffer)
+}
+
+// ----
+CHECK: program.group 2
+CHECK-NOT: program.group 3
 
 // ====
 

@@ -232,6 +232,8 @@ typedef struct loom_pipeline_indexed_transport_t {
   int64_t minimum;
   // Inclusive upper bound on the displacement in the address expression.
   int64_t maximum;
+  // Proven divisor of every selected byte displacement.
+  uint64_t displacement_multiple;
   // Independent consumers of each complete input record when this worker
   // immediately copies the published record to other FIFOs.
   const loom_channel_identity_t* const* destinations;

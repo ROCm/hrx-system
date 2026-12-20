@@ -94,15 +94,16 @@ static bool loom_aie4_transfers_independent(const loom_aie4_action_t* a,
       b->tile_offset < a->tile_offset + a->length) {
     return false;
   }
-  return loom_aie4_bindings_independent(a, b, /*fixed_origins=*/true);
+  return loom_aie4_bindings_independent(a, b);
 }
 
 // Removing one axis leaves a bounding interval for all remaining coordinates.
 // Reinstating the axis repeats that interval at its stride. Use the greatest
 // stride so adjacent slices of the same rows can advance independently.
+// |translation| divides every displacement of the entire record traversal.
 static void loom_aie4_binding_pattern(
     const loom_xdna_array_binding_transfer_t* record, uint32_t period,
-    uint32_t stride, uint64_t span, uint64_t window_stride,
+    uint32_t stride, uint64_t span, uint64_t translation,
     loom_aie4_binding_pattern_t* pattern) {
   uint32_t pitch = period > 1 ? stride : 0;
   uint32_t count = period;
@@ -123,15 +124,15 @@ static void loom_aie4_binding_pattern(
   const uint64_t width = span - (uint64_t)(count - 1) * pitch;
   pattern->outer_extent = remaining;
   // A strip remains in the same residue class modulo the common
-  // divisor of the row pitch and the window stride. Whole windows
+  // divisor of the row pitch and origin translations. Whole windows
   // can also be disjoint even when their row strips coincide.
-  if (window_stride && pitch) {
-    pitch = (uint32_t)iree_math_gcd_u64(pitch, window_stride);
+  if (translation && pitch) {
+    pitch = (uint32_t)iree_math_gcd_u64(pitch, translation);
   }
   pattern->band = (loom_storage_geometry_band_t){
       .period = pitch, .width = iree_min(width, pitch)};
   pattern->windows = (loom_storage_geometry_band_t){
-      .period = window_stride, .width = iree_min(span, window_stride)};
+      .period = translation, .width = iree_min(span, translation)};
 }
 
 // Consume the canonical copy and channel ownership facts. A borrowed view's
@@ -226,14 +227,19 @@ static iree_status_t loom_aie4_project_copy(
                                            "shim address domain"));
   }
   loom_aie4_binding_pattern_t* pattern = NULL;
-  // A selected origin uses the worker's proof covering every displacement.
-  // Only fixed origins need the window pattern for interference checks.
-  if ((window && !worker->transport.indexed) || record.dimension_count > 1 ||
+  // Every possible origin translates the same strips. A window advances
+  // by a fixed stride and an index by a known multiple. Their common
+  // divisor preserves gaps even between independently selected pages.
+  uint64_t translation = window ? (uint64_t)window->byte_stride : 0;
+  if (worker->transport.indexed) {
+    translation = iree_math_gcd_u64(
+        translation, worker->transport.indexed->displacement_multiple);
+  }
+  if (translation > reach || record.dimension_count > 1 ||
       (period > 1 && stride > length)) {
     IREE_RETURN_IF_ERROR(iree_arena_allocate(
         pipeline->pass->arena, sizeof(*pattern), (void**)&pattern));
-    loom_aie4_binding_pattern(&record, period, stride, reach,
-                              window ? (uint64_t)window->byte_stride : 0,
+    loom_aie4_binding_pattern(&record, period, stride, reach, translation,
                               pattern);
   }
   *action = (loom_aie4_action_t){
@@ -635,6 +641,7 @@ static iree_status_t loom_aie4_select_stream(
                                .peer = UINT8_MAX};
   const loom_pipeline_invocations_t* invocations = &source->invocations;
   const loom_pipeline_indexed_transport_t* indexed = worker->transport.indexed;
+  const bool strided = transfer.pattern && transfer.pattern->field_count;
   if (indexed) {
     if (indexed->minimum < 0 || indexed->maximum > UINT32_MAX ||
         (indexed->displacement.width != 4 &&
@@ -659,7 +666,7 @@ static iree_status_t loom_aie4_select_stream(
     }
     const uint64_t period = phase->byte_stride ? phase->period : 1u;
     if ((indexed->segments > 1 || indexed->limit.width) &&
-        ((phase->window && rows == 1) || transfer.pattern ||
+        ((phase->window && rows == 1) || strided ||
          (phase->period > 1 && phase->byte_stride != transfer.length) ||
          period > UINT32_MAX / rows ||
          indexed->segments != phase->transfers / period / rows ||
@@ -716,7 +723,7 @@ static iree_status_t loom_aie4_select_stream(
   // same prefix of every row. Independent selectors stay on the shim.
   const bool stageable =
       !indexed ||
-      (stream.index->segments == 1 && !transfer.pattern &&
+      (stream.index->segments == 1 && !strided &&
        (!phase->window || indexed->limit.width) &&
        (!phase->byte_stride || phase->byte_stride == transfer.length));
   if (transfer.descriptor == AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_DMA_LOAD) {
@@ -824,6 +831,7 @@ static iree_status_t loom_aie4_select_strand(
   uint16_t pair_block = 0;
   uint32_t acquired = 0;
   uint32_t released = 0;
+  uint32_t retired_inputs = 0;
   IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
       pass->arena, worker->channels.action_count, sizeof(*cursor->channels),
       (void**)&cursor->channels));
@@ -883,8 +891,8 @@ static iree_status_t loom_aie4_select_strand(
               core_links |= loom_aie4_core_link(stream);
               input_count += loom_aie4_ingress(stream);
             }
-            const iree_string_view_t requirement =
-                loom_aie4_attach_stream(cursor, worker, tile, stream, j);
+            const iree_string_view_t requirement = loom_aie4_attach_stream(
+                cursor, worker, tile, stream, j, retired_inputs);
             if (!iree_string_view_is_empty(requirement)) {
               return loom_xdna_worker_reject(pass, action->op, requirement);
             }
@@ -892,8 +900,16 @@ static iree_status_t loom_aie4_select_strand(
         }
         break;
       }
-      case LOOM_CHANNEL_PLAN_ACTION_KIND_PUBLISH:
       case LOOM_CHANNEL_PLAN_ACTION_KIND_RELEASE:
+        // The entry block dominates every later reservation. Returning
+        // the sole credit ends both the DMA and the core's use of the slot.
+        if (!block && stream &&
+            stream->binding_policy == LOOM_AIE4_STREAM_ENTRY_INPUT &&
+            worker->completion.actions[j].credits) {
+          retired_inputs |= 1u << stream->free_lock;
+        }
+        break;
+      case LOOM_CHANNEL_PLAN_ACTION_KIND_PUBLISH:
         break;
       case LOOM_CHANNEL_PLAN_ACTION_KIND_WAIT:
         cursor->reborrows = true;
