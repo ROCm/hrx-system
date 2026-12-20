@@ -74,6 +74,8 @@ typedef struct loom_aie2p_bundle_plan_builder_t {
   const loom_low_schedule_model_t* schedule_model;
   // Analysis-selected route for each allocation move.
   const loom_aie2p_move_route_id_t* move_route_ids_by_move;
+  // Selected control transfers and predicate assignments in block order.
+  const loom_aie2p_block_analysis_t* blocks;
   // Arena-backed bundle storage owned by the final plan.
   loom_aie2p_planned_bundle_t* bundles;
   // Number of records available in |bundles|.
@@ -283,8 +285,11 @@ static uint16_t loom_aie2p_bundle_plan_resolve_instruction_register(
   } else if (iree_any_bit_set(
                  slot->flags,
                  LOOM_AIE2P_PLANNED_SLOT_FLAG_STRUCTURAL_CONTROL)) {
-    assignment = loom_low_packet_operand_assignment(&builder->frame->allocation,
-                                                    &packet, 0);
+    assignment = loom_low_allocation_assignment_for_value_ordinal(
+        &builder->frame->allocation,
+        builder->blocks[packet.node->block_index]
+            .branches.condition_value_ordinal,
+        NULL);
   } else {
     assignment = loom_low_packet_descriptor_operand_assignment(
         &builder->frame->allocation, &packet, operand_index);
@@ -957,7 +962,7 @@ static iree_status_t loom_aie2p_bundle_plan_try_place_control(
 
 static loom_aie2p_encoded_slot_t loom_aie2p_bundle_plan_encode_branch(
     const loom_aie2p_bundle_plan_builder_t* builder,
-    uint32_t scheduled_packet_index, uint32_t descriptor_ordinal) {
+    uint32_t condition_value_ordinal, uint32_t descriptor_ordinal) {
   const loom_low_descriptor_t* descriptor =
       &builder->descriptor_set->descriptors[descriptor_ordinal];
   IREE_ASSERT(loom_low_descriptor_layout(builder->descriptor_set, descriptor)
@@ -967,12 +972,9 @@ static loom_aie2p_encoded_slot_t loom_aie2p_bundle_plan_encode_branch(
   if (descriptor->operand_count != 0) {
     IREE_ASSERT(descriptor->operand_count == 1 &&
                 "AIE2P conditional branch must carry one condition");
-    const loom_low_packet_view_t packet =
-        loom_low_packet_at(&builder->frame->schedule, scheduled_packet_index);
-    IREE_ASSERT(loom_low_cond_br_isa(packet.node->op));
     const loom_low_allocation_assignment_t* condition_assignment =
-        loom_low_packet_operand_assignment(&builder->frame->allocation, &packet,
-                                           0);
+        loom_low_allocation_assignment_for_value_ordinal(
+            &builder->frame->allocation, condition_value_ordinal, NULL);
     IREE_ASSERT(condition_assignment != NULL &&
                 condition_assignment->location_kind ==
                     LOOM_LOW_ALLOCATION_LOCATION_PHYSICAL_REGISTER &&
@@ -1497,7 +1499,7 @@ static iree_status_t loom_aie2p_bundle_plan_append_terminator(
     const loom_aie_branch_t* branch = &block_analysis->branches.values[i];
     const loom_aie2p_encoded_slot_t encoded_branch =
         loom_aie2p_bundle_plan_encode_branch(
-            builder, block_analysis->terminator_packet_index,
+            builder, block_analysis->branches.condition_value_ordinal,
             branch->descriptor_ordinal);
     uint32_t bundle_index = 0;
     // A second branch follows the first branch's complete delay window.
@@ -1794,7 +1796,8 @@ static iree_status_t loom_aie2p_bundle_plan_append_block_packets(
     const loom_aie2p_block_analysis_t* block_analysis) {
   const loom_low_schedule_block_t* block =
       &builder->frame->schedule.blocks[block_index];
-  for (uint32_t ordinal = 0; ordinal < block->scheduled_node_count; ++ordinal) {
+  for (uint32_t ordinal = block_analysis->branches.folded_compare;
+       ordinal < block->scheduled_node_count; ++ordinal) {
     const loom_low_packet_view_t packet = loom_low_packet_at_block_ordinal(
         &builder->frame->schedule, block_index, ordinal);
     if (packet.packet_index == block_analysis->terminator_packet_index) {
@@ -2192,6 +2195,7 @@ static iree_status_t loom_aie2p_bundle_plan_build_impl(
       .descriptor_set = descriptor_set,
       .schedule_model = frame->schedule.target.schedule_model,
       .move_route_ids_by_move = analysis.move_route_ids_by_move,
+      .blocks = analysis.blocks,
       .bundle_capacity = bundle_capacity,
       .slot_capacity = slot_capacity,
       .storage_fixups = analysis.storage_fixups,

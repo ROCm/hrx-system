@@ -651,6 +651,8 @@ static const loom_aie_branch_forms_t kBranches = {
     .direct = AIE4_CORE_DESCRIPTOR_REF_CORE_JUMP,
     .zero = AIE4_CORE_DESCRIPTOR_REF_CORE_JZ,
     .nonzero = AIE4_CORE_DESCRIPTOR_REF_CORE_JNZ,
+    .eqz = AIE4_CORE_DESCRIPTOR_REF_CORE_CMP_EQZ,
+    .nez = AIE4_CORE_DESCRIPTOR_REF_CORE_CMP_NEZ,
 };
 
 // Early returns jump to the common epilogue after the scheduled body; the
@@ -669,10 +671,11 @@ static const loom_op_t* loom_aie4_select_edges(
     if (loom_low_return_isa(op)) {
       if (b + 1 != schedule->block_count) {
         branches->values[branches->count++] = (loom_aie_branch_t){
-            kBranches.direct, (uint32_t)schedule->block_count};
+            kBranches.direct, (uint16_t)schedule->block_count};
       }
     } else if (loom_low_br_isa(op) || loom_low_cond_br_isa(op)) {
-      *branches = loom_aie_select_branches(kBranches, schedule, &terminator);
+      *branches = loom_aie_select_branches(kBranches, schedule, &terminator,
+                                           b ? &blocks[b - 1].branches : NULL);
     } else {
       return op;
     }
@@ -1006,7 +1009,7 @@ static iree_status_t loom_aie4_layout_function(
   uint32_t minimum_loop_end =
       blocks[0].aligned ? LOOM_AIE4_JUMP_TO_LOOP_END_BYTES : 0;
   const uint32_t packets = loom_low_packet_count(&frame->schedule);
-  for (uint32_t i = 0; i < packets; ++i) {
+  for (uint32_t i = blocks[0].branches.folded_compare; i < packets; ++i) {
     if (loom_aie4_position(&program) > capacity) {
       break;
     }
@@ -1109,10 +1112,19 @@ static iree_status_t loom_aie4_layout_function(
         }
       }
     }
+    // Edge selection has already admitted each block's terminator.
+    if (!iree_any_bit_set(packet.node->traits, LOOM_TRAIT_TERMINATOR)) {
+      return loom_aie4_bad_worker(request, op,
+                                  IREE_SV("a closed native AIE4 worker"));
+    }
+    const uint32_t b = packet.node->block_index;
+    const loom_aie_branches_t* branches = &blocks[b].branches;
     uint16_t predicate = 0;
-    if (loom_low_cond_br_isa(op)) {
+    if (branches->count &&
+        branches->values[0].descriptor_ordinal != kBranches.direct) {
       const loom_low_allocation_assignment_t* assignment =
-          loom_low_packet_operand_assignment(&frame->allocation, &packet, 0);
+          loom_low_allocation_assignment_for_value_ordinal(
+              &frame->allocation, branches->condition_value_ordinal, NULL);
       if (assignment->location_count != 1 ||
           loom_aie4_move_descriptor(assignment->descriptor_reg_class_id) !=
               AIE4_CORE_DESCRIPTOR_REF_CORE_COPY_R) {
@@ -1122,11 +1134,7 @@ static iree_status_t loom_aie4_layout_function(
       predicate = loom_low_descriptor_set_physical_register_candidate(
           set, assignment->descriptor_reg_class_id,
           (uint16_t)assignment->location_base);
-    } else if (!loom_low_br_isa(op) && !loom_low_return_isa(op)) {
-      return loom_aie4_bad_worker(request, op,
-                                  IREE_SV("a closed native AIE4 worker"));
     }
-    const uint32_t b = packet.node->block_index;
     program.end = iree_max(program.end, cycle);
     IREE_RETURN_IF_ERROR(
         loom_aie4_end_block(&program, &blocks[b], first, predicate));
@@ -1143,6 +1151,8 @@ static iree_status_t loom_aie4_layout_function(
     if (blocks[b + 1].trip_count) {
       i += frame->schedule.blocks[b + 1].scheduled_node_count;
       loom_aie4_begin_loop(&program, &blocks[b + 2], &loop);
+    } else {
+      i += blocks[b + 1].branches.folded_compare;
     }
     first = program.end;
   }

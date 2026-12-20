@@ -221,3 +221,82 @@ low.func.def target<amd.xdna.aie2p.core>(@target) @forward_store_prefix(%input: 
 // ----
 code: 98 11 14 09 3a 61 00 10 00 00 00 30 82 24 98 11 34 09 98 11 44 09 00 00 00 00 00 00 98 1b 04 00 00 00 00 00 00 00 00 00 00 00 00 00 18 13 04 09 00 00 00 00 00 00 18 00 28 10 00 00 00 00 00 00 00 00 00 00
 fixup: section=0 offset=4 kind=1 symbol=0 addend=48
+
+// ====
+
+// RUN: emit aie2p-leaf @select_next_word report=code
+
+// Test the word itself. The body swaps the two positions and decrements
+// the previous head. The backedge must test the new head after its copy.
+aie2p.target<core> @target
+
+low.func.def target<amd.xdna.aie2p.core>(@target) @select_next_word(%first: reg<aie2p.er>, %second: reg<aie2p.er>, %output: reg<aie2p.ep>) asm {
+  low.br ^test(%first: reg<aie2p.er>, %second: reg<aie2p.er>)
+^test(%head: reg<aie2p.er>, %tail: reg<aie2p.er>):
+  %done = eqz %head
+  low.cond_br %done, ^exit, ^consume : reg<aie2p.er>
+^consume:
+  %rest = add %head, -1
+  low.br ^test(%tail: reg<aie2p.er>, %rest: reg<aie2p.er>)
+^exit:
+  st %tail, %output, 0
+  return
+}
+
+// ----
+code: 84 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 18 ff 01 10 f8 a0 90 18 f8 20 50 18 f8 20 11 18 84 01 40 00 00 00 00 00 00 00 00 00 00 00 00 00 5c 00 50 30 86 00 00 00 00 00 00 00 00 00 00 00
+fixup: section=0 offset=0 kind=1 symbol=0 addend=48
+fixup: section=0 offset=32 kind=1 symbol=0 addend=16
+
+// ====
+
+// RUN: emit aie2p-leaf @wait_for_word report=code
+
+// Reverse the sense of the test. A zero read repeats the body and a
+// nonzero one falls through. Keep the load latency before the jump.
+aie2p.target<core> @target
+
+low.func.def target<amd.xdna.aie2p.core>(@target) @wait_for_word(%word: reg<aie2p.er>, %input: reg<aie2p.ep>, %output: reg<aie2p.ep>) asm {
+  low.br ^test(%word: reg<aie2p.er>)
+^test(%head: reg<aie2p.er>):
+  %present = nez %head
+  low.cond_br %present, ^exit, ^read : reg<aie2p.er>
+^read:
+  %next = lda %input, 0
+  low.br ^test(%next: reg<aie2p.er>)
+^exit:
+  st %head, %output, 0
+  return
+}
+
+// ----
+code: 84 01 40 00 00 00 00 00 00 00 00 00 00 00 00 00 98 16 04 00 00 00 00 00 00 00 00 00 00 00 00 00 84 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 5c 00 50 30 82 20 00 00 00 00 00 00 00 00 00 00
+fixup: section=0 offset=0 kind=1 symbol=0 addend=48
+fixup: section=0 offset=32 kind=1 symbol=0 addend=16
+
+// ====
+
+// RUN: emit aie2p-leaf @observe_predicate report=code
+
+// Both paths read the normalized predicate. Each visit, including the
+// final one, must still materialize it in the header.
+aie2p.target<core> @target
+
+low.func.def target<amd.xdna.aie2p.core>(@target) @observe_predicate(%input: reg<aie2p.er>, %output: reg<aie2p.ep>) asm {
+  low.br ^test(%input: reg<aie2p.er>)
+^test(%word: reg<aie2p.er>):
+  %more = nez %word
+  low.cond_br %more, ^body, ^exit : reg<aie2p.er>
+^body:
+  st %more, %output, 0
+  %next = add %word, -1
+  low.br ^test(%next: reg<aie2p.er>)
+^exit:
+  st %more, %output, 4
+  return
+}
+
+// ----
+code: 18 f0 02 10 84 01 00 00 00 08 00 00 00 00 00 00 00 00 00 00 5c fe 03 30 86 00 84 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 5c 00 50 30 86 02 00 00 00 00 00 00 00 00 00 00
+fixup: section=0 offset=4 kind=1 symbol=0 addend=32
+fixup: section=0 offset=26 kind=1 symbol=0 addend=0

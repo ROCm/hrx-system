@@ -361,9 +361,12 @@ iree_status_t loom_aie2p_bundle_plan_analyze(
             .direct = AIE2P_CORE_DESCRIPTOR_REF_BRANCH_DIRECT,
             .zero = AIE2P_CORE_DESCRIPTOR_REF_BRANCH_ZERO,
             .nonzero = AIE2P_CORE_DESCRIPTOR_REF_BRANCH_NONZERO,
+            .eqz = AIE2P_CORE_DESCRIPTOR_REF_CMP_EQZ_I32,
+            .nez = AIE2P_CORE_DESCRIPTOR_REF_CMP_NEZ_I32,
         };
         block_analysis->branches = loom_aie_select_branches(
-            forms, &frame->schedule, &terminator_packet);
+            forms, &frame->schedule, &terminator_packet,
+            block_index ? &blocks[block_index - 1].branches : NULL);
         for (uint8_t i = 0; i < block_analysis->branches.count; ++i) {
           control_bundle_count += loom_aie2p_bundle_plan_control_bundle_count(
               descriptor_set,
