@@ -159,16 +159,16 @@ func.def @promoted_maximum(%a: vector<2xi16>, %b: vector<2xi16>) -> (vector<2xi1
 
 // ----
 func.def @promoted_maximum(%a: vector<2xi16>, %b: vector<2xi16>) -> (vector<2xi16>) {
-  %13 = vector.extsi %a : vector<2xi16> to vector<2xi32>
-  %15 = vector.extsi %b : vector<2xi16> to vector<2xi32>
-  %16 = vector.splati 0 : vector<2xi32>
-  %17 = vector.andi %13, %15 : vector<2xi32>
-  %18 = vector.cmpi slt, %17, %16 : vector<2xi32> -> vector<2xi1>
-  %19 = vector.cmpi slt, %13, %15 : vector<2xi32> -> vector<2xi1>
-  %20 = vector.xori %19, %18 : vector<2xi1>
-  %21 = vector.select %20, %15, %13 : vector<2xi32>
-  %22 = vector.trunci %21 : vector<2xi32> to vector<2xi16>
-  func.return %22 : vector<2xi16>
+  %8 = vector.extsi %a : vector<2xi16> to vector<2xi32>
+  %10 = vector.extsi %b : vector<2xi16> to vector<2xi32>
+  %11 = vector.splati 0 : vector<2xi32>
+  %12 = vector.andi %8, %10 : vector<2xi32>
+  %13 = vector.cmpi slt, %12, %11 : vector<2xi32> -> vector<2xi1>
+  %14 = vector.cmpi slt, %8, %10 : vector<2xi32> -> vector<2xi1>
+  %15 = vector.xori %14, %13 : vector<2xi1>
+  %16 = vector.select %15, %10, %8 : vector<2xi32>
+  %17 = vector.trunci %16 : vector<2xi32> to vector<2xi16>
+  func.return %17 : vector<2xi16>
 }
 
 // ====

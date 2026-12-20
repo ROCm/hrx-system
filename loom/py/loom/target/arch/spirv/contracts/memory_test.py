@@ -20,7 +20,7 @@ from loom.target.contracts import (
 )
 
 
-def test_every_native_transfer_has_bounded_and_wide_addressing() -> None:
+def test_every_direct_transfer_has_bounded_and_wide_addressing() -> None:
     seen = {}
     for rule in SPIRV_LOGICAL_CORE_CONTRACT_FRAGMENT.cases:
         if not isinstance(rule, DescriptorRule) or len(rule.emit) != 1:
@@ -83,6 +83,7 @@ def test_every_native_transfer_has_bounded_and_wide_addressing() -> None:
         for op in ("load", "store")
         for shape in ("", "v2", "v3", "v4")
         for component in ("i8", "i16", "i32", "i64", "f16", "bf16", "f32", "f64")
+        + (("u8", "u16") if shape else ())
     }
 
 

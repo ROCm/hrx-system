@@ -134,11 +134,7 @@ def test_payload_memory_conversions_follow_the_storage_class() -> None:
             continue
         assert memory.descriptor.key.endswith(".workgroup.i16")
         if is_load:
-            assert tuple(step.descriptor.key for step in rule.emit[1:]) == (
-                "spirv.op_bitcast.i16.u16",
-                "spirv.op_u_convert.u16.u32",
-                "spirv.op_bitcast.u32.i32",
-            )
+            assert rule.emit[1].descriptor.key == "spirv.op_s_convert.i16.i32"
         else:
             assert rule.emit[0].descriptor.key == "spirv.op_s_convert.i32.i16"
     assert set(seen) == {

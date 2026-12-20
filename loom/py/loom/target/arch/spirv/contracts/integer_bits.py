@@ -99,6 +99,29 @@ def leading_zeros(
     )
 
 
+def bit_field_extract(
+    recipe: IntegerRecipe,
+    mode: str,
+    base: ValueRef,
+    offset: AttrProject | int,
+    width: AttrProject | int,
+    *,
+    result: ValueRef | None = None,
+) -> ValueRef:
+    """Extracts the same field from all lanes using scalar field bounds."""
+    operands = {"base": base}
+    for name, bound in (("offset", offset), ("count", width)):
+        operands[name] = recipe.emit(
+            "constant.i32",
+            {},
+            immediates={"i32_value": bound},
+            form=DescriptorEmitForm.CONST,
+        )
+    return recipe.emit(
+        f"bit_field_{mode}_extract.{recipe.integer_suffix}", operands, result=result
+    )
+
+
 def bit_field_extract_rules() -> tuple[DescriptorRule, ...]:
     """Maps fixed i32 fields to the native scalar and vector operations."""
     rules = []
@@ -111,17 +134,12 @@ def bit_field_extract_rules() -> tuple[DescriptorRule, ...]:
                 else getattr(scalar, f"scalar_bitfield_extract{mode}")
             )
             recipe = IntegerRecipe(32, max(1, lanes))
-            operands = {"base": ValueRef.operand("source")}
-            for name, attribute in (("offset", "offset"), ("count", "width")):
-                operands[name] = recipe.emit(
-                    "constant.i32",
-                    {},
-                    immediates={"i32_value": AttrProject.direct(attribute)},
-                    form=DescriptorEmitForm.CONST,
-                )
-            recipe.emit(
-                f"bit_field_{mode}_extract.{recipe.integer_suffix}",
-                operands,
+            bit_field_extract(
+                recipe,
+                mode,
+                ValueRef.operand("source"),
+                AttrProject.direct("offset"),
+                AttrProject.direct("width"),
                 result=ValueRef.result("result"),
             )
             rules.append(

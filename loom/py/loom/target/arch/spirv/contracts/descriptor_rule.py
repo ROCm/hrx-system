@@ -149,8 +149,19 @@ class IntegerRecipe:
             {f"component{lane}": value for lane in range(self.lanes)},
         )
 
-    def binary(self, operation: str, lhs: ValueRef, rhs: ValueRef) -> ValueRef:
-        return self.emit(f"{operation}.{self.integer_suffix}", {"lhs": lhs, "rhs": rhs})
+    def binary(
+        self,
+        operation: str,
+        lhs: ValueRef,
+        rhs: ValueRef,
+        *,
+        result: ValueRef | None = None,
+    ) -> ValueRef:
+        return self.emit(
+            f"{operation}.{self.integer_suffix}",
+            {"lhs": lhs, "rhs": rhs},
+            result=result,
+        )
 
     def signed_convert(
         self,

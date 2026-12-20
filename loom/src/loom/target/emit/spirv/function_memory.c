@@ -196,17 +196,37 @@ void loom_spirv_resolve_function_memory(loom_spirv_function_memory_t* memory,
   }
 }
 
-static iree_status_t loom_spirv_emit_transfer_instruction(
+// A restricted storage type may only be loaded, stored, and converted
+// to/from a wider register type. Apply that conversion to the whole
+// transfer before any lane enters a composite instruction. Only the low
+// bits of the signed register lanes belong to the authored element.
+static iree_status_t loom_spirv_emit_transfer(
     loom_spirv_emit_state_t* state, const loom_spirv_packet_row_t* row,
     uint32_t access_mask, uint32_t alignment, uint32_t pointer_id,
-    uint32_t type_id, uint32_t value_id) {
+    uint32_t storage_type_id, uint32_t register_type_id, uint32_t value_id) {
+  const bool promoted = storage_type_id != register_type_id;
+  const uint32_t storage_id =
+      promoted ? loom_spirv_emit_allocate_id(state) : value_id;
+  loom_spirv_binary_writer_t* writer =
+      loom_spirv_emit_section(state, LOOM_SPIRV_MODULE_SECTION_FUNCTION);
   if (row->opcode == LOOM_SPIRV_OP_LOAD) {
-    const uint32_t operands[] = {type_id, value_id, pointer_id, access_mask,
-                                 alignment};
-    return loom_spirv_emit_aligned_instruction(state, row, operands,
-                                               IREE_ARRAYSIZE(operands));
+    const uint32_t operands[] = {storage_type_id, storage_id, pointer_id,
+                                 access_mask, alignment};
+    IREE_RETURN_IF_ERROR(loom_spirv_emit_aligned_instruction(
+        state, row, operands, IREE_ARRAYSIZE(operands)));
+    if (!promoted) {
+      return iree_ok_status();
+    }
+    const uint32_t convert[] = {register_type_id, value_id, storage_id};
+    return loom_spirv_binary_write_instruction(
+        writer, LOOM_SPIRV_OP_S_CONVERT, convert, IREE_ARRAYSIZE(convert));
   }
-  const uint32_t operands[] = {pointer_id, value_id, access_mask, alignment};
+  if (promoted) {
+    const uint32_t convert[] = {storage_type_id, storage_id, value_id};
+    IREE_RETURN_IF_ERROR(loom_spirv_binary_write_instruction(
+        writer, LOOM_SPIRV_OP_U_CONVERT, convert, IREE_ARRAYSIZE(convert)));
+  }
+  const uint32_t operands[] = {pointer_id, storage_id, access_mask, alignment};
   return loom_spirv_emit_aligned_instruction(state, row, operands,
                                              IREE_ARRAYSIZE(operands));
 }
@@ -218,21 +238,29 @@ iree_status_t loom_spirv_emit_memory_transfer(
     const loom_spirv_module_value_ref_t* value) {
   loom_spirv_binary_writer_t* writer =
       loom_spirv_emit_section(state, LOOM_SPIRV_MODULE_SECTION_FUNCTION);
-  const uint32_t lane_count = pointer->value_type.vector.lane_count;
+  const uint32_t lane_count =
+      pointer->value_type.value_class ==
+              LOOM_SPIRV_VALUE_CLASS_PTR_PHYSICAL_STORAGE_BUFFER
+          ? pointer->value_type.vector.lane_count
+          : 0;
   const uint32_t lane_bytes = row->memory_alignment;
   const loom_spirv_scalar_type_t storage_type = pointer->value_type.scalar_type;
   const loom_spirv_scalar_type_t register_type = value->value_type.scalar_type;
   // Some Vulkan compilers round a narrow vector address down to the packed
   // halfword or word even when Aligned guarantees only component alignment.
   // Preserve the vector transfer whenever that rounding is a no-op.
-  if (pointer->value_type.value_class !=
-          LOOM_SPIRV_VALUE_CLASS_PTR_PHYSICAL_STORAGE_BUFFER ||
-      !lane_count ||
-      (storage_type == register_type &&
-       alignment >= iree_min(4u, lane_count * lane_bytes))) {
-    return loom_spirv_emit_transfer_instruction(state, row, access_mask,
-                                                alignment, pointer->id,
-                                                value->type_id, value->id);
+  if (!lane_count || alignment >= iree_min(4u, lane_count * lane_bytes)) {
+    uint32_t storage_type_id = value->type_id;
+    if (lane_count && storage_type != register_type) {
+      uint32_t scalar_type_id = 0;
+      IREE_RETURN_IF_ERROR(loom_spirv_emit_type_scalar(
+          state->type_context, storage_type, &scalar_type_id));
+      IREE_RETURN_IF_ERROR(loom_spirv_emit_type_vector(
+          state->type_context, scalar_type_id, lane_count, &storage_type_id));
+    }
+    return loom_spirv_emit_transfer(state, row, access_mask, alignment,
+                                    pointer->id, storage_type_id,
+                                    value->type_id, value->id);
   }
 
   uint32_t pointer_type_id = 0;
@@ -260,31 +288,18 @@ iree_status_t loom_spirv_emit_memory_transfer(
     // The low bit is the common power of two of the base and displacement.
     const uint32_t factors = alignment | (lane * lane_bytes);
     const uint32_t lane_alignment = factors & (~factors + 1u);
+    uint32_t lane_id = 0;
     if (row->opcode == LOOM_SPIRV_OP_LOAD) {
-      const uint32_t lane_id = loom_spirv_emit_allocate_id(state);
-      IREE_RETURN_IF_ERROR(loom_spirv_emit_transfer_instruction(
-          state, row, access_mask, lane_alignment, lane_pointer_id,
-          storage_type_id, lane_id));
+      lane_id = loom_spirv_emit_allocate_id(state);
       composite[2 + lane] = lane_id;
-      if (register_type != storage_type) {
-        IREE_RETURN_IF_ERROR(loom_spirv_module_emit_unary_result(
-            state->builder, LOOM_SPIRV_OP_U_CONVERT, register_type_id, lane_id,
-            &composite[2 + lane]));
-      }
     } else {
-      uint32_t lane_id = 0;
       IREE_RETURN_IF_ERROR(loom_spirv_module_emit_binary_result(
           state->builder, LOOM_SPIRV_OP_COMPOSITE_EXTRACT, register_type_id,
           value->id, lane, &lane_id));
-      if (register_type != storage_type) {
-        IREE_RETURN_IF_ERROR(loom_spirv_module_emit_unary_result(
-            state->builder, LOOM_SPIRV_OP_U_CONVERT, storage_type_id, lane_id,
-            &lane_id));
-      }
-      IREE_RETURN_IF_ERROR(loom_spirv_emit_transfer_instruction(
-          state, row, access_mask, lane_alignment, lane_pointer_id,
-          storage_type_id, lane_id));
     }
+    IREE_RETURN_IF_ERROR(loom_spirv_emit_transfer(
+        state, row, access_mask, lane_alignment, lane_pointer_id,
+        storage_type_id, register_type_id, lane_id));
   }
   if (row->opcode == LOOM_SPIRV_OP_LOAD) {
     return loom_spirv_binary_write_instruction(

@@ -137,7 +137,8 @@ func.def @streaming_copy(%input: buffer, %output: buffer) {
 // REQUIRES: spirv-dis, spirv-val
 
 // A byte pair crosses a halfword boundary without Int8 arithmetic. Each
-// volatile access must address its own component. Two halfwords can travel
+// volatile access must address its own component. Aligned byte transfers
+// convert both lanes together. Two native halfwords can also travel
 // together at the word-aligned destination, even with a split source.
 // Every component access participates in the global barrier.
 low.func.def public target<spirv.logical.core> abi(shader_entry_point) @packed_fields(%base: reg<spirv.ptr.storage_buffer>) asm {
@@ -146,6 +147,9 @@ low.func.def public target<spirv.logical.core> abi(shader_entry_point) @packed_f
   %pair = OpLoad.storage_buffer.v2u8<volatile> %bytes
   OpStore.storage_buffer.v2u8<volatile> %bytes, %pair
   %two = OpConstant.offset64 2
+  %aligned = OpPtrAccessChain.storage_buffer.v2u8.byte_offset %base, %two
+  %both = OpLoad.storage_buffer.v2u8<volatile> %aligned {alignment_log2 = 1}
+  OpStore.storage_buffer.v2u8<volatile> %aligned, %both {alignment_log2 = 1}
   %source = OpPtrAccessChain.storage_buffer.v2i16.byte_offset %base, %two
   %halves = OpLoad.storage_buffer.v2i16<non_temporal> %source
   %four = OpConstant.offset64 4
@@ -176,6 +180,8 @@ low.func.def public target<spirv.logical.core> abi(shader_entry_point) @packed_f
                OpName %bytes "bytes"
                OpName %pair "pair"
                OpName %two "two"
+               OpName %aligned "aligned"
+               OpName %both "both"
                OpName %source "source"
                OpName %halves "halves"
                OpName %four "four"
@@ -202,9 +208,8 @@ low.func.def public target<spirv.logical.core> abi(shader_entry_point) @packed_f
       %uchar = OpTypeInt 8 0
     %v2uchar = OpTypeVector %uchar 2
 %_ptr_PhysicalStorageBuffer_v2uchar = OpTypePointer PhysicalStorageBuffer %v2uchar
-       %uint = OpTypeInt 32 0
-     %v2uint = OpTypeVector %uint 2
 %_ptr_PhysicalStorageBuffer_uchar = OpTypePointer PhysicalStorageBuffer %uchar
+       %uint = OpTypeInt 32 0
      %uint_0 = OpConstant %uint 0
      %uint_1 = OpConstant %uint 1
         %two = OpConstant %ulong 2
@@ -222,32 +227,39 @@ low.func.def public target<spirv.logical.core> abi(shader_entry_point) @packed_f
          %20 = OpBitcast %ulong %base
          %21 = OpIAdd %ulong %20 %one
       %bytes = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_v2uchar %21
-         %27 = OpAccessChain %_ptr_PhysicalStorageBuffer_uchar %bytes %uint_0
-         %28 = OpLoad %uchar %27 Volatile|Aligned|NonPrivatePointer 1
-         %29 = OpUConvert %uint %28
-         %31 = OpAccessChain %_ptr_PhysicalStorageBuffer_uchar %bytes %uint_1
-         %32 = OpLoad %uchar %31 Volatile|Aligned|NonPrivatePointer 1
-         %33 = OpUConvert %uint %32
-       %pair = OpCompositeConstruct %v2uint %29 %33
-         %34 = OpAccessChain %_ptr_PhysicalStorageBuffer_uchar %bytes %uint_0
-         %35 = OpCompositeExtract %uint %pair 0
-         %36 = OpUConvert %uchar %35
-               OpStore %34 %36 Volatile|Aligned|NonPrivatePointer 1
-         %37 = OpAccessChain %_ptr_PhysicalStorageBuffer_uchar %bytes %uint_1
-         %38 = OpCompositeExtract %uint %pair 1
-         %39 = OpUConvert %uchar %38
-               OpStore %37 %39 Volatile|Aligned|NonPrivatePointer 1
-         %45 = OpBitcast %ulong %base
-         %46 = OpIAdd %ulong %45 %two
-     %source = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_v2short %46
-         %49 = OpAccessChain %_ptr_PhysicalStorageBuffer_short %source %uint_0
-         %50 = OpLoad %short %49 Aligned|Nontemporal|NonPrivatePointer 2
-         %51 = OpAccessChain %_ptr_PhysicalStorageBuffer_short %source %uint_1
-         %52 = OpLoad %short %51 Aligned|Nontemporal|NonPrivatePointer 2
-     %halves = OpCompositeConstruct %v2short %50 %52
-         %55 = OpBitcast %ulong %base
-         %56 = OpIAdd %ulong %55 %four
-     %target = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_v2short %56
+         %26 = OpAccessChain %_ptr_PhysicalStorageBuffer_uchar %bytes %uint_0
+         %28 = OpLoad %uchar %26 Volatile|Aligned|NonPrivatePointer 1
+         %27 = OpSConvert %int %28
+         %30 = OpAccessChain %_ptr_PhysicalStorageBuffer_uchar %bytes %uint_1
+         %32 = OpLoad %uchar %30 Volatile|Aligned|NonPrivatePointer 1
+         %31 = OpSConvert %int %32
+       %pair = OpCompositeConstruct %v2int %27 %31
+         %33 = OpAccessChain %_ptr_PhysicalStorageBuffer_uchar %bytes %uint_0
+         %34 = OpCompositeExtract %int %pair 0
+         %35 = OpUConvert %uchar %34
+               OpStore %33 %35 Volatile|Aligned|NonPrivatePointer 1
+         %36 = OpAccessChain %_ptr_PhysicalStorageBuffer_uchar %bytes %uint_1
+         %37 = OpCompositeExtract %int %pair 1
+         %38 = OpUConvert %uchar %37
+               OpStore %36 %38 Volatile|Aligned|NonPrivatePointer 1
+         %41 = OpBitcast %ulong %base
+         %42 = OpIAdd %ulong %41 %two
+    %aligned = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_v2uchar %42
+         %44 = OpLoad %v2uchar %aligned Volatile|Aligned|NonPrivatePointer 2
+       %both = OpSConvert %v2int %44
+         %45 = OpUConvert %v2uchar %both
+               OpStore %aligned %45 Volatile|Aligned|NonPrivatePointer 2
+         %50 = OpBitcast %ulong %base
+         %51 = OpIAdd %ulong %50 %two
+     %source = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_v2short %51
+         %54 = OpAccessChain %_ptr_PhysicalStorageBuffer_short %source %uint_0
+         %55 = OpLoad %short %54 Aligned|Nontemporal|NonPrivatePointer 2
+         %56 = OpAccessChain %_ptr_PhysicalStorageBuffer_short %source %uint_1
+         %57 = OpLoad %short %56 Aligned|Nontemporal|NonPrivatePointer 2
+     %halves = OpCompositeConstruct %v2short %55 %57
+         %60 = OpBitcast %ulong %base
+         %61 = OpIAdd %ulong %60 %four
+     %target = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_v2short %61
                OpStore %target %halves Aligned|NonPrivatePointer 4
                OpControlBarrier %uint_2 %uint_2 %uint_24648
                OpReturn

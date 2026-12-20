@@ -6,8 +6,11 @@
 
 """Narrow payload conversions between shader registers and physical storage."""
 
+from collections.abc import Iterator
+
 from loom.dialect.buffer import defs as buffer
 from loom.dialect.scalar import conversion
+from loom.dialect.vector import defs as vector
 from loom.dialect.view import defs as view
 from loom.dsl import Op
 from loom.target.arch.spirv.contracts.descriptor_rule import (
@@ -16,6 +19,7 @@ from loom.target.arch.spirv.contracts.descriptor_rule import (
     emit_descriptor_op,
     logical_core_descriptor,
 )
+from loom.target.arch.spirv.contracts.integer_bits import bit_field_extract
 from loom.target.arch.spirv.contracts.memory import (
     TRANSFER_COORDINATES,
     source_memory_address_feature_guards,
@@ -27,10 +31,11 @@ from loom.target.arch.spirv.contracts.memory import (
     workgroup_carrier_guard,
     workgroup_source_memory,
 )
+from loom.target.arch.spirv.ordinary_vector import NATIVE_ORDINARY_VECTOR_LANE_COUNTS
 from loom.target.arch.spirv.scalar_alu import BYTE_FLOAT_TYPES, HALF_FLOAT_TYPES
 from loom.target.arch.spirv.scalar_memory import (
     STORAGE_BUFFER_BYTE,
-    STORAGE_BUFFER_HALFWORD,
+    STORAGE_PAYLOAD_SCALARS,
     storage_buffer_scalar_by_suffix,
 )
 from loom.target.contracts import (
@@ -44,49 +49,23 @@ from loom.target.contracts import (
     TypePattern,
     ValueAliasRule,
     ValueRef,
+    Vector,
     View,
 )
 
 
-def word_to_i16_emits(
-    source: ValueRef, result: ValueRef
-) -> tuple[EmitDescriptorOp, ...]:
-    descriptor = logical_core_descriptor("spirv.op_s_convert.i32.i16")
-    return (
-        emit_descriptor_op(
-            descriptor=descriptor,
-            operands={"input": source},
-            results={"dst": result},
-            result_types={"dst": Scalar("i16")},
+def halfword_transfer(
+    operation: SourceMemoryOperation, source: ValueRef, result: ValueRef
+) -> EmitDescriptorOp:
+    """Carries the low halfword through a native I16 storage component."""
+    is_load = operation is SourceMemoryOperation.LOAD
+    return emit_descriptor_op(
+        descriptor=logical_core_descriptor(
+            "spirv.op_s_convert.i16.i32" if is_load else "spirv.op_s_convert.i32.i16"
         ),
-    )
-
-
-def i16_to_word_emits(
-    source: ValueRef, result: ValueRef
-) -> tuple[EmitDescriptorOp, ...]:
-    signed_to_unsigned = logical_core_descriptor("spirv.op_bitcast.i16.u16")
-    widen = logical_core_descriptor("spirv.op_u_convert.u16.u32")
-    unsigned_to_signed = logical_core_descriptor("spirv.op_bitcast.u32.i32")
-    return (
-        emit_descriptor_op(
-            descriptor=signed_to_unsigned,
-            operands={"input": source},
-            results={"dst": ValueRef.temporary("unsigned_bits")},
-            result_types={"dst": DescriptorResultType()},
-        ),
-        emit_descriptor_op(
-            descriptor=widen,
-            operands={"input": ValueRef.temporary("unsigned_bits")},
-            results={"dst": ValueRef.temporary("wide_unsigned_bits")},
-            result_types={"dst": DescriptorResultType()},
-        ),
-        emit_descriptor_op(
-            descriptor=unsigned_to_signed,
-            operands={"input": ValueRef.temporary("wide_unsigned_bits")},
-            results={"dst": result},
-            result_types={"dst": Scalar("i32")},
-        ),
+        operands={"input": source},
+        results={"dst": result},
+        result_types=None if is_load else {"dst": Scalar("i16")},
     )
 
 
@@ -100,7 +79,7 @@ def narrow_payload_memory_rules() -> tuple[DescriptorRule, ...]:
     paths = (
         *(
             (
-                types,
+                scalar.source_types,
                 "storage_buffer",
                 scalar,
                 address,
@@ -108,10 +87,7 @@ def narrow_payload_memory_rules() -> tuple[DescriptorRule, ...]:
                 storage_payload_load_emits(scalar, bits, result),
                 (storage_payload_store_emit(scalar, value, bits),),
             )
-            for types, scalar in (
-                (("i16", *HALF_FLOAT_TYPES), STORAGE_BUFFER_HALFWORD),
-                (("i8", *BYTE_FLOAT_TYPES), STORAGE_BUFFER_BYTE),
-            )
+            for scalar in STORAGE_PAYLOAD_SCALARS
             for address in storage_buffer_transfer_addresses(scalar)
         ),
         *(
@@ -121,8 +97,8 @@ def narrow_payload_memory_rules() -> tuple[DescriptorRule, ...]:
                 workgroup_scalar,
                 workgroup_address_materializer(workgroup_scalar, coordinate_type),
                 (workgroup_carrier_guard(workgroup_scalar.suffix),),
-                i16_to_word_emits(bits, result),
-                word_to_i16_emits(value, bits),
+                (halfword_transfer(SourceMemoryOperation.LOAD, bits, result),),
+                (halfword_transfer(SourceMemoryOperation.STORE, value, bits),),
             )
             for coordinate_type in TRANSFER_COORDINATES
         ),
@@ -221,81 +197,130 @@ def _payload_alias(
     )
 
 
-def _payload_conversion(
-    op: Op,
-    input_type: TypePattern,
-    result_type: TypePattern,
-    emits: tuple[EmitDescriptorOp, ...] | list[EmitDescriptorOp],
-) -> DescriptorRule:
-    return DescriptorRule(
-        source_op=op,
-        descriptor=emits[-1].descriptor,
-        guards=(
-            Guard.value_type("input", input_type),
-            Guard.value_type("result", result_type),
-            *descriptor_feature_guards(*(step.descriptor for step in emits)),
-        ),
-        emit=tuple(emits),
-    )
+def _payload_pattern(elements: str | tuple[str, ...], lanes: int) -> TypePattern:
+    return Vector(elements, lanes=lanes) if lanes else Scalar(elements)
 
 
-def narrow_payload_conversion_rules() -> tuple[DescriptorRule | ValueAliasRule, ...]:
-    """Crosses native and word carriers after direct same-width contracts."""
+def _bitcast_rules(lanes: int) -> Iterator[DescriptorRule | ValueAliasRule]:
+    bitcast = vector.vector_bitcast if lanes else conversion.scalar_bitcast
+    if not lanes:
+        # Vector byte bitcasts are part of the ordinary bit-layout rules.
+        byte_payload = Scalar(("i8", *BYTE_FLOAT_TYPES))
+        yield _payload_alias(bitcast, byte_payload, byte_payload)
+
+    # Both ends native was handled by a direct bitcast. At most one end
+    # is still native. Each other value lives in the low half of an i32.
+    half_types = ("i16", *HALF_FLOAT_TYPES)
     source = ValueRef.operand("input")
     result = ValueRef.result("result")
-    byte_payload = Scalar(("i8", *BYTE_FLOAT_TYPES))
-    half_payload = Scalar(("i16", *HALF_FLOAT_TYPES))
-    half_float = Scalar(HALF_FLOAT_TYPES)
-    byte, half, word = Scalar("i8"), Scalar("i16"), Scalar("i32")
-    bitcast, truncate = conversion.scalar_bitcast, conversion.scalar_trunci
-    rules: list[DescriptorRule | ValueAliasRule] = [
-        _payload_alias(bitcast, byte_payload, byte_payload),
-        _payload_conversion(
-            bitcast, half, half_float, i16_to_word_emits(source, result)
-        ),
-        _payload_conversion(
-            bitcast, half_float, half, word_to_i16_emits(source, result)
-        ),
-    ]
-    # Truncation only reinterprets the low bits. An unsigned observer needs
-    # a mask even for values supplied in a full-word launch parameter.
-    both_widths = Scalar(("i8", "i16"))
-    rules.append(_payload_alias(truncate, word, both_widths))
-    for narrow, width in ((byte, 8), (half, 16)):
-        recipe = IntegerRecipe(32, 1)
-        recipe.emit(
-            "bitwise_and.i32",
-            {"lhs": source, "rhs": recipe.constant((1 << width) - 1)},
-            result=result,
+    for element in half_types:
+        native = _payload_pattern(element, lanes)
+        promoted = _payload_pattern(tuple(t for t in half_types if t != element), lanes)
+        to_word = IntegerRecipe(32, max(1, lanes))
+        from_word = IntegerRecipe(32, max(1, lanes))
+        if element == "i16":
+            to_word.signed_convert(source, 16, 32, result=result)
+            from_word.signed_convert(source, 32, 16, result=result)
+        else:
+            # A pair of native half lanes exposes the low encoding even
+            # without integer halfword arithmetic.
+            to_word.import_float_bits(source, element, 16, result=result)
+            from_word.export_float_bits(source, element, 16)
+        yield to_word.rule(
+            bitcast,
+            Guard.value_type("input", native),
+            Guard.value_type("result", promoted),
         )
-        rules.append(
-            _payload_conversion(conversion.scalar_extui, narrow, word, recipe.emits)
+        yield from_word.rule(
+            bitcast,
+            Guard.value_type("input", promoted),
+            Guard.value_type("result", native),
         )
+    half_payload = _payload_pattern(half_types, lanes)
+    yield _payload_alias(bitcast, half_payload, half_payload)
 
-    # Convert whichever end of a truncation has a native register. A pair of
-    # word registers already carries the low byte in the same position.
-    for logical_input, logical_result, descriptor in (
-        (half, byte, "s_convert.i16.i32"),
-        (half, byte, "s_convert.i32.i8"),
-        (Scalar("i64"), both_widths, "s_convert.i64.i32"),
+
+def _truncation_rules(lanes: int) -> Iterator[DescriptorRule | ValueAliasRule]:
+    op = vector.vector_trunci if lanes else conversion.scalar_trunci
+    byte = _payload_pattern("i8", lanes)
+    half = _payload_pattern("i16", lanes)
+    narrow = _payload_pattern(("i8", "i16"), lanes)
+    # Keep the low payload where it is unless the register width changes.
+    yield _payload_alias(op, _payload_pattern("i32", lanes), narrow)
+    for source, target, input_bits, output_bits in (
+        (half, byte, 16, 32),
+        (half, byte, 32, 8),
+        (_payload_pattern("i64", lanes), narrow, 64, 32),
     ):
-        recipe = IntegerRecipe(32, 1)
-        recipe.emit(descriptor, {"input": source}, result=result)
-        rules.append(
-            _payload_conversion(truncate, logical_input, logical_result, recipe.emits)
+        recipe = IntegerRecipe(32, max(1, lanes))
+        recipe.signed_convert(
+            ValueRef.operand("input"),
+            input_bits,
+            output_bits,
+            result=ValueRef.result("result"),
         )
-    rules.append(_payload_alias(truncate, half, byte))
+        yield recipe.rule(
+            op,
+            Guard.value_type("input", source),
+            Guard.value_type("result", target),
+            report_key="promoted_integer_cast",
+        )
+    yield _payload_alias(op, half, byte)
 
-    for element in HALF_FLOAT_TYPES:
-        # When only one end is native, a pair of native half lanes
-        # exposes its low 16 bits in one word. This works independently
-        # of Int16, Float16, and BFloat16TypeKHR.
-        other = Scalar(tuple(t for t in half_payload.elements if t != element))
-        recipe = IntegerRecipe(32, 1)
-        recipe.import_float_bits(source, element, 16, result=result)
-        rules.append(_payload_conversion(bitcast, Scalar(element), other, recipe.emits))
-        recipe = IntegerRecipe(32, 1)
-        recipe.export_float_bits(source, element, 16)
-        rules.append(_payload_conversion(bitcast, other, Scalar(element), recipe.emits))
-    rules.append(_payload_alias(bitcast, half_payload, half_payload))
-    return tuple(rules)
+
+def _extension_rules(lanes: int, *, signed: bool) -> Iterator[DescriptorRule]:
+    if lanes:
+        op = vector.vector_extsi if signed else vector.vector_extui
+        # Try native endpoints before the shared word. The i8 -> i16
+        # conversion can have either, both, or neither width in registers.
+        paths = (
+            (8, 8, ("i16",), 32),
+            (8, 32, ("i16",), 16),
+            (8, 32, ("i16", "i32"), 32),
+            (16, 32, ("i32",), 32),
+            (8, 32, ("i64",), 64),
+            (16, 32, ("i64",), 64),
+        )
+    else:
+        # Scalar legalization composes signed extensions from the unsigned
+        # word. Keep sign normalization visible to affine address analysis,
+        # which cancels lossless casts back to their narrow operands.
+        op = conversion.scalar_extui
+        paths = ((8, 32, ("i32",), 32), (16, 32, ("i32",), 32))
+    for width, input_bits, destinations, output_bits in paths:
+        recipe = IntegerRecipe(32, max(1, lanes))
+        value = ValueRef.operand("input")
+        result = ValueRef.result("result")
+        word_result = result if output_bits == 32 else None
+        if input_bits != 32:
+            value = recipe.signed_convert(
+                value, input_bits, 32, result=word_result if signed else None
+            )
+        if not signed:
+            value = recipe.binary(
+                "bitwise_and",
+                value,
+                recipe.constant((1 << width) - 1),
+                result=word_result,
+            )
+        elif input_bits == 32:
+            value = bit_field_extract(recipe, "s", value, 0, width, result=word_result)
+        if output_bits != 32:
+            # The unsigned payload fits in a positive signed word.
+            recipe.signed_convert(value, 32, output_bits, result=result)
+        yield recipe.rule(
+            op,
+            Guard.value_type("input", _payload_pattern(f"i{width}", lanes)),
+            Guard.value_type("result", _payload_pattern(destinations, lanes)),
+            report_key="promoted_integer_cast",
+        )
+
+
+def narrow_payload_conversion_rules() -> Iterator[DescriptorRule | ValueAliasRule]:
+    """Crosses native and promoted carriers after all direct typed rules."""
+    for lanes in (0, 1, *NATIVE_ORDINARY_VECTOR_LANE_COUNTS):
+        yield from _bitcast_rules(lanes)
+        yield from _truncation_rules(lanes)
+        yield from _extension_rules(lanes, signed=False)
+        if lanes:
+            yield from _extension_rules(lanes, signed=True)

@@ -188,6 +188,7 @@ from loom.target.arch.spirv.scalar_memory import (
     STORAGE_BUFFER_ADDRESS_CASTS,
     STORAGE_BUFFER_BYTE,
     STORAGE_BUFFER_SCALARS,
+    STORAGE_PAYLOAD_VECTORS,
     StorageBufferScalar,
     StorageBufferType,
     StorageBufferVector,
@@ -1335,7 +1336,6 @@ def _conversion_rules() -> tuple[DescriptorRule | ValueAliasRule, ...]:
         for scalar in SIGNED_INTEGER_SCALAR_ALU_TYPES
     )
     rules.extend(boolean_to_integer_rules())
-    rules.extend(narrow_payload_conversion_rules())
     return tuple(rules)
 
 
@@ -1429,6 +1429,9 @@ SPIRV_LOGICAL_CORE_CONTRACT_FRAGMENT = ContractFragment(
         *rotation_rules(),
         *integer_dot_rules(),
         *SPIRV_ORDINARY_VECTOR_CONTRACT_CASES,
+        # Direct scalar and vector bitcasts and native integer casts take
+        # precedence over the shared word used for unsupported narrow types.
+        *narrow_payload_conversion_rules(),
         # Native constants precede integer payload alternatives.
         *(
             _float_payload_constant_rule(
@@ -1503,9 +1506,12 @@ SPIRV_LOGICAL_CORE_CONTRACT_FRAGMENT = ContractFragment(
         *packed_vector_storage_rules(),
         *(
             rule
-            for packet in NATIVE_STORAGE_BUFFER_VECTORS
+            for packet in (*NATIVE_STORAGE_BUFFER_VECTORS, *STORAGE_PAYLOAD_VECTORS)
             for rule in _storage_transfer_rules(packet)
         ),
+        # Manually split and join words only when neither the register nor
+        # the storage type can transfer the packet directly.
+        *packed_vector_storage_rules(word_payloads=True),
         # Memory spaces make these families disjoint. Ordinary device accesses
         # need not consider private-cell decompositions before their own rules.
         *private_memory_rules(),
