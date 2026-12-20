@@ -21,23 +21,13 @@
 #include "loom/util/fact_origin.h"
 #include "loom/util/fact_vector_partition.h"
 
-// Limit the number of statically emitted packet operations per component.
-// A terminal can consume a larger expression with a single packet loop.
-#define LOOM_VECTOR_COMPONENT_PACKET_OP_LIMIT 64u
 #define LOOM_VECTOR_COMPONENT_MEMBER_LIMIT \
-  (LOOM_VECTOR_COMPONENT_PACKET_OP_LIMIT / 2u)
+  (LOOM_VECTOR_PACKET_STATIC_OP_LIMIT / 2u)
 
 typedef enum loom_vector_component_candidate_scope_e {
   LOOM_VECTOR_COMPONENT_CANDIDATE_SCOPE_REJECTED_ROOTS = 0,
   LOOM_VECTOR_COMPONENT_CANDIDATE_SCOPE_LEGAL_PRODUCERS = 1,
 } loom_vector_component_candidate_scope_t;
-
-static uint32_t loom_vector_component_expansion_op_limit(
-    const loom_target_vector_packet_policy_t* policy) {
-  return policy->maximum_component_expansion_op_count != 0
-             ? policy->maximum_component_expansion_op_count
-             : LOOM_VECTOR_COMPONENT_PACKET_OP_LIMIT;
-}
 
 // Keep widths whose static expansion fits one component. Applying this before
 // union preserves the opportunity to select each smaller group independently.
@@ -525,7 +515,7 @@ static iree_status_t loom_vector_component_classify_candidates(
         plan->context, record->op, record->lane_count, &record->candidate_bits,
         &record->producer_closure_candidate_bits));
     if (!authored_legal && !record->candidate_bits) {
-      loom_vector_component_select_computation_store(plan, record);
+      loom_vector_component_select_computation(plan, record_index);
     }
   }
   return iree_ok_status();
@@ -1916,7 +1906,7 @@ iree_status_t loom_vector_component_packet_legalize(
       .context = context,
       .callbacks = callbacks,
       .record_capacity = record_capacity,
-      .first_computation_store_index = LOOM_VECTOR_COMPONENT_INDEX_INVALID,
+      .first_computation_terminal = LOOM_VECTOR_COMPONENT_INDEX_INVALID,
   };
   IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
       context->arena, definition_count, sizeof(*plan->value_record_indices),
@@ -1960,10 +1950,9 @@ iree_status_t loom_vector_component_packet_legalize(
   }
   IREE_RETURN_IF_ERROR(loom_vector_component_classify_candidates(
       plan, LOOM_VECTOR_COMPONENT_CANDIDATE_SCOPE_REJECTED_ROOTS));
-  if (plan->first_computation_store_index !=
-      LOOM_VECTOR_COMPONENT_INDEX_INVALID) {
+  if (plan->first_computation_terminal != LOOM_VECTOR_COMPONENT_INDEX_INVALID) {
     IREE_RETURN_IF_ERROR(
-        loom_vector_component_partition_stores(plan, out_rewritten_op_count));
+        loom_vector_component_rewrite_terminals(plan, out_rewritten_op_count));
     if (*out_rewritten_op_count) {
       // The next worklist plans the new packets against fresh source facts.
       return iree_ok_status();

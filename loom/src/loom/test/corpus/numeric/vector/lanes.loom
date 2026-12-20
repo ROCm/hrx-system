@@ -361,6 +361,36 @@ check.scenario @overlapping_sums_values {
   check.return
 }
 
+// The sum itself lands past both inputs. Its header overwrites the last
+// element of the second input, so only the first read can cross that store.
+func.def @sum_with_overlapping_header(%data: buffer) {
+  %start = index.constant 0 : offset
+  %middle = index.constant 384 : offset
+  %header = index.constant 764 : offset
+  %a = buffer.view %data[%start] : buffer -> view<96xi32>
+  %b = buffer.view %data[%middle] : buffer -> view<96xi32>
+  %out = buffer.view %data[%header] : buffer -> view<97xi32>
+  %first = scalar.constant 94 : i32
+  %x = vector.load %a[0] : view<96xi32> -> vector<96xi32>
+  %y = vector.load %b[0] : view<96xi32> -> vector<96xi32>
+  view.store %first, %out[0] : i32, view<97xi32>
+  %sum = vector.addi %x, %y : vector<96xi32>
+  vector.store %sum, %out[1] : vector<96xi32>, view<97xi32>
+  func.return
+}
+
+check.scenario @sum_with_overlapping_header_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %data = check.generate.iota offset(0) step(1) : tensor<288xi32>
+    %result = check.tensor.view %data offset(764) : tensor<288xi32> -> tensor<97xi32>
+    %expected = check.generate.iota offset(94) step(2) : tensor<97xi32>
+    check.compare<@sum_with_overlapping_header>(%data) : (tensor<288xi32>) -> () {
+      check.expect.bitwise actual(%result) expected(%expected) : tensor<97xi32>
+    }
+  }
+  check.return
+}
+
 // Storing the trailing bytes first overwrites words in the leading window.
 // The incomplete final packet must also preserve the three untouched bytes.
 func.def @compact_windows(%data: buffer) {

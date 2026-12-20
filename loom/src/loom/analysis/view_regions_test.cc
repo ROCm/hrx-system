@@ -1572,6 +1572,10 @@ TEST_F(ViewRegionsTest, ProvesCarrierSafeSymbolicOffsetCancellation) {
             raw_base_offset);
   EXPECT_EQ(second_region->begin_byte_offset.constant, 64);
 
+  EXPECT_TRUE(loom_view_region_intervals_are_disjoint(&table, first_region,
+                                                      second_region));
+  EXPECT_TRUE(loom_view_region_intervals_are_disjoint(&table, second_region,
+                                                      first_region));
   bool no_overlap = false;
   IREE_ASSERT_OK(loom_view_regions_prove_no_overlap(
       &table, first_region, second_region, &no_overlap));
@@ -1624,6 +1628,8 @@ TEST_F(ViewRegionsTest, ProvesDisjointnessAcrossPotentialOffsetWrap) {
   // Linear order is unavailable across the wrap boundary, but the retained
   // carrier congruence still proves that two 64-byte regions separated by 64
   // bytes cannot overlap.
+  EXPECT_TRUE(loom_view_region_intervals_are_disjoint(&table, first_region,
+                                                      second_region));
   EXPECT_TRUE(no_overlap);
 }
 
@@ -1664,6 +1670,10 @@ TEST_F(ViewRegionsTest, KeepsOverlappingAndDifferentRootViewsConservative) {
   IREE_ASSERT_OK(loom_view_region_table_get(
       &table, loom_buffer_view_result(other_root_view_op), &other_root_region));
 
+  EXPECT_FALSE(loom_view_region_intervals_are_disjoint(&table, first_region,
+                                                       overlapping_region));
+  EXPECT_FALSE(loom_view_region_intervals_are_disjoint(&table, first_region,
+                                                       other_root_region));
   bool no_overlap = true;
   IREE_ASSERT_OK(loom_view_regions_prove_no_overlap(
       &table, first_region, overlapping_region, &no_overlap));

@@ -242,3 +242,68 @@ low.func.def target<test.low.core>(@target) @preserve_shared_factor(%left: reg<t
 // ----
 spills: 0
 materialized traffic: stores=0 reloads=0
+
+// ====
+
+// Both orders recreate at least 8 bytes. Source order trades 8 more bytes
+// of definitions for an 8-byte spill estimate, down from 12. Repairing that
+// order fits both branches in registers and eliminates the store and reload.
+// RUN: emit low-allocation-query @shared_replay strategy=resource-stall spill-free=compare-traffic spill-count
+
+test.target<low_core> @target
+
+low.func.def target<test.low.core>(@target) @shared_replay(%left: reg<test.spillable.explicit32>, %right: reg<test.spillable.explicit32>) -> (reg<test.spillable.explicit32>) asm {
+  %scale = test.const.issued.i32 5
+  %factor = test.rematerialize.spillable.explicit32 %scale
+  %offset = test.const.issued.i32 7
+  %bias = test.rematerialize.spillable.explicit32 %offset
+  %base = test.rematerialize.pair.explicit32.spillable %factor, %left
+  %start = test.rematerialize.pair.explicit32.spillable %left, %bias
+  %right_scale = test.rematerialize.pair.explicit32.spillable %right, %factor
+  %right_bias = test.rematerialize.pair.explicit32.spillable %bias, %base
+  %right_step = test.rematerialize.pair.explicit32.spillable %right_bias, %right_scale
+  %left_bias = test.rematerialize.pair.explicit32.spillable %base, %bias
+  %left_scale = test.rematerialize.pair.explicit32.spillable %left, %factor
+  %left_step = test.rematerialize.pair.explicit32.spillable %left_bias, %left_scale
+  %partial = test.rematerialize.pair.explicit32.spillable %start, %right_step
+  %result = test.rematerialize.pair.explicit32.spillable %partial, %left_step
+  return %result
+}
+
+// ----
+spills: 0
+materialized traffic: stores=0 reloads=0
+
+// ====
+
+// Source order again trades 8 more bytes of definitions for 4 fewer bytes
+// of transfers. Here both orders already recreate at least 16 bytes, more
+// than either transfer estimate. The issue order displaces two values
+// instead of three. Repairing it fits both branches in registers.
+// RUN: emit low-allocation-query @fewer_displacements strategy=resource-stall spill-free=compare-traffic spill-count
+
+test.target<low_core> @target
+
+low.func.def target<test.low.core>(@target) @fewer_displacements(%left: reg<test.spillable.explicit32>, %right: reg<test.spillable.explicit32>) -> (reg<test.spillable.explicit32>) asm {
+  %scale = test.const.issued.i32 5
+  %factor = test.rematerialize.spillable.explicit32 %scale
+  %offset = test.const.issued.i32 7
+  %bias = test.rematerialize.spillable.explicit32 %offset
+  %right_base = test.rematerialize.pair.explicit32.spillable %right, %bias
+  %left_base = test.rematerialize.pair.explicit32.spillable %left, %bias
+  %constant_base = test.rematerialize.pair.explicit32.spillable %factor, %bias
+  %pair = test.rematerialize.pair.explicit32.spillable %left_base, %right_base
+  %right_step = test.rematerialize.pair.explicit32.spillable %pair, %right_base
+  %constant_step = test.rematerialize.pair.explicit32.spillable %constant_base, %bias
+  %left_step = test.rematerialize.pair.explicit32.spillable %left_base, %bias
+  %constant_scale = test.rematerialize.pair.explicit32.spillable %constant_step, %factor
+  %left_scale = test.rematerialize.pair.explicit32.spillable %left, %factor
+  %first = test.rematerialize.pair.explicit32.spillable %right_step, %left_step
+  %second = test.rematerialize.pair.explicit32.spillable %constant_scale, %left_scale
+  %result = test.rematerialize.pair.explicit32.spillable %first, %second
+  return %result
+}
+
+// ----
+spills: 0
+materialized traffic: stores=0 reloads=0

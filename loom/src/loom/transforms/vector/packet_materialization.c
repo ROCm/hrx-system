@@ -869,10 +869,11 @@ static iree_status_t loom_vector_packet_capture_reads(
     loom_vector_packetization_t* packetization,
     const loom_vector_packet_shape_t* shape,
     loom_vector_packetized_value_t* value, uint32_t base, uint32_t count,
+    const loom_vector_packet_slice_t* slices,
     loom_vector_packet_value_t* inputs) {
   for (uint32_t i = 0; i < count; ++i) {
     const loom_vector_packet_slice_t slice =
-        loom_vector_packet_static_slice(shape, base + i);
+        slices ? slices[i] : loom_vector_packet_static_slice(shape, base + i);
     IREE_RETURN_IF_ERROR(
         loom_vector_packet_materialize_value(packetization, &slice, value));
     inputs[i] = value->packet;
@@ -880,10 +881,48 @@ static iree_status_t loom_vector_packet_capture_reads(
   return iree_ok_status();
 }
 
-// Capture only final results. For a closed graph, issue each group of reads
-// at the first use of an input and retire the other producers packet by
-// packet. The capture budget bounds both the total number of input packets
-// and the number of lanes of any one input that may need split transfers.
+// At the first use of each input, read its entire group of adjacent
+// packets. Retire computations in packet order, retaining only results.
+iree_status_t loom_vector_packet_capture_group(
+    loom_vector_packetization_t* packetization,
+    const loom_vector_packetized_value_t* root,
+    const loom_vector_packet_shape_t* shape, uint32_t base, uint32_t count,
+    const loom_vector_packet_slice_t* slices,
+    loom_vector_packet_value_t* results) {
+  loom_vector_packet_value_t inputs[LOOM_VECTOR_PACKET_STATIC_OP_LIMIT];
+  for (uint32_t i = 0; i < count; ++i) {
+    const loom_vector_packet_slice_t slice =
+        slices ? slices[i] : loom_vector_packet_static_slice(shape, base + i);
+    const bool same_width =
+        base + i != 0 && slice.lane_count == shape->chunk_lane_count;
+    loom_vector_packet_value_t* input = inputs;
+    for (uint32_t v = 0; v < packetization->value_count; ++v) {
+      loom_vector_packetized_value_t* value = &packetization->values[v];
+      const loom_vector_packet_source_action_t action = value->source_action;
+      // A full-width splat dominates every later packet of that width.
+      if (same_width &&
+          (action == LOOM_VECTOR_PACKET_SOURCE_ACTION_LITERAL_SPLAT ||
+           action == LOOM_VECTOR_PACKET_SOURCE_ACTION_SPLAT)) {
+        continue;
+      }
+      if (count > 1 && action == LOOM_VECTOR_PACKET_SOURCE_ACTION_MEMORY_LOAD) {
+        if (i == 0) {
+          IREE_RETURN_IF_ERROR(loom_vector_packet_capture_reads(
+              packetization, shape, value, base, count, slices, input));
+        }
+        value->packet = input[i];
+        input += count;
+      } else {
+        IREE_RETURN_IF_ERROR(
+            loom_vector_packet_materialize_value(packetization, &slice, value));
+      }
+    }
+    results[i] = root->packet;
+  }
+  return iree_ok_status();
+}
+
+// Budget the complete snapshot and the temporary reads of each group.
 static iree_status_t loom_vector_packet_capture_results(
     loom_vector_packetization_t* packetization,
     const loom_vector_packet_shape_t* shape, loom_value_id_t source,
@@ -891,7 +930,6 @@ static iree_status_t loom_vector_packet_capture_results(
   const uint32_t read_count = packetization->streamed_load_count;
   const uint32_t capacity =
       loom_vector_packet_capture_group_capacity(packetization, shape);
-  loom_vector_packet_value_t inputs[LOOM_VECTOR_PACKET_STATIC_OP_LIMIT];
   const loom_vector_packetized_value_t* root =
       loom_vector_packet_find(packetization, source);
   const uint32_t budget =
@@ -903,36 +941,9 @@ static iree_status_t loom_vector_packet_capture_results(
     if (count * read_count > budget - base) {
       count = iree_min(count, LOOM_VECTOR_PACKET_TRANSFER_GROUP_LIMIT);
     }
-    for (uint32_t i = 0; i < count; ++i) {
-      const loom_vector_packet_slice_t slice =
-          loom_vector_packet_static_slice(shape, base + i);
-      const bool same_width =
-          base + i != 0 && slice.lane_count == shape->chunk_lane_count;
-      loom_vector_packet_value_t* input = inputs;
-      for (uint32_t v = 0; v < packetization->value_count; ++v) {
-        loom_vector_packetized_value_t* value = &packetization->values[v];
-        const loom_vector_packet_source_action_t action = value->source_action;
-        // A full-width splat dominates every later packet of that width.
-        if (same_width &&
-            (action == LOOM_VECTOR_PACKET_SOURCE_ACTION_LITERAL_SPLAT ||
-             action == LOOM_VECTOR_PACKET_SOURCE_ACTION_SPLAT)) {
-          continue;
-        }
-        if (count > 1 &&
-            action == LOOM_VECTOR_PACKET_SOURCE_ACTION_MEMORY_LOAD) {
-          if (i == 0) {
-            IREE_RETURN_IF_ERROR(loom_vector_packet_capture_reads(
-                packetization, shape, value, base, count, input));
-          }
-          value->packet = input[i];
-          input += count;
-        } else {
-          IREE_RETURN_IF_ERROR(loom_vector_packet_materialize_value(
-              packetization, &slice, value));
-        }
-      }
-      results[base + i] = root->packet;
-    }
+    IREE_RETURN_IF_ERROR(loom_vector_packet_capture_group(
+        packetization, root, shape, base, count, /*slices=*/NULL,
+        &results[base]));
     base += count;
   }
   return iree_ok_status();

@@ -653,6 +653,29 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @signed_unsi
 
 aie4.target<core> @core
 
+// Bit 31 of a positive folded factor must keep its unsigned weight.
+func.def target(@core) @literal_word_product(%lanes: vector<8xi32>) -> (vector<8xi64>) {
+  %signed = vector.extsi %lanes : vector<8xi32> to vector<8xi64>
+  %factor = vector.splati 2147483649 : vector<8xi64>
+  %product = vector.muli %signed, %factor : vector<8xi64>
+  func.return %product : vector<8xi64>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @literal_word_product(%lanes: reg<aie4.x>) -> (reg<aie4.x>) asm {
+  %7 = mov.r.long -2147483647
+  %8 = vbroadcast.32.x %7
+  %9 = mov.rv8 536
+  %10 = mov.vecsat 0
+  %11 = vmul.i %lanes, %8, %9, %10
+  %product = slice %11[0] : reg<aie4.x x2> -> reg<aie4.x>
+  return %product
+}
+
+// ====
+
+aie4.target<core> @core
+
 // Project the low words of the native product without an indexed loop.
 func.def target(@core) @wrapping_word_product(%lhs: vector<16xi32>, %rhs: vector<16xi32>) -> (vector<16xi32>) {
   %wrapped = vector.muli %lhs, %rhs : vector<16xi32>

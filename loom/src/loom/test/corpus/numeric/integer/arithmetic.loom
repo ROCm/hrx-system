@@ -234,6 +234,32 @@ func.def @widening_products(%input: buffer, %wide: buffer, %words: buffer) {
   func.return
 }
 
+// A scalar and a folded literal can each supply one port of a widening
+// product. A factor with bit 32 set must retain its high word on every lane.
+func.def @scaled_word_products(%input: buffer, %output: buffer) {
+  %src, %dst = buffer.assume.noalias %input, %output : buffer, buffer
+  %base = index.constant 0 : offset
+  %inputs = buffer.view %src[%base] : buffer -> view<32xi32>
+  %products = buffer.view %dst[%base] : buffer -> view<56xi64>
+  %lanes = vector.load %inputs[0] : view<32xi32> -> vector<16xi32>
+  %signed = vector.extsi %lanes : vector<16xi32> to vector<16xi64>
+  %unsigned = vector.extui %lanes : vector<16xi32> to vector<16xi64>
+  %word = view.load %inputs[15] : view<32xi32> -> i32
+  %scalar = scalar.extsi %word : i32 to i64
+  %scale = vector.splat %scalar : vector<16xi64>
+  %factor = vector.splati 2147483649 : vector<16xi64>
+  %first = vector.muli %scale, %unsigned : vector<16xi64>
+  %second = vector.muli %signed, %factor : vector<16xi64>
+  vector.store %first, %products[0] : vector<16xi64>, view<56xi64>
+  vector.store %second, %products[16] : vector<16xi64>, view<56xi64>
+  %tail = vector.load %inputs[0] : view<32xi32> -> vector<17xi32>
+  %values = vector.extsi %tail : vector<17xi32> to vector<17xi64>
+  %outside = vector.splati 4294967297 : vector<17xi64>
+  %full = vector.muli %outside, %values : vector<17xi64>
+  vector.store %full, %products[32] : vector<17xi64>, view<56xi64>
+  func.return
+}
+
 // The first store into a shifted window must not clobber a later input.
 func.def @shifted_squares(%storage: buffer) {
   %base = index.constant 0 : offset
@@ -324,6 +350,15 @@ check.scenario @widening_product_values {
     check.compare<@widening_products>(%input, %wide, %words) : (tensor<32xi32>, tensor<56xi64>, tensor<64xi32>) -> () {
       check.expect.bitwise actual(%wide) expected(%wide) : tensor<56xi64>
       check.expect.bitwise actual(%words) expected(%words) : tensor<64xi32>
+    }
+  }
+  check.trial[4](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %input = check.generate.random.uniform seed(%seed) range(-2147483648 to 2147483647) : tensor<32xi32>
+    check.generate<@product_boundaries>(%input) : (tensor<32xi32>) -> ()
+    %wide = check.generate.fill value(-123) : tensor<56xi64>
+    check.compare<@scaled_word_products>(%input, %wide) : (tensor<32xi32>, tensor<56xi64>) -> () {
+      check.expect.bitwise actual(%wide) expected(%wide) : tensor<56xi64>
     }
   }
   check.trial[2](%trial: index, %entropy: check.entropy) {

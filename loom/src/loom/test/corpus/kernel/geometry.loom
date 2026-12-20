@@ -196,3 +196,59 @@ check.scenario @scaled_workgroup_z_values {
   }
   check.return
 }
+
+// Each invocation adds the second half of its row into the first. The
+// workgroup Y coordinate can wrap around the seven complete 16-lane groups.
+// A short last packet and untouched row padding distinguish the boundaries.
+kernel.def @independent_rows() {
+  %unit = index.constant 1 : index
+  %threads = index.constant 2 : index
+  %groups = index.constant 16 : index
+  kernel.launch.config workgroups(%unit, %groups, %unit) workgroup_size(%threads, %unit, %unit) : index
+} launch(%data: buffer) {
+  %group = kernel.workgroup.id<y> : index
+  %item = kernel.workitem.id<x> : index
+  %width = kernel.workgroup.size<x> : index
+  %row = index.madd %group, %width, %item : index
+  %pitch = index.constant 1024 : offset
+  %base = index.scale %row, %pitch : index, offset -> offset
+  %half = index.constant 512 : offset
+  %other = index.add %base, %half : offset
+  %left = buffer.view %data[%base] : buffer -> view<128xi32>
+  %right = buffer.view %data[%other] : buffer -> view<128xi32>
+  %x = vector.load %left[0] : view<128xi32> -> vector<125xi32>
+  %y = vector.load %right[0] : view<128xi32> -> vector<125xi32>
+  %sum = vector.addi %x, %y : vector<125xi32>
+  vector.store %sum, %left[0] : vector<125xi32>, view<128xi32>
+  kernel.return
+}
+
+func.def @independent_rows_oracle(%data: buffer) {
+  %base = index.constant 0 : offset
+  %begin = index.constant 0 : index
+  %rows = index.constant 32 : index
+  %width = index.constant 125 : index
+  %half = index.constant 128 : index
+  %step = index.constant 1 : index
+  %view = buffer.view %data[%base] : buffer -> view<32x256xi32>
+  scf.for %row = [%begin to %rows step %step] {
+    scf.for %i = [%begin to %width step %step] {
+      %j = index.add %i, %half : index
+      %x = view.load %view[%row, %i] : view<32x256xi32> -> i32
+      %y = view.load %view[%row, %j] : view<32x256xi32> -> i32
+      %sum = scalar.addi %x, %y : i32
+      view.store %sum, %view[%row, %i] : i32, view<32x256xi32>
+    }
+  }
+  func.return
+}
+
+check.scenario @independent_rows_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %data = check.generate.iota offset(1) step(1) : tensor<8192xi32>
+    check.compare<@independent_rows, @independent_rows_oracle>(%data) : (tensor<8192xi32>) -> () {
+      check.expect.bitwise actual(%data) expected(%data) : tensor<8192xi32>
+    }
+  }
+  check.return
+}

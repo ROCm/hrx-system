@@ -2212,6 +2212,34 @@ bool loom_view_region_observations_are_nonconflicting(
              left->region->restrict_access, right->region->restrict_access);
 }
 
+// Periodic placement can separate intervals without fixing their order.
+// Overlap requires right.begin - left.begin in [1-right.length, left.length-1].
+static bool loom_view_region_fixed_intervals_are_disjoint(
+    const loom_view_region_table_t* table, const loom_view_region_t* left,
+    const loom_view_region_t* right) {
+  return loom_symbolic_expr_is_constant(&left->byte_length) &&
+         loom_symbolic_expr_is_constant(&right->byte_length) &&
+         left->byte_length.constant > 0 && right->byte_length.constant > 0 &&
+         loom_symbolic_congruence_prove_difference_outside_interval(
+             table->expression_context, &right->begin_byte_offset,
+             &left->begin_byte_offset, 1 - right->byte_length.constant,
+             left->byte_length.constant - 1);
+}
+
+bool loom_view_region_intervals_are_disjoint(
+    const loom_view_region_table_t* table, const loom_view_region_t* left,
+    const loom_view_region_t* right) {
+  if (left->byte_origin_value_id == LOOM_VALUE_ID_INVALID ||
+      left->byte_origin_value_id != right->byte_origin_value_id) {
+    return false;
+  }
+  return left->end_byte_offset.facts.range_hi <=
+             right->begin_byte_offset.facts.range_lo ||
+         right->end_byte_offset.facts.range_hi <=
+             left->begin_byte_offset.facts.range_lo ||
+         loom_view_region_fixed_intervals_are_disjoint(table, left, right);
+}
+
 iree_status_t loom_view_regions_prove_no_overlap(
     loom_view_region_table_t* table, const loom_view_region_t* left_region,
     const loom_view_region_t* right_region, bool* out_no_overlap) {
@@ -2238,22 +2266,9 @@ iree_status_t loom_view_regions_prove_no_overlap(
   IREE_RETURN_IF_ERROR(loom_symbolic_expr_prove_le(
       table->expression_context, &right_region->end_byte_offset,
       &left_region->begin_byte_offset, &proof));
-  if (proof == LOOM_SYMBOLIC_PROOF_TRUE) {
-    *out_no_overlap = true;
-  } else if (loom_symbolic_expr_is_constant(&left_region->byte_length) &&
-             loom_symbolic_expr_is_constant(&right_region->byte_length) &&
-             left_region->byte_length.constant > 0 &&
-             right_region->byte_length.constant > 0) {
-    // Periodic placement can separate intervals without fixing their order:
-    // complementary banks exchange positions on each iteration. Overlap would
-    // require right.begin-left.begin in [1-right.length, left.length-1].
-    *out_no_overlap =
-        loom_symbolic_congruence_prove_difference_outside_interval(
-            table->expression_context, &right_region->begin_byte_offset,
-            &left_region->begin_byte_offset,
-            1 - right_region->byte_length.constant,
-            left_region->byte_length.constant - 1);
-  }
+  *out_no_overlap = proof == LOOM_SYMBOLIC_PROOF_TRUE ||
+                    loom_view_region_fixed_intervals_are_disjoint(
+                        table, left_region, right_region);
   return iree_ok_status();
 }
 

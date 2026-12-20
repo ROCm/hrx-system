@@ -1032,3 +1032,48 @@ func.def target(@core) @mxfp8_group(%payload: vector<32xf8E4M3>, %scale: vector<
 
 // ----
 CHECK: * = vmul.f32 *
+
+// ====
+
+// RUN: pass target=amd.xdna.aie4:core target-legalize{mode=eager},canonicalize,dce
+
+// Eager legalization streams the disjoint store in 16-lane packets. The
+// returned sum stays whole until final legalization knows all its uses.
+func.def @product_widths(%data: view<64xf32>, %a: vector<32xf32>, %c: vector<32xf32>) -> (vector<32xf32>) {
+  %x = vector.load %data[0] : view<64xf32> -> vector<32xf32>
+  %addend = vector.splatf -0.0 : vector<32xf32>
+  %product = vector.fmaf %x, %x, %addend : vector<32xf32>
+  vector.store %product, %data[32] : vector<32xf32>, view<64xf32>
+  %sum = vector.fmaf %a, %a, %c : vector<32xf32>
+  func.return %sum : vector<32xf32>
+}
+
+// ----
+func.def @product_widths(%data: view<64xf32>, %a: vector<32xf32>, %c: vector<32xf32>) -> (vector<32xf32>) {
+  %8 = index.constant 0 : index
+  %9 = index.constant 32 : index
+  %10 = index.constant 16 : index
+  scf.for %11 = [%8 to %9 step %10] {
+    %12 = vector.load %data[%11] : view<64xf32> -> vector<16xf32>
+    %13 = vector.splatf -0.0 : vector<16xf32>
+    %14 = vector.fmaf %12, %12, %13 : vector<16xf32>
+    %15 = index.constant 32 : index
+    %16 = index.add %15, %11 : index
+    vector.store %14, %data[%16] : vector<16xf32>, view<64xf32>
+  }
+  %sum = vector.fmaf %a, %a, %c : vector<32xf32>
+  func.return %sum : vector<32xf32>
+}
+
+// ====
+
+// RUN: with-checks compile-report target=amd.xdna.aie4:core target-legalize{mode=final},canonicalize,dce,scf-to-cfg,source-to-low
+
+// Each row of exact FMA needs one widening significand product.
+func.def @limb_products(%a: vector<2x16xf32>, %b: vector<2x16xf32>, %c: vector<2x16xf32>) -> (vector<2x16xf32>) {
+  %result = vector.fmaf %a, %b, %c : vector<2x16xf32>
+  func.return %result : vector<2x16xf32>
+}
+
+// ----
+CHECK-COUNT-2: COMPILE-REPORT: source_low[*] * source_op=vector.muli selection=rule plan_key=integer_product.widening *

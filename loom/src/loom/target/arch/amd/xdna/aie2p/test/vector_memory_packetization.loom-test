@@ -196,3 +196,37 @@ func.def @packed_word_repartition(%input: buffer) -> (vector<32xi8>) {
   %bytes = vector.bitcast %value : vector<8xi32> to vector<32xi8>
   func.return %bytes : vector<32xi8>
 }
+
+// ====
+
+// RUN: pass target=amd.xdna.aie2p:core target-legalize{mode=eager},canonicalize,dce
+
+// The arithmetic partition needs the same disjointness proof as ordinary
+// stores. Each iteration can retire its result before reading the next packet.
+func.def @adjacent_fma(%storage: buffer) {
+  %origin = index.constant 0 : offset
+  %middle = index.constant 256 : offset
+  %input = buffer.view %storage[%origin] : buffer -> view<64xf32>
+  %output = buffer.view %storage[%middle] : buffer -> view<64xf32>
+  %x = vector.load %input[0] : view<64xf32> -> vector<64xf32>
+  %result = vector.fmaf %x, %x, %x : vector<64xf32>
+  vector.store %result, %output[0] : vector<64xf32>, view<64xf32>
+  func.return
+}
+
+// ----
+func.def @adjacent_fma(%storage: buffer) {
+  %origin = index.constant 0 : offset
+  %middle = index.constant 256 : offset
+  %input = buffer.view %storage[%origin] : buffer -> view<64xf32>
+  %output = buffer.view %storage[%middle] : buffer -> view<64xf32>
+  %7 = index.constant 0 : index
+  %8 = index.constant 64 : index
+  %9 = index.constant 16 : index
+  scf.for %10 = [%7 to %8 step %9] {
+    %11 = vector.load %input[%10] : view<64xf32> -> vector<16xf32>
+    %12 = vector.fmaf %11, %11, %11 : vector<16xf32>
+    vector.store %12, %output[%10] : vector<16xf32>, view<64xf32>
+  }
+  func.return
+}

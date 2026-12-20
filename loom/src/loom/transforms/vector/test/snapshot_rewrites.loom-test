@@ -580,49 +580,90 @@ func.def @shared_ranked_store(%input: view<5xf16>, %output: view<9xi16>) {
 
 // RUN: pass target=spirv:vulkan1.3+bda target-legalize{mode=eager},canonicalize,dce
 
-// Identical source and destination intervals allow earlier packets to retire.
-// Keep independent reads ahead of the first write and peel the partial group.
-func.def @square_in_place(%data: view<133xi32>) {
-  %x = vector.load %data[0] : view<133xi32> -> vector<133xi32>
-  %r = vector.muli %x, %x : vector<133xi32>
-  vector.store %r, %data[0] : vector<133xi32>, view<133xi32>
-  func.return
+// A 48-byte displacement leaves one whole packet before the aligned groups.
+// Shift the eight full groups by workgroup, then read both tail packets
+// before either store. The prefix and suffix keep their own addresses.
+kernel.def @square_in_place() {
+  %unit = index.constant 1 : index
+  %size = index.constant 16 : index
+  kernel.launch.config workgroups(%size, %unit, %unit) workgroup_size(%size, %unit, %unit) : index
+} launch(%storage: buffer) {
+  %group = kernel.workgroup.id<x> : index
+  %item = kernel.workitem.id<x> : index
+  %width = kernel.workgroup.size<x> : index
+  %row = index.madd %group, %width, %item : index
+  %pitch = index.constant 1024 : index
+  %start = index.mul %row, %pitch : index
+  %base = index.cast %start : index to offset
+  %aligned = buffer.assume.alignment %storage {minimum_alignment = 64} : buffer
+  %shift = index.constant 48 : offset
+  %address = index.add %base, %shift : offset
+  %data = buffer.view %aligned[%address] : buffer -> view<137xi32>
+  %x = vector.load %data[0] : view<137xi32> -> vector<137xi32>
+  %r = vector.muli %x, %x : vector<137xi32>
+  vector.store %r, %data[0] : vector<137xi32>, view<137xi32>
+  kernel.return
 }
 
 // ----
-func.def @square_in_place(%data: view<133xi32>) {
-  %3 = index.constant 0 : index
-  %4 = index.constant 128 : index
-  %5 = index.constant 16 : index
-  scf.for %6 = [%3 to %4 step %5] {
-    %7 = vector.load %data[%6] : view<133xi32> -> vector<4xi32>
-    %8 = vector.muli %7, %7 : vector<4xi32>
-    %9 = index.constant 4 : index
-    %10 = index.add %6, %9 : index
-    %11 = vector.load %data[%10] : view<133xi32> -> vector<4xi32>
-    %12 = vector.muli %11, %11 : vector<4xi32>
-    %13 = index.constant 8 : index
-    %14 = index.add %6, %13 : index
-    %15 = vector.load %data[%14] : view<133xi32> -> vector<4xi32>
-    %16 = vector.muli %15, %15 : vector<4xi32>
-    %17 = index.constant 12 : index
-    %18 = index.add %6, %17 : index
-    %19 = vector.load %data[%18] : view<133xi32> -> vector<4xi32>
-    %20 = vector.muli %19, %19 : vector<4xi32>
-    vector.store %8, %data[%6] : vector<4xi32>, view<133xi32>
-    vector.store %12, %data[%10] : vector<4xi32>, view<133xi32>
-    vector.store %16, %data[%14] : vector<4xi32>, view<133xi32>
-    vector.store %20, %data[%18] : vector<4xi32>, view<133xi32>
+kernel.def @square_in_place() {
+  %unit = index.constant 1 : index
+  %size = index.constant 16 : index
+  kernel.launch.config workgroups(%size, %unit, %unit) workgroup_size(%size, %unit, %unit) : index
+} launch(%storage: buffer) {
+  %group = kernel.workgroup.id<x> : index
+  %item = kernel.workitem.id<x> : index
+  %width = index.constant 16 : index
+  %row = index.madd %group, %width, %item : index
+  %53 = index.constant 10 : index
+  %start = index.shli %row, %53 : index
+  %base = index.cast %start : index to offset
+  %aligned = buffer.assume.alignment %storage {minimum_alignment = 64} : buffer
+  %shift = index.constant 48 : offset
+  %address = index.add %base, %shift : offset
+  %data = buffer.view %aligned[%address] : buffer -> view<137xi32>
+  %16 = vector.load %data[0] : view<137xi32> -> vector<4xi32>
+  %17 = vector.muli %16, %16 : vector<4xi32>
+  vector.store %17, %data[0] : vector<4xi32>, view<137xi32>
+  %18 = index.constant 0 : index
+  %19 = index.constant 8 : index
+  %20 = index.constant 1 : index
+  scf.for %21 = [%18 to %19 step %20] {
+    %22 = index.add %21, %group : index
+    %51 = index.constant 7 : index
+    %52 = index.andi %22, %51 : index
+    %49 = index.constant 4 : index
+    %50 = index.shli %52, %49 : index
+    %26 = index.constant 4 : index
+    %27 = index.add %50, %26 : index
+    %28 = vector.load %data[%27] : view<137xi32> -> vector<4xi32>
+    %29 = vector.muli %28, %28 : vector<4xi32>
+    %30 = index.constant 8 : index
+    %31 = index.add %50, %30 : index
+    %32 = vector.load %data[%31] : view<137xi32> -> vector<4xi32>
+    %33 = vector.muli %32, %32 : vector<4xi32>
+    %34 = index.constant 12 : index
+    %35 = index.add %50, %34 : index
+    %36 = vector.load %data[%35] : view<137xi32> -> vector<4xi32>
+    %37 = vector.muli %36, %36 : vector<4xi32>
+    %38 = index.constant 16 : index
+    %39 = index.add %50, %38 : index
+    %40 = vector.load %data[%39] : view<137xi32> -> vector<4xi32>
+    %41 = vector.muli %40, %40 : vector<4xi32>
+    vector.store %29, %data[%27] : vector<4xi32>, view<137xi32>
+    vector.store %33, %data[%31] : vector<4xi32>, view<137xi32>
+    vector.store %37, %data[%35] : vector<4xi32>, view<137xi32>
+    vector.store %41, %data[%39] : vector<4xi32>, view<137xi32>
   }
-  %21 = vector.load %data[128] : view<133xi32> -> vector<4xi32>
-  %22 = vector.muli %21, %21 : vector<4xi32>
-  vector.store %22, %data[128] : vector<4xi32>, view<133xi32>
-  %23 = view.load %data[132] : view<133xi32> -> i32
-  %24 = vector.splat %23 : vector<1xi32>
-  %25 = vector.muli %24, %24 : vector<1xi32>
-  %26 = vector.extract %25[0] : vector<1xi32> -> i32
-  view.store %26, %data[132] : i32, view<133xi32>
-  func.return
+  %42 = vector.load %data[132] : view<137xi32> -> vector<4xi32>
+  %43 = vector.muli %42, %42 : vector<4xi32>
+  %44 = view.load %data[136] : view<137xi32> -> i32
+  %45 = vector.splat %44 : vector<1xi32>
+  %46 = vector.muli %45, %45 : vector<1xi32>
+  vector.store %43, %data[132] : vector<4xi32>, view<137xi32>
+  %47 = vector.extract %46[0] : vector<1xi32> -> i32
+  view.store %47, %data[136] : i32, view<137xi32>
+  kernel.return
 }
 
 // ====
@@ -665,6 +706,102 @@ func.def @add_split_store(%data: view<385xf16>) {
     %25 = index.constant 261 : index
     %26 = index.add %8, %25 : index
     vector.store %15, %v[%26] : vector<4xf16>, view<385xf16>
+  }
+  func.return
+}
+
+// ====
+
+// RUN: pass target=spirv:vulkan1.3+bda target-legalize{mode=eager},canonicalize,dce
+
+// These three views tile one buffer at a dynamic byte offset. Both inputs
+// can cross the earlier scalar write and stream directly into the third view.
+func.def @adjacent_views(%data: buffer, %base: offset, %last: i32) {
+  %bytes = index.constant 384 : offset
+  %rhs = index.add %base, %bytes : offset
+  %dst = index.add %rhs, %bytes : offset
+  %a = buffer.view %data[%base] : buffer -> view<96xi32>
+  %b = buffer.view %data[%rhs] : buffer -> view<96xi32>
+  %out = buffer.view %data[%dst] : buffer -> view<97xi32>
+  %x = vector.load %a[0] : view<96xi32> -> vector<96xi32>
+  %y = vector.load %b[0] : view<96xi32> -> vector<96xi32>
+  view.store %last, %out[96] : i32, view<97xi32>
+  %sum = vector.addi %x, %y : vector<96xi32>
+  vector.store %sum, %out[0] : vector<96xi32>, view<97xi32>
+  func.return
+}
+
+// ----
+func.def @adjacent_views(%data: buffer, %base: offset, %last: i32) {
+  %bytes = index.constant 384 : offset
+  %rhs = index.add %base, %bytes : offset
+  %dst = index.add %rhs, %bytes : offset
+  %a = buffer.view %data[%base] : buffer -> view<96xi32>
+  %b = buffer.view %data[%rhs] : buffer -> view<96xi32>
+  %out = buffer.view %data[%dst] : buffer -> view<97xi32>
+  view.store %last, %out[96] : i32, view<97xi32>
+  %12 = index.constant 0 : index
+  %13 = index.constant 96 : index
+  %14 = index.constant 8 : index
+  scf.for %15 = [%12 to %13 step %14] {
+    %16 = vector.load %a[%15] : view<96xi32> -> vector<4xi32>
+    %17 = vector.load %b[%15] : view<96xi32> -> vector<4xi32>
+    %18 = vector.addi %16, %17 : vector<4xi32>
+    %19 = index.constant 4 : index
+    %20 = index.add %15, %19 : index
+    %21 = vector.load %a[%20] : view<96xi32> -> vector<4xi32>
+    %22 = vector.load %b[%20] : view<96xi32> -> vector<4xi32>
+    %23 = vector.addi %21, %22 : vector<4xi32>
+    vector.store %18, %out[%15] : vector<4xi32>, view<97xi32>
+    vector.store %23, %out[%20] : vector<4xi32>, view<97xi32>
+  }
+  func.return
+}
+
+// ====
+
+// RUN: pass target=spirv:vulkan1.3+bda+extended-types target-legalize{mode=eager},canonicalize,dce
+
+// Each four-lane read fits in a word. Keep the contiguous reads of each
+// input together and retire their differences before starting another group.
+func.def @subtract_byte_rows(%rows: view<2x256xi8>) {
+  %data = view.assume.alignment %rows {minimum_alignment = 16} : view<2x256xi8>
+  %x = vector.load %data[0, 0] : view<2x256xi8> -> vector<256xi8>
+  %y = vector.load %data[1, 0] : view<2x256xi8> -> vector<256xi8>
+  %r = vector.subi %x, %y : vector<256xi8>
+  vector.store %r, %data[0, 0] : vector<256xi8>, view<2x256xi8>
+  func.return
+}
+
+// ----
+func.def @subtract_byte_rows(%rows: view<2x256xi8>) {
+  %data = view.assume.alignment %rows {minimum_alignment = 16} : view<2x256xi8>
+  %5 = index.constant 0 : index
+  %6 = index.constant 256 : index
+  %7 = index.constant 16 : index
+  scf.for %8 = [%5 to %6 step %7] {
+    %9 = index.constant 4 : index
+    %10 = index.add %8, %9 : index
+    %11 = index.constant 8 : index
+    %12 = index.add %8, %11 : index
+    %13 = index.constant 12 : index
+    %14 = index.add %8, %13 : index
+    %15 = vector.load %data[0, %8] : view<2x256xi8> -> vector<4xi8>
+    %16 = vector.load %data[0, %10] : view<2x256xi8> -> vector<4xi8>
+    %17 = vector.load %data[0, %12] : view<2x256xi8> -> vector<4xi8>
+    %18 = vector.load %data[0, %14] : view<2x256xi8> -> vector<4xi8>
+    %19 = vector.load %data[1, %8] : view<2x256xi8> -> vector<4xi8>
+    %20 = vector.load %data[1, %10] : view<2x256xi8> -> vector<4xi8>
+    %21 = vector.load %data[1, %12] : view<2x256xi8> -> vector<4xi8>
+    %22 = vector.load %data[1, %14] : view<2x256xi8> -> vector<4xi8>
+    %23 = vector.subi %15, %19 : vector<4xi8>
+    %24 = vector.subi %16, %20 : vector<4xi8>
+    %25 = vector.subi %17, %21 : vector<4xi8>
+    %26 = vector.subi %18, %22 : vector<4xi8>
+    vector.store %23, %data[0, %8] : vector<4xi8>, view<2x256xi8>
+    vector.store %24, %data[0, %10] : vector<4xi8>, view<2x256xi8>
+    vector.store %25, %data[0, %12] : vector<4xi8>, view<2x256xi8>
+    vector.store %26, %data[0, %14] : vector<4xi8>, view<2x256xi8>
   }
   func.return
 }

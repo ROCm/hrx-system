@@ -10,6 +10,7 @@
 
 #include "loom/ir/module.h"
 #include "loom/ops/vector/ops.h"
+#include "loom/ops/vector/scalarization.h"
 #include "loom/rewrite/rewriter.h"
 #include "loom/target/math_policy.h"
 #include "loom/transforms/vector/packet_legalization.h"
@@ -401,6 +402,35 @@ IREE_ATTRIBUTE_NOINLINE static iree_status_t loom_vector_component_emit_window(
                                                   1);
 }
 
+// Move a pure product to its scalar observation. Operand reads stay attached
+// to the original SSA snapshots and dynamic indices dominate the new extracts.
+static iree_status_t loom_vector_component_emit_scalar_product(
+    loom_rewriter_t* rewriter, const loom_op_t* op, loom_op_t* extract) {
+  const loom_value_id_t result = loom_vector_extract_result(extract);
+  const loom_type_t type = loom_module_value_type(rewriter->module, result);
+  const loom_value_slice_t dynamic = loom_vector_extract_indices(extract);
+  const loom_attribute_t fixed = loom_vector_extract_static_indices(extract);
+  loom_builder_t* builder = &rewriter->builder;
+  loom_builder_set_before(builder, extract);
+  loom_value_id_t operands[3];
+  for (uint16_t i = 0; i < op->operand_count; ++i) {
+    loom_op_t* input = NULL;
+    IREE_RETURN_IF_ERROR(loom_vector_extract_build(
+        builder, loom_op_const_operands(op)[i], dynamic.values, dynamic.count,
+        fixed.i64_array, fixed.count, type, extract->location, &input));
+    operands[i] = loom_vector_extract_result(input);
+  }
+  loom_value_id_t replacement;
+  IREE_RETURN_IF_ERROR(loom_vector_build_scalar_lane(
+      builder, loom_vector_scalarization_lookup(op->kind)->lane_op_kind,
+      op->instance_flags, operands, op->operand_count, loom_op_const_attrs(op),
+      op->attribute_count, &type, 1, op->location, &replacement));
+  IREE_RETURN_IF_ERROR(
+      loom_rewriter_copy_value_name(rewriter, result, replacement));
+  return loom_rewriter_replace_all_uses_and_erase(rewriter, extract,
+                                                  &replacement, 1);
+}
+
 static iree_status_t loom_vector_component_project_windows(
     loom_vector_component_plan_t* plan,
     const loom_vector_component_record_t* record) {
@@ -412,8 +442,11 @@ static iree_status_t loom_vector_component_project_windows(
   iree_status_t status = iree_ok_status();
   for (uint32_t i = count; i && iree_status_is_ok(status); --i) {
     const loom_value_t* value = loom_module_value(rewriter->module, source);
-    loom_op_t* slice = loom_use_user_op(loom_value_uses(value)[i - 1u]);
-    status = loom_vector_component_emit_window(plan, record, slice);
+    loom_op_t* user = loom_use_user_op(loom_value_uses(value)[i - 1u]);
+    status = record->scalar_extracts
+                 ? loom_vector_component_emit_scalar_product(rewriter,
+                                                             record->op, user)
+                 : loom_vector_component_emit_window(plan, record, user);
   }
   loom_rewriter_set_operation_creation_source(rewriter, NULL);
   IREE_RETURN_IF_ERROR(status);
@@ -982,6 +1015,7 @@ iree_status_t loom_vector_component_prepare_terminals(
       continue;
     }
     uint32_t terminal = 0;
+    uint32_t extracts = 0;
     bool stored = false;
     const loom_use_t* use = NULL;
     loom_value_for_each_use(result_value, use) {
@@ -998,11 +1032,18 @@ iree_status_t loom_vector_component_prepare_terminals(
            (record->result_packet_lanes && loom_vector_slice_isa(user_op) &&
             loom_vector_slice_offsets(user_op).count == 0 &&
             loom_type_rank(result_value->type) == 1));
-      if (store || window ||
-          (loom_vector_extract_isa(user_op) &&
-           loom_vector_extract_indices(user_op).count == 0 &&
-           loom_type_is_scalar(loom_module_value_type(
-               plan->context->module, loom_vector_extract_result(user_op))))) {
+      const bool extract =
+          loom_vector_extract_isa(user_op) &&
+          loom_type_is_scalar(loom_module_value_type(
+              plan->context->module, loom_vector_extract_result(user_op)));
+      if (extract && loom_vector_extract_indices(user_op).count) {
+        // A lone dynamic read can select a scalar, but has no fixed packet.
+        extracts = 1;
+        terminal = 0;
+        break;
+      }
+      if (store || window || extract) {
+        extracts += extract;
         terminal = result_value->use_count == 1
                        ? record_index
                        : LOOM_VECTOR_COMPONENT_SHARED_TERMINAL;
@@ -1037,6 +1078,7 @@ iree_status_t loom_vector_component_prepare_terminals(
                      : consumer_terminal;
     }
     record->packet_terminal = terminal;
+    record->scalar_extracts = extracts && extracts == result_value->use_count;
     if (register_snapshots && terminal) {
       if (stored) {
         record->snapshot_flags |= LOOM_VECTOR_COMPONENT_SNAPSHOT_STORED;
@@ -1050,12 +1092,66 @@ iree_status_t loom_vector_component_prepare_terminals(
   return iree_ok_status();
 }
 
-// A producer with no native width cannot join the component feeding its
-// store. Give the whole expression one chance to stream before splitting the
-// native consumer away from the operation that needs a software recipe.
-void loom_vector_component_select_computation_store(
-    loom_vector_component_plan_t* plan,
-    const loom_vector_component_record_t* record) {
+// Integer product programs have a working width even if no projection
+// matches a native instruction.
+static uint32_t loom_vector_component_product_lanes(
+    const loom_target_legalization_context_t* context, const loom_op_t* op) {
+  const loom_target_math_policy_t* math = context->math_policy;
+  if (!math || !math->table ||
+      !(loom_vector_fmaf_isa(op) || loom_vector_mulf_isa(op))) {
+    return 0;
+  }
+  const loom_target_math_policy_table_t* table = math->table;
+  const loom_type_t type =
+      loom_module_value_type(context->module, loom_op_const_results(op)[0]);
+  const loom_scalar_type_t element = loom_type_element_type(type);
+  const uint8_t product_lanes =
+      element == LOOM_SCALAR_TYPE_F32 ? table->integer_product_packet_lanes : 0;
+  if (loom_vector_mulf_isa(op)) {
+    return product_lanes;
+  }
+  if (!loom_scalar_type_set_contains(table->integer_fma_types, element)) {
+    return 0;
+  }
+  return product_lanes ? product_lanes : table->integer_fma_packet_lanes;
+}
+
+static void loom_vector_component_queue_terminal(
+    loom_vector_component_plan_t* plan, uint32_t index) {
+  plan->records[index].next_member_index = plan->first_computation_terminal;
+  plan->first_computation_terminal = index;
+}
+
+void loom_vector_component_select_computation(
+    loom_vector_component_plan_t* plan, uint32_t record_index) {
+  loom_vector_component_record_t* record = &plan->records[record_index];
+  const loom_target_vector_packet_policy_t* policy =
+      plan->context->vector_packet_policy;
+  uint32_t lanes =
+      loom_vector_component_product_lanes(plan->context, record->op);
+  if (lanes && record->scalar_extracts) {
+    const loom_value_t* result = loom_module_value(
+        plan->context->module, loom_op_const_results(record->op)[0]);
+    const uint8_t scalar_lanes =
+        loom_type_element_type(result->type) == LOOM_SCALAR_TYPE_F32
+            ? plan->context->math_policy->table->scalar_f32_product_lanes
+            : 0;
+    if (result->use_count <= iree_max(1u, scalar_lanes)) {
+      loom_vector_component_queue_terminal(plan, record_index);
+      return;
+    }
+  }
+  if (lanes && record->lane_count > lanes && !record->packet_terminal &&
+      plan->context->mode == LOOM_TARGET_LEGALIZATION_MODE_FINAL) {
+    // Allow reductions and extracts to select their inputs before granting
+    // a static partition to whole-vector consumers such as returns.
+    for (uint8_t i = 0; i < policy->native_lane_count_count; ++i) {
+      if (policy->native_lane_counts[i] == lanes) {
+        record->candidate_bits = (uint64_t)1u << i;
+        break;
+      }
+    }
+  }
   if (!record->packet_terminal ||
       record->packet_terminal == LOOM_VECTOR_COMPONENT_SHARED_TERMINAL) {
     return;
@@ -1066,21 +1162,9 @@ void loom_vector_component_select_computation_store(
       terminal->store_packet_bits) {
     return;
   }
-  const loom_target_vector_packet_policy_t* policy =
-      plan->context->vector_packet_policy;
   const loom_type_t payload =
       loom_module_value_type(plan->context->module, terminal->store_value);
-  const loom_target_math_policy_t* math = plan->context->math_policy;
-  uint32_t lanes;
-  if (loom_vector_fmaf_isa(record->op) && math && math->table &&
-      math->table->integer_fma_packet_lanes &&
-      loom_scalar_type_set_contains(
-          math->table->integer_fma_types,
-          loom_type_element_type(loom_module_value_type(
-              plan->context->module, loom_vector_fmaf_result(record->op))))) {
-    // The integer recipe has its own working width, even at a direct store.
-    lanes = math->table->integer_fma_packet_lanes;
-  } else {
+  if (!lanes) {
     // Components with memory roots or indexed private snapshots already
     // choose a joint width. Otherwise use the ordinary store width when the
     // producer has a same-type lane program at any projected shape.
@@ -1100,34 +1184,41 @@ void loom_vector_component_select_computation_store(
   terminal->store_packet_bits =
       (uint16_t)(lanes *
                  loom_scalar_type_bitwidth(loom_type_element_type(payload)));
-  terminal->next_member_index = plan->first_computation_store_index;
-  plan->first_computation_store_index = index;
+  loom_vector_component_queue_terminal(plan, index);
 }
 
 // Resolve native packets before selecting a source-level partition. A
 // cheaper consumer might otherwise claim its own width and force the
 // expensive producer to materialize all lanes at once.
-iree_status_t loom_vector_component_partition_stores(
+iree_status_t loom_vector_component_rewrite_terminals(
     loom_vector_component_plan_t* plan, uint32_t* out_rewritten_op_count) {
   loom_target_legalization_context_t* context = plan->context;
-  uint32_t index = plan->first_computation_store_index;
+  uint32_t index = plan->first_computation_terminal;
   while (index != LOOM_VECTOR_COMPONENT_INDEX_INVALID) {
     loom_vector_component_record_t* terminal = &plan->records[index];
     index = terminal->next_member_index;
     terminal->next_member_index = LOOM_VECTOR_COMPONENT_INDEX_INVALID;
+    if (terminal->scalar_extracts) {
+      IREE_RETURN_IF_ERROR(
+          loom_vector_component_project_windows(plan, terminal));
+      ++*out_rewritten_op_count;
+      continue;
+    }
+    // Scalar projections use their retained coordinates directly. Only a
+    // store needs fresh facts about partitions exposed by earlier terminals.
+    if (*out_rewritten_op_count) {
+      IREE_RETURN_IF_ERROR(
+          loom_rewriter_propagate_value_facts(context->rewriter));
+    }
     const loom_value_t* value =
         loom_module_value(context->module, terminal->store_value);
     loom_op_t* store = loom_use_user_op(*loom_value_single_use(value));
     bool changed;
     IREE_RETURN_IF_ERROR(loom_vector_packet_partition_computation_store(
         context->rewriter, store, terminal->store_packet_bits,
-        &context->read_motion_barriers, &changed));
+        context->view_regions, &context->read_motion_barriers, &changed));
     if (changed) {
       ++*out_rewritten_op_count;
-      if (index != LOOM_VECTOR_COMPONENT_INDEX_INVALID) {
-        IREE_RETURN_IF_ERROR(
-            loom_rewriter_propagate_value_facts(context->rewriter));
-      }
     }
   }
   return iree_ok_status();
