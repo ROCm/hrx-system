@@ -171,7 +171,7 @@ static iree_status_t loom_serve_speech_http_base64(
   iree_host_size_t capacity = 0;
   iree_host_size_t length = 0;
   // Reserve the closing quote, brace, and optional SSE terminator with the
-  // binary payload.
+  // binary payload to avoid doubling a large take for its last few bytes.
   iree_host_size_t extent = 0;
   if (!iree_host_size_checked_add(iree_base64_encoded_size(bytes.data_length),
                                   4, &extent)) {
@@ -184,6 +184,17 @@ static iree_status_t loom_serve_speech_http_base64(
       bytes, iree_make_mutable_string_view(target, capacity), &length));
   iree_string_builder_commit_append(output, length);
   return iree_ok_status();
+}
+
+static iree_status_t loom_serve_speech_http_append_take(
+    iree_const_byte_span_t take, iree_string_builder_t* response) {
+  if (!take.data_length) {
+    return iree_ok_status();
+  }
+  IREE_RETURN_IF_ERROR(
+      iree_string_builder_append_cstring(response, ",\"take\":\""));
+  IREE_RETURN_IF_ERROR(loom_serve_speech_http_base64(take, response));
+  return iree_string_builder_append_cstring(response, "\"");
 }
 
 static iree_status_t loom_serve_speech_http_encode_events(
@@ -226,6 +237,8 @@ static iree_status_t loom_serve_speech_http_encode_events(
           block->context_exhausted ? "length" : "stop", block->prompt_positions,
           block->generated_positions, block->context_capacity));
     }
+    IREE_RETURN_IF_ERROR(loom_serve_speech_http_append_take(
+        block->take, &consumer->event_storage));
     IREE_RETURN_IF_ERROR(
         iree_string_builder_append_cstring(&consumer->event_storage, "}\n\n"));
   }
@@ -238,7 +251,16 @@ static iree_status_t loom_serve_speech_http_encode(
   loom_serve_speech_http_consumer_t* consumer =
       (loom_serve_speech_http_consumer_t*)base;
   if (consumer->mode == LOOM_SERVE_SPEECH_HTTP_VOICE) {
-    return iree_ok_status();
+    if (!block->take.data_length) {
+      return iree_ok_status();
+    }
+    // Upload and removal share a complete ID receipt. Only an upload that
+    // exported a take extends the object on its final block.
+    --consumer->response.size;
+    consumer->response.buffer[consumer->response.size] = 0;
+    IREE_RETURN_IF_ERROR(
+        loom_serve_speech_http_append_take(block->take, &consumer->response));
+    return iree_string_builder_append_cstring(&consumer->response, "}");
   }
   iree_string_builder_reset(&consumer->response);
   if (consumer->mode == LOOM_SERVE_SPEECH_HTTP_EVENTS) {
@@ -458,7 +480,7 @@ iree_status_t loom_serve_speech_http_consumer_allocate_profile(
                             "HTTP speech block is too large");
   }
   // 256 bytes bound the delta wrapper with maximum-width decimal fields.
-  // The terminal event has independent credit after source release.
+  // The terminal event has independent credit for its variable-size take.
   iree_host_size_t packet_capacity = pcm_bytes;
   if (event_stream &&
       !iree_host_size_checked_add(iree_base64_encoded_size(pcm_bytes), 256,

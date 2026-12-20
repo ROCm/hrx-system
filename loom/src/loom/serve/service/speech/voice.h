@@ -51,6 +51,14 @@ iree_status_t loom_serve_speech_voice_request_initialize_from_sequences(
     const iree_byte_sequence_t* id, iree_string_view_t content_type,
     const iree_byte_sequence_t* audio, iree_allocator_t host_allocator,
     loom_serve_speech_voice_request_t* out_request);
+
+// Includes words spoken in the recording, in the original order.
+iree_status_t
+loom_serve_speech_voice_request_initialize_recording_from_sequences(
+    const iree_byte_sequence_t* id, const iree_byte_sequence_t* transcript,
+    iree_string_view_t content_type, const iree_byte_sequence_t* audio,
+    iree_allocator_t host_allocator,
+    loom_serve_speech_voice_request_t* out_request);
 void loom_serve_speech_voice_request_deinitialize(
     loom_serve_speech_voice_request_t* request);
 

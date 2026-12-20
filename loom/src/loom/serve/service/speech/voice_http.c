@@ -62,8 +62,10 @@ iree_status_t loom_serve_speech_voice_http_parse(
   }
   const loom_serve_http_part_list_t parts =
       loom_serve_http_multipart_parts(request->multipart);
-  static const char* const names[] = {"model", "id", "file"};
-  const loom_serve_http_part_t* fields[3] = {0};
+  enum { MODEL, ID, AUDIO, TRANSCRIPT, RETURN_TAKE };
+  static const char* const names[] = {"model", "id", "file", "transcript",
+                                      "return_take"};
+  const loom_serve_http_part_t* fields[IREE_ARRAYSIZE(names)] = {0};
   for (iree_host_size_t i = 0; i < parts.count; ++i) {
     const loom_serve_http_part_t* part = &parts.values[i];
     iree_host_size_t field = 0;
@@ -74,7 +76,7 @@ iree_status_t loom_serve_speech_voice_http_parse(
       }
     }
     if (field == IREE_ARRAYSIZE(names) || fields[field] ||
-        (field != 2 && part->filename.data)) {
+        (field != AUDIO && part->filename.data)) {
       return iree_make_status(
           IREE_STATUS_INVALID_ARGUMENT,
           "unknown, duplicate, or file-valued voice field '%.*s'",
@@ -83,18 +85,38 @@ iree_status_t loom_serve_speech_voice_http_parse(
     fields[field] = part;
   }
   bool model_equal = false;
-  if (fields[0]) {
+  if (fields[MODEL]) {
     IREE_RETURN_IF_ERROR(loom_serve_speech_voice_sequence_equal(
-        fields[0]->contents, model, &model_equal));
+        fields[MODEL]->contents, model, &model_equal));
   }
-  if (!fields[0] || !fields[1] || !fields[2] || !model_equal) {
+  if (!fields[MODEL] || !fields[ID] || !fields[AUDIO] || !model_equal) {
     return iree_make_status(
         IREE_STATUS_INVALID_ARGUMENT,
         "voice upload requires the selected model, id, and file");
   }
-  return loom_serve_speech_voice_request_initialize_from_sequences(
-      fields[1]->contents, fields[2]->content_type, fields[2]->contents,
-      host_allocator, out_request);
+  bool capture = false;
+  if (fields[RETURN_TAKE]) {
+    const iree_byte_sequence_t* value = fields[RETURN_TAKE]->contents;
+    IREE_RETURN_IF_ERROR(loom_serve_speech_voice_sequence_equal(
+        value, IREE_SV("true"), &capture));
+    if (!capture) {
+      bool disabled = false;
+      IREE_RETURN_IF_ERROR(loom_serve_speech_voice_sequence_equal(
+          value, IREE_SV("false"), &disabled));
+      if (!disabled) {
+        return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                "voice return_take must be true or false");
+      }
+    }
+  }
+  IREE_RETURN_IF_ERROR(
+      loom_serve_speech_voice_request_initialize_recording_from_sequences(
+          fields[ID]->contents,
+          fields[TRANSCRIPT] ? fields[TRANSCRIPT]->contents : NULL,
+          fields[AUDIO]->content_type, fields[AUDIO]->contents, host_allocator,
+          out_request));
+  out_request->return_take = capture;
+  return iree_ok_status();
 }
 
 static iree_status_t loom_serve_speech_voice_remove_field(

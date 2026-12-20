@@ -111,6 +111,11 @@ def check_speech(client, model, *, tokenizer=True):
 
     with ThreadPoolExecutor(max_workers=4) as workers:
         list(workers.map(request, range(8)))
+    # Discovery lists ready registrations. Synthesis above joins model loading.
+    entries = {e["id"]: e for e in client.request("/v1/models")["data"]}
+    assert model in entries, entries
+    assert "voice_selection" not in entries[model]["loom"]
+    assert "context_length" not in entries[model]
     if tokenizer:
         assert client.request("/tokenize", {"model": model, "content": "abba"}) == {
             "tokens": [0, 1, 1, 0]

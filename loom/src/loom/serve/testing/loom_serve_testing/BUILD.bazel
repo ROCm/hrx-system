@@ -27,6 +27,26 @@ loom_py_test(
 )
 
 loom_py_library(
+    name = "speech",
+    testonly = True,
+    srcs = ["speech.py"],
+    imports = [".."],
+)
+
+loom_py_library(
+    name = "speech_check",
+    testonly = True,
+    srcs = ["speech_check.py"],
+    imports = [".."],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":http",
+        ":model_staging",
+        ":speech",
+    ],
+)
+
+loom_py_library(
     name = "workload",
     testonly = True,
     srcs = ["workload.py"],

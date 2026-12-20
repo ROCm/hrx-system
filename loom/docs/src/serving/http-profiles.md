@@ -84,6 +84,8 @@ budget in `limits.max_output_tokens`, and the preset in
 `limits.default_output_tokens`. The input and the generated reply share the
 context window.
 `loom.input_tokens:true` advertises exact prepared-chat input counting.
+Speech models can advertise [ordered speaker selection](#speech-synthesis)
+and a `context_length` in model positions.
 Capabilities do not establish learned quality or support for every optional field.
 
 In `/v1/status`, each model's `loom.counters` contains cumulative request
@@ -822,29 +824,43 @@ HTTP encoding.
 
 ## Speech synthesis
 
-The following request selects the standard audio profile on
-`POST /v1/audio/speech`.
+`POST /v1/audio/speech` streams audio for one utterance.
 
 ```json
 {"model":"speaker","input":"Good day.","voice":"alba","response_format":"pcm"}
 ```
 
-The response streams signed little-endian PCM16 at 24 kHz, mono, with
-`Content-Type: audio/pcm;rate=24000;channels=1`. HTTP/1.1 chunked transfer keeps
-the waveform bounded while a terminal `Loom-Request-Metrics` trailer reports
-completed request work and host timings. Network reads and HTTP chunks need not
-coincide with waveform blocks; consumers retain any partial sample between
-reads. Disconnection suppresses further generation while already accepted work
-retires.
+Provide `model`, nonempty UTF-8 `input`, `response_format`, and at least one
+voice or reference. A ready model in `GET /v1/models` can advertise
+`loom.voice_selection: "ordered"`. When the field is absent, select a
+single speaker. The package determines how
+to use the selected speakers and which controls it accepts. Models with
+voice uploads resolve names in their registry. Other models interpret names
+in their own programs.
 
-Requests have independent voice, progress and output credit. Compatible next
-operations may share numerical batches, including requests arriving after
-generation has begun. A stalled reader excludes its own request from further
-work while peers continue. Batch boundaries are internal execution boundaries;
-they do not add a multiplexing protocol to the client's PCM stream. The
-[streaming walkthrough](workflows/stream-speech.md) shows complete requests and
-playback, and the [source contract](model-programs.md#stream-speech-with-independent-requests)
-explains how packages define compatible work.
+| Field | Meaning |
+| --- | --- |
+| `voice` | A name, an object such as `{"id":"alba"}`, or a nonempty array of these selectors. Only `ordered` accepts more than one. Order and repeated names are preserved. |
+| `response_format` | `pcm` requires a 24 kHz mono model. `pcm_native` uses the model's rate and channel count. Both return signed, interleaved PCM16 little-endian. |
+| `stream_format` | `audio` (default) streams raw samples. `sse` delivers audio and completion events. |
+| `references` | Array of base64-encoded takes for voice conditioning. A nonempty array can replace `voice`. |
+| `history` | Array of base64-encoded prior performances, in the order chosen by the client. |
+| `return_take` | JSON boolean, default `false`. Capture requires `sse` and a model that supports portable takes. |
+| `instructions`, `speed`, `seed` | Optional UTF-8 directions, speed from 0.25 to 4 (default 1), and an unsigned 64-bit integer or decimal string (default 0). |
+
+A **take** contains model-defined data for reusing a recording or completed
+performance. Keep the original base64 string and use it with the same model.
+The client supplies the history on each request. A model without take support
+rejects capture and nonempty take arrays. Choose `pcm_native` for a model
+whose geometry differs from 24 kHz mono. There is no output resampling or
+encoded-file response.
+
+### Raw audio
+
+The example returns `Content-Type: audio/pcm;rate=24000;channels=1`. With
+`pcm_native` the header gives the actual rate and channel count. Retain any
+partial frame between reads. HTTP chunks need not coincide with model blocks.
+A slow reader pauses its own request while compatible peers can continue.
 
 The initial response declares `Trailer: Loom-Request-Metrics`. After the final
 PCM chunk, its value is one compact JSON object:
@@ -875,7 +891,7 @@ so truncated media cannot masquerade as a completed request.
 | `submission_ms` | Host time spent submitting completed numerical cohorts. |
 | `completion_wait_ms` | Submission return through host readiness notification. It includes host scheduling gaps and is not device execution time. |
 | `collection_ms` | Source collection CPU work attributed to this request. |
-| `output_prepare_ms` | Bounded F32-to-PCM16 validation and conversion before publication. |
+| `output_prepare_ms` | Waveform validation and PCM16 encoding before publication. |
 | `output_pressure_ms` | Ready time excluded from new cohorts because this request had no consumer send credit. |
 | `release_ms` | Final source and model-state release, including asynchronous readiness waits. |
 | `first_audio_ms` | Direct receipt through the first accepted nonempty waveform block. Omitted when the completed request produced no audio. |
@@ -889,43 +905,41 @@ soon as service ownership ends, even while the caller still holds the final
 audio block. Future device-side measurements use additive fields with explicit
 `device_*` names and do not change these host semantics.
 
-`model`, nonempty UTF-8 `input`, `voice`, and an explicit `response_format`
-are required. `voice` is a package-supported identifier or an object containing
-an `id` string. Optional `instructions`, `speed` and `seed` reach source request
-preparation, which rejects controls it cannot implement. Speed defaults to 1
-and accepts 0.25–4. The seed extension accepts an unsigned 64-bit integer or
-decimal string and defaults to zero.
+### Speech events
 
-Select the sample rate and channels with `response_format`. Both profiles
-deliver signed little-endian PCM16. `"pcm"` requires 24 kHz mono.
-`"pcm_native"` preserves the model’s rate and channel count. The server
-interleaves channels within each frame and declares the geometry in the
-`audio/pcm` media type. The server does no resampling or channel mixing.
+With `stream_format: "sse"`, the response is `text/event-stream`. Each named
+event has a JSON `data` field.
 
-Omit `stream_format` or set it to `"audio"` for the binary response and
-metrics trailer described above. Set it to `"sse"` for `text/event-stream`.
-With either geometry, the first frame starts at position zero. Each
-`speech.audio.delta` event carries a block of base64 PCM16 and its frame
-position, count, sample rate, and channel count.
+| Event | Data |
+| --- | --- |
+| `speech.audio.delta` | `position` is the zero-based starting frame. `frames`, `sample_rate`, and `channels` describe the block. Base64-decoding `audio` yields exactly `2 * frames * channels` bytes. |
+| `speech.audio.done` | `frames` is the total delivered frame count. A completed performance includes `take` when requested. |
 
-```text
-event: speech.audio.delta
-data: {"position":0,"frames":1,"sample_rate":44100,"channels":2,"audio":"AEAAwA=="}
+Models that report positions also include `finish_reason` and `usage` in the final event.
+`usage.prompt_positions` and `usage.generated_positions` count model sequence
+positions against `usage.context_capacity`. These units are independent of
+playback speed. `stop` means the model finished. `length` means the context
+window filled. In that case, the client receives the available audio and no
+take. Use SSE when the distinction matters. The raw audio trailer reports
+work and host timings only.
 
-event: speech.audio.done
-data: {"frames":1}
-```
-
-The server sends `speech.audio.done` with the total frame count after it
-successfully releases the request. Closing the connection without that
-event leaves the performance incomplete. The metrics trailer belongs to
-binary audio responses. Encoded file formats and an omitted response format
-return an input error.
+An input error before streaming returns a JSON error. If execution fails after
+streaming begins, the response ends without a terminal event or trailer.
+Require `speech.audio.done` before accepting a take. See the
+[client example](workflows/stream-speech.md#save-a-voice-and-continue-a-performance)
+and [model contract](model-programs.md#stream-speech-with-independent-requests).
 
 ## Voice registration
 
-`POST /v1/audio/voices` registers a reference recording with a speech ABI 2
-model. Its multipart fields are `model`, a nonempty UTF-8 `id`, and `file`.
+`POST /v1/audio/voices` registers a reference recording with a model that
+supports uploads. The required multipart fields are `model`, a nonempty
+UTF-8 `id`, and `file`. With speech ABI 3, `transcript` supplies the
+words spoken in the recording. Some packages require it. Set the form field
+`return_take` to `true` to request a portable reference, or omit it.
+Registration and removal require the
+[`manage` listener grant](workflows/operate-model-server.md#publish-dashboard-pages-and-api-access).
+Synthesis with a saved reference needs only `infer`.
+
 The file accepts the same WAV, MP3, FLAC, and raw PCM inputs as
 [audio transcription](#audio-transcription), through the same native parser and
 decoder. The model determines which recording lengths and geometry it can use.
@@ -937,12 +951,20 @@ curl --fail-with-body \
   -F 'file=@reference.wav;type=audio/wav'
 ```
 
-A successful response is `{"id":"narrator"}`. It arrives only after CPU audio
-preparation and learned conditioning have completed; subsequent speech requests
-can then select `"voice":"narrator"`. Registration decodes the original geometry
-once, and the model's CPU Loom program owns mixing, resampling, and trimming.
-Synthesis reuses the resulting conditioning. The server does not write a
-prepared recording or weight archive to disk.
+Success returns `{"id":"narrator"}` after preparation and learned conditioning
+finish. With `return_take=true` the JSON object also contains a base64 `take`.
+Later requests can use `"voice":"narrator"` on this server or supply the take
+in `references` on a fresh instance of the same model. Only packages with
+take support can return one.
+
+The server's `--request_body_bytes` limit covers the entire request, including
+multipart framing or base64 input. ABI 2 limits decoded F32 bytes across
+all original channels. ABI 3 can set this byte limit, a maximum duration
+in frames at the model's rate, or both. For a duration-only model, a
+container's decoded storage allowance covers the larger of the native
+data rate and 48 kHz stereo, and at least twice the wire byte count.
+Raw PCM has a known decoded size from the uploaded bytes. The program
+receives the original geometry and owns mixing, resampling, and trimming.
 
 IDs are local to the loaded model. A duplicate ID returns 409, exhausted voice
 or admission capacity returns 503, and an unavailable ID returns 404. A service
@@ -957,11 +979,11 @@ curl --fail-with-body http://127.0.0.1:8080/v1/audio/voices/remove \
   -d '{"model":"speaker","id":"narrator"}'
 ```
 
-Removal hides the ID from new requests. Already admitted requests retain their
-conditioning until completion, so its slot becomes reusable only after those
-readers retire. Uploaded voices live until removal or model unloading. A
-[model card](model-documents.md) can name original recordings to register on
-every load.
+Removal hides the ID immediately. Already accepted requests keep their
+original voice even if the name is registered again. ABI 2 models can reuse a
+conditioning slot once its last reader retires. Uploaded names live until
+removal or model unloading. A [model card](model-documents.md) can declare
+recordings to register on every load.
 
 ## Audio transcription
 

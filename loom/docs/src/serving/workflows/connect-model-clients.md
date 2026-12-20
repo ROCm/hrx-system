@@ -266,7 +266,10 @@ follow the selected model's source policy, independently of thinking controls.
 
 A client that accepts raw audio can use `POST /v1/audio/speech` directly with an
 explicit `response_format:"pcm"`. Each response is a continuous stream of
-signed little-endian PCM16 at 24 kHz, mono. The
+signed little-endian PCM16 at 24 kHz, mono. For other models, request
+`pcm_native` and read the rate and channel count from the response header.
+Clients that need a portable take or context usage can select
+[`stream_format: "sse"`](../http-profiles.md#speech-events). The
 [speech walkthrough](stream-speech.md#play-a-learned-models-output) shows a
 complete request and a streaming player. It also explains independent requests,
 backpressure and cancellation. Available voice IDs and conditioning behavior

@@ -1717,6 +1717,8 @@ loom_serve_service_t loom_serve_speech_service_interface(
       .tokenizer = service->generator.tokenizer,
       .kind = LOOM_SERVICE_KIND_SPEECH,
       .capabilities = {.context_length = service->generator.context_capacity,
+                       .ordered_voices =
+                           service->generator.prepare_selection != NULL,
                        .input_modalities = {service->voices.release ? 2 : 1,
                                             input_modalities},
                        .output_modalities = {IREE_ARRAYSIZE(output_modalities),

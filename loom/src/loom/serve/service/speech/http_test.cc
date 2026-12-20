@@ -238,4 +238,68 @@ TEST_F(SpeechHttpTest, NativePcmPreservesInterleavedSamplesAndTrailer) {
             std::string::npos);
 }
 
+TEST_F(SpeechHttpTest, FinalWaveformStreamsBeforeItsTakeCommits) {
+  ASSERT_NO_FATAL_FAILURE(Allocate(true));
+  const float sample = 0.5f;
+  uint8_t take[] = {1, 2, 3};
+  const loom_serve_speech_block_t block = {
+      .frame_count = 1,
+      .samples = iree_make_const_byte_span(&sample, sizeof(sample)),
+      .complete = true,
+      .take = iree_make_const_byte_span(take, sizeof(take)),
+      .context_capacity = 128,
+      .prompt_positions = 32,
+      .generated_positions = 2,
+  };
+  ASSERT_NO_FATAL_FAILURE(Publish(block, LOOM_SERVICE_PUBLICATION_MOVED));
+  take[0] = 0;
+  IREE_ASSERT_OK(http_.AwaitResponse(client_.get()));
+  std::string response;
+  ASSERT_NO_FATAL_FAILURE(Finish(&response));
+  const size_t delta = response.find(
+      "event: speech.audio.delta\ndata: {\"position\":0,\"frames\":1,"
+      "\"sample_rate\":24000,\"channels\":1,\"audio\":\"AEA=\"}\n\n");
+  const size_t done = response.find(
+      "event: speech.audio.done\ndata: "
+      "{\"frames\":1,\"finish_reason\":\"stop\","
+      "\"usage\":{\"prompt_positions\":32,\"generated_positions\":2,"
+      "\"context_capacity\":128},\"take\":\"AQID\"}\n\n");
+  EXPECT_NE(delta, std::string::npos);
+  EXPECT_NE(done, std::string::npos);
+  EXPECT_LT(delta, done);
+}
+
+TEST_F(SpeechHttpTest, ReleaseFailureSuppressesEventAndTake) {
+  ASSERT_NO_FATAL_FAILURE(Allocate(true));
+  const uint8_t take[] = {1, 2, 3};
+  const loom_serve_speech_block_t block = {
+      .complete = true,
+      .take = iree_make_const_byte_span(take, sizeof(take)),
+  };
+  ASSERT_NO_FATAL_FAILURE(Publish(block, LOOM_SERVICE_PUBLICATION_EMPTY));
+  IREE_ASSERT_OK(http_.CheckPending(client_.get()));
+  std::string response;
+  ASSERT_NO_FATAL_FAILURE(Finish(&response, LOOM_SERVICE_WORK_FAILED));
+  EXPECT_NE(response.find("HTTP/1.1 500"), std::string::npos);
+  EXPECT_EQ(response.find("speech.audio.done"), std::string::npos);
+  EXPECT_EQ(response.find("AQID"), std::string::npos);
+}
+
+TEST_F(SpeechHttpTest, VoiceReceiptIncludesTakeOnlyAfterRelease) {
+  IREE_ASSERT_OK(loom_serve_speech_http_voice_consumer_allocate(
+      claim_, IREE_SV("an \"id\""), iree_allocator_system(), &consumer_));
+  claim_ = nullptr;
+  const uint8_t take[] = {0, 255};
+  const loom_serve_speech_block_t block = {
+      .complete = true,
+      .take = iree_make_const_byte_span(take, sizeof(take)),
+  };
+  ASSERT_NO_FATAL_FAILURE(Publish(block, LOOM_SERVICE_PUBLICATION_EMPTY));
+  IREE_ASSERT_OK(http_.CheckPending(client_.get()));
+  std::string response;
+  ASSERT_NO_FATAL_FAILURE(Finish(&response));
+  EXPECT_NE(response.find(R"({"id":"an \"id\"","take":"AP8="})"),
+            std::string::npos);
+}
+
 }  // namespace
