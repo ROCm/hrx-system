@@ -1,0 +1,27 @@
+// RUN: with-checks emit amdgpu-kernel-assembly input=source
+
+// The narrowed snapshot alone fills all 256 VGPRs. The last small
+// window straddles two packets, and all three windows precede any
+// writes. The stores still need address and scratch registers.
+amdgpu.target<gfx942> @target
+
+kernel.def target(@target) @narrow_at_capacity() {
+  %size = index.constant 1 : index
+  kernel.launch.config workgroups(%size, %size, %size) workgroup_size(%size, %size, %size) : index
+} launch(%input: buffer, %output: buffer) {
+  %offset = index.constant 0 : offset
+  %source = buffer.view %input[%offset] : buffer -> view<1024xi64>
+  %destination = buffer.view %output[%offset] : buffer -> view<1024xi8>
+  %words = vector.load %source[0] : view<1024xi64> -> vector<1024xi64>
+  %bytes = vector.trunci %words : vector<1024xi64> to vector<1024xi8>
+  %head = vector.slice %bytes[0] : vector<1024xi8> -> vector<495xi8>
+  %body = vector.slice %bytes[495] : vector<1024xi8> -> vector<512xi8>
+  %tail = vector.slice %bytes[1007] : vector<1024xi8> -> vector<17xi8>
+  vector.store %head, %destination[0] : vector<495xi8>, view<1024xi8>
+  vector.store %body, %destination[495] : vector<512xi8>, view<1024xi8>
+  vector.store %tail, %destination[1007] : vector<17xi8>, view<1024xi8>
+  kernel.return
+}
+
+// ----
+CHECK: .amdhsa_private_segment_fixed_size 0

@@ -65,9 +65,14 @@ iree_status_t loom_amdgpu_byte_permute_emitter_emit(
       uint32_t promotion_index = selector_index;
       if (selector_index == emitter->selector_count) {
         entry.immediate = selector;
+        const loom_amdgpu_descriptor_ref_t move =
+            loom_low_register_type_class_id(emitter->selector_type) ==
+                    LOOM_AMDGPU_REG_CLASS_ID_VGPR
+                ? LOOM_AMDGPU_DESCRIPTOR_REF_V_MOV_B32
+                : LOOM_AMDGPU_DESCRIPTOR_REF_S_MOV_B32;
         IREE_RETURN_IF_ERROR(loom_amdgpu_emit_const_u32(
-            context, source_op, LOOM_AMDGPU_DESCRIPTOR_REF_S_MOV_B32, selector,
-            emitter->selector_type, &entry.register_value));
+            context, source_op, move, selector, emitter->selector_type,
+            &entry.register_value));
         if (emitter->selector_count < IREE_ARRAYSIZE(emitter->selector_cache)) {
           promotion_index = emitter->selector_count++;
         } else {

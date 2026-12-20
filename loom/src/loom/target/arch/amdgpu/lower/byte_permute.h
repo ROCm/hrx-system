@@ -36,7 +36,7 @@ static_assert(sizeof(loom_amdgpu_byte_permute_plan_t) == 4,
 typedef struct loom_amdgpu_byte_permute_selector_cache_entry_t {
   // Byte selector payload represented by this cache entry.
   uint32_t immediate;
-  // SGPR materialized for the selector payload.
+  // Register materialized for the selector payload.
   loom_value_id_t register_value;
 } loom_amdgpu_byte_permute_selector_cache_entry_t;
 
@@ -45,9 +45,10 @@ typedef struct loom_amdgpu_byte_permute_emitter_t {
   loom_amdgpu_byte_permute_plan_t plan;
   // Resolved descriptor used by every emitted permutation.
   loom_low_lower_resolved_descriptor_t descriptor;
-  // SGPR type used to materialize selectors for the regular packet form.
+  // Register selector bank. Defaults to SGPR. Emitters reading scalar data
+  // can set this to a VGPR type before materializing the first selector.
   loom_type_t selector_type;
-  // Most recently used selector SGPRs cached by immediate payload.
+  // Most recently used selectors cached by immediate payload.
   loom_amdgpu_byte_permute_selector_cache_entry_t
       selector_cache[LOOM_AMDGPU_MAX_PACKED_32BIT_REGISTERS];
   // Number of populated entries in |selector_cache|.

@@ -16,14 +16,16 @@
 extern "C" {
 #endif
 
-// Eager decisions indexed by SSA value across successive rewrite worklists.
+// Function-local placement decisions retained across rewrite worklists.
 typedef struct loom_vector_component_deferrals_t {
   // Function storage that outlives the planner's worklist scratch arena.
   iree_arena_allocator_t* arena;
-  // Preserve each producer. Its sole store can still stream the computation.
+  // Eager producers whose sole store can still stream the computation.
   loom_target_deferred_values_t* producers;
-  // Preserve each producer and its stores until the physical rows are known.
+  // Eager producers and stores preserved until the physical rows are known.
   loom_target_deferred_values_t* transfers;
+  // Pure conversions waiting for the actual users of their captured packets.
+  struct loom_vector_deferred_conversion_t* conversions;
 } loom_vector_component_deferrals_t;
 
 typedef struct loom_vector_component_packet_callbacks_t {
@@ -36,7 +38,7 @@ typedef struct loom_vector_component_packet_callbacks_t {
       void* user_data, const loom_op_t* source_op,
       const loom_target_contract_query_result_t* authored_query_result,
       uint64_t created_op_count, uint64_t erased_op_count);
-  // Borrowed function-local decisions, or NULL during final legalization.
+  // Borrowed decisions for this function and legalization mode.
   loom_vector_component_deferrals_t* deferrals;
 } loom_vector_component_packet_callbacks_t;
 
@@ -104,6 +106,12 @@ iree_status_t loom_vector_component_packet_legalize(
     loom_vector_component_packet_callbacks_t callbacks,
     loom_vector_component_packet_query_cache_t* out_query_cache,
     uint32_t* out_rewritten_op_count);
+
+// Places deferred conversions once window and transfer rewrites have finished.
+// Their reads remain at the original observation point.
+void loom_vector_component_place_conversions(
+    const loom_module_t* module,
+    const loom_vector_component_deferrals_t* deferrals);
 
 #ifdef __cplusplus
 }  // extern "C"

@@ -143,3 +143,34 @@ check.scenario @overlapping_bytes_values {
   }
   check.return
 }
+
+// The first store overwrites the fifth source lane. Its original low byte
+// must survive, and the short final word must leave the following byte alone.
+func.def @narrow_in_place(%data: buffer) {
+  %base = index.constant 0 : offset
+  %words = buffer.view %data[%base] : buffer -> view<7xi64>
+  %bytes = buffer.view %data[%base] : buffer -> view<56xi8>
+  %input = vector.load %words[0] : view<7xi64> -> vector<7xi64>
+  %low = vector.trunci %input : vector<7xi64> to vector<7xi8>
+  %first = vector.slice %low[0] : vector<7xi8> -> vector<4xi8>
+  %last = vector.slice %low[4] : vector<7xi8> -> vector<3xi8>
+  vector.store %first, %bytes[32] : vector<4xi8>, view<56xi8>
+  vector.store %last, %bytes[36] : vector<3xi8>, view<56xi8>
+  func.return
+}
+
+check.scenario @narrow_in_place_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    // 0x0102030405060701 keeps every discarded byte nonzero.
+    %data = check.generate.iota offset(72623859790382849) step(17) : tensor<7xi64>
+    %bytes = check.tensor.view %data offset(32) : tensor<7xi64> -> tensor<7xi8>
+    %guard = check.tensor.view %data offset(39) : tensor<7xi64> -> tensor<1xi8>
+    %expected = check.generate.iota offset(1) step(17) : tensor<7xi8>
+    %untouched = check.generate.fill value(1) : tensor<1xi8>
+    check.compare<@narrow_in_place>(%data) : (tensor<7xi64>) -> () {
+      check.expect.bitwise actual(%bytes) expected(%expected) : tensor<7xi8>
+      check.expect.bitwise actual(%guard) expected(%untouched) : tensor<1xi8>
+    }
+  }
+  check.return
+}

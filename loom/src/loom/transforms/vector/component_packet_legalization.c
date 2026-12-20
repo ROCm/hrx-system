@@ -794,8 +794,9 @@ static iree_status_t loom_vector_component_expand_retained_packet_closures(
           iree_min(closure->first_load_ordinal, load_ordinal);
       const loom_value_t* load_value =
           loom_module_value(plan->context->module, operand);
-      closure->linearize_memory |= plan->callbacks.deferrals && retain_width &&
-                                   loom_type_rank(load_value->type) > 1;
+      closure->linearize_memory |=
+          plan->context->mode == LOOM_TARGET_LEGALIZATION_MODE_EAGER &&
+          retain_width && loom_type_rank(load_value->type) > 1;
       IREE_RETURN_IF_ERROR(loom_vector_packet_load_candidate_bits(
           plan->context, loom_value_def_op(load_value), policy,
           load_value->type, &retained_load->candidate_bits));
@@ -827,7 +828,7 @@ static iree_status_t loom_vector_component_expand_retained_packet_closures(
     loom_value_for_each_use(result_value, use) {
       const loom_op_t* user_op = loom_use_user_op(*use);
       if (user_op->result_count != 1) {
-        if (plan->callbacks.deferrals &&
+        if (plan->context->mode == LOOM_TARGET_LEGALIZATION_MODE_EAGER &&
             loom_type_rank(result_value->type) > 1 &&
             loom_vector_store_isa(user_op) && !record->blocked &&
             (retain_width || loom_vector_component_spans_registers(
@@ -1463,7 +1464,7 @@ static iree_status_t loom_vector_component_select(
          !loom_vector_packet_private_staging_allowed(policy))) {
       if (!last->store_packet_bits) {
         component->action = LOOM_VECTOR_COMPONENT_DEFER_TO_STORE;
-      } else if (plan->callbacks.deferrals) {
+      } else if (plan->context->mode == LOOM_TARGET_LEGALIZATION_MODE_EAGER) {
         // The composed store could not stream. Preserve this consumer until
         // final legalization can see the producer's actual representation.
         loom_vector_component_deferrals_t* deferrals =
@@ -1684,10 +1685,10 @@ static iree_status_t loom_vector_component_defer_shaped_load_component(
     loom_vector_component_plan_t* plan,
     const loom_vector_component_t* component, bool* out_deferred) {
   *out_deferred = false;
-  loom_vector_component_deferrals_t* deferrals = plan->callbacks.deferrals;
-  if (!deferrals) {
+  if (plan->context->mode != LOOM_TARGET_LEGALIZATION_MODE_EAGER) {
     return iree_ok_status();
   }
+  loom_vector_component_deferrals_t* deferrals = plan->callbacks.deferrals;
 
   uint32_t member_index = component->first_member_index;
   while (member_index != LOOM_VECTOR_COMPONENT_INDEX_INVALID) {

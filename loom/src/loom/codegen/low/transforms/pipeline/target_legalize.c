@@ -140,7 +140,7 @@ typedef struct loom_low_target_legalize_function_state_t {
     // Allocated entry capacity.
     iree_host_size_t capacity;
   } pending_packet_plan_values;
-  // Producers and transfers retained across eager worklists.
+  // Packet placement decisions retained across rewrite worklists.
   loom_vector_component_deferrals_t component_deferrals;
   // Optional compile report receiving cold legalization decision rows.
   loom_target_compile_report_t* compile_report;
@@ -1756,10 +1756,7 @@ static iree_status_t loom_low_target_legalize_begin_iteration(
           .rewritten_fn = state->compile_report != NULL
                               ? loom_low_target_legalize_report_packet_rewrite
                               : NULL,
-          .deferrals = state->legalization_context.mode ==
-                               LOOM_TARGET_LEGALIZATION_MODE_EAGER
-                           ? &state->component_deferrals
-                           : NULL,
+          .deferrals = &state->component_deferrals,
       },
       &state->packet_query_cache, &rewritten_op_count);
   if (state->report_lineage.initialized) {
@@ -1997,6 +1994,9 @@ IREE_ATTRIBUTE_NOINLINE static iree_status_t loom_low_target_legalize_function(
       &rewrite_driver, selection->func, loom_func_like_body(selection->func),
       selection->func.op, &rewrite_options, &rewrite_callbacks,
       &rewrite_result);
+  if (iree_status_is_ok(status) && state.component_deferrals.conversions) {
+    loom_vector_component_place_conversions(module, &state.component_deferrals);
+  }
   // Queries and rewrites borrow the pass-owned facts. Release their state
   // before invalidation so final legality can acquire a fresh scope after IR
   // changes.
