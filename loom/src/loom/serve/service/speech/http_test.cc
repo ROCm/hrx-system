@@ -199,4 +199,43 @@ TEST_F(SpeechHttpTest, ReleaseFailureDoesNotPublishCompletion) {
   EXPECT_EQ(response.find("speech.audio.done"), std::string::npos);
 }
 
+TEST_F(SpeechHttpTest, EmptyWaveformReportsContextExhaustionAfterRelease) {
+  ASSERT_NO_FATAL_FAILURE(Allocate(true));
+  const loom_serve_speech_block_t block = {
+      .complete = true,
+      .context_capacity = 32,
+      .prompt_positions = 31,
+      .generated_positions = 1,
+      .context_exhausted = true,
+  };
+  ASSERT_NO_FATAL_FAILURE(Publish(block, LOOM_SERVICE_PUBLICATION_EMPTY));
+  IREE_ASSERT_OK(http_.CheckPending(client_.get()));
+  std::string response;
+  ASSERT_NO_FATAL_FAILURE(Finish(&response));
+  EXPECT_EQ(response.find("speech.audio.delta"), std::string::npos);
+  EXPECT_NE(response.find("event: speech.audio.done\ndata: {\"frames\":0,"
+                          "\"finish_reason\":\"length\",\"usage\":{"
+                          "\"prompt_positions\":31,\"generated_positions\":1,"
+                          "\"context_capacity\":32}}\n\n"),
+            std::string::npos);
+}
+
+TEST_F(SpeechHttpTest, NativePcmPreservesInterleavedSamplesAndTrailer) {
+  ASSERT_NO_FATAL_FAILURE(Allocate(false, {44100, 2}));
+  const std::string pcm("\x00\x80\xff\x7f", 4);
+  const loom_serve_speech_block_t block = {
+      .frame_count = 1,
+      .samples = iree_make_const_byte_span(pcm.data(), pcm.size()),
+      .complete = true,
+      .pcm16 = true,
+  };
+  ASSERT_NO_FATAL_FAILURE(Publish(block, LOOM_SERVICE_PUBLICATION_MOVED));
+  std::string response;
+  ASSERT_NO_FATAL_FAILURE(Finish(&response));
+  EXPECT_NE(response.find("audio/pcm;rate=44100;channels=2"),
+            std::string::npos);
+  EXPECT_NE(response.find("4\r\n" + pcm + "\r\n0\r\nLoom-Request-Metrics: "),
+            std::string::npos);
+}
+
 }  // namespace

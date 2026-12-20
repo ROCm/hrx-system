@@ -19,8 +19,11 @@
 extern "C" {
 #endif
 
-// Fixed waveform geometry for one prepared model. Samples are interleaved
-// little-endian F32; a frame contains one sample from every channel.
+typedef struct loom_serve_speech_voice_captures_t
+    loom_serve_speech_voice_captures_t;
+
+// Fixed waveform format for one prepared model. A frame contains one
+// interleaved sample from every channel.
 typedef struct loom_serve_speech_format_t {
   // Waveform frames per second, independent of model steps or HTTP packets.
   uint32_t sample_rate;
@@ -34,11 +37,24 @@ typedef struct loom_serve_speech_block_t {
   uint64_t position;
   // Number of live waveform frames; zero does not imply end-of-stream.
   iree_host_size_t frame_count;
-  // Borrowed interleaved F32 bytes, exactly frame_count * channels * 4 bytes.
+  // Interleaved samples, one per channel per frame. Defaults to F32LE.
   // Batch release invalidates this view.
   iree_const_byte_span_t samples;
   // The source has no more waveform output after this block.
   bool complete;
+  // The producer returned S16LE. Native readers opt in to this encoding.
+  bool pcm16;
+  // Portable model-owned artifact on requested successful completion. Its
+  // bytes are borrowed through encode, under the same ownership as samples.
+  iree_const_byte_span_t take;
+  // Configured sequence length when source reports final usage.
+  uint64_t context_capacity;
+  // Input sequence positions consumed by text, registrations, and history.
+  uint64_t prompt_positions;
+  // Generated model positions, independent of output playback speed.
+  uint64_t generated_positions;
+  // The deployment context stopped synthesis before the model emitted EOS.
+  bool context_exhausted;
 } loom_serve_speech_block_t;
 
 // Source-established compatibility of one request's next numerical operation.
@@ -66,7 +82,7 @@ typedef struct loom_serve_speech_generator_t {
   iree_host_size_t request_capacity;
   // Maximum sum of source work units in one compatible numerical batch.
   uint64_t batch_units;
-  // Bounded prepared voice slots; zero selects source-owned static voice IDs.
+  // Fixed speaker slots. Without prepare_recording, zero selects static IDs.
   iree_host_size_t voice_capacity;
   // CPU preparation returns an owned request handle, with no device submission
   // or shared admission mutation. Source rejection returns OK with an owned
@@ -153,6 +169,25 @@ typedef struct loom_serve_speech_generator_t {
                             loom_runtime_memory_admission_t* out_admission);
   // Optional evictable speaker prefixes maintained by the service owner.
   struct loom_serve_speech_checkpoint_cache_t* checkpoints;
+  // Model positions per request, or zero when the model reports no usage.
+  iree_host_size_t context_capacity;
+  // The model accepts and exports client-owned recordings and performances.
+  bool portable_takes;
+  // Optional alternative to prepare for an ordered selection. Request bytes
+  // are borrowed for the call. Captures remain live through retirement.
+  iree_status_t (*prepare_selection)(
+      void* self, iree_host_size_t row_index,
+      const loom_serve_speech_request_t* request,
+      const loom_serve_speech_voice_captures_t* voices, void** out_invocation,
+      loom_service_input_rejection_t* out_rejection);
+  // Optional enrollment with a transcript or a client-owned take. Audio and
+  // transcript are borrowed for the call. A zero voice_capacity allows the
+  // registration to live independently of any fixed device slot.
+  iree_status_t (*prepare_recording)(
+      void* self, iree_host_size_t row_index, iree_host_size_t voice_index,
+      const iree_codec_audio_source_t* audio, iree_string_view_t transcript,
+      bool return_take, void** out_invocation, void** out_voice,
+      loom_service_input_rejection_t* out_rejection);
 } loom_serve_speech_generator_t;
 
 #ifdef __cplusplus

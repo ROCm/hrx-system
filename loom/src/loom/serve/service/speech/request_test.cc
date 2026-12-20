@@ -107,6 +107,27 @@ TEST(SpeechRequestTest, DecodesRetainedStringsAndCustomVoice) {
   loom_serve_speech_request_deinitialize(&request);
 }
 
+TEST(SpeechRequestTest, NativeNamesRetainTheFirstVoiceAndAdditionalSpeakers) {
+  loom_serve_speech_request_t request;
+  std::string middle = "日";
+  const iree_string_view_t ids[] = {
+      IREE_SVL("alba"), iree_make_string_view(middle.data(), middle.size()),
+      IREE_SVL("alba")};
+  IREE_ASSERT_OK(loom_serve_speech_request_initialize_text_voices(
+      IREE_SV("hi"), {IREE_ARRAYSIZE(ids), ids}, {}, 0, 1.0f,
+      iree_allocator_system(), &request));
+  middle.assign(middle.size(), 'x');
+  auto job = request;
+  request = {};
+  ASSERT_EQ(loom_serve_speech_voice_count(&job), 3u);
+  EXPECT_EQ(std::string(iree_string_builder_buffer(&job.voice)), "alba");
+  EXPECT_TRUE(iree_string_view_equal(loom_serve_speech_voice_id(&job, 1),
+                                     IREE_SV("日")));
+  EXPECT_TRUE(iree_string_view_equal(loom_serve_speech_voice_id(&job, 2),
+                                     IREE_SV("alba")));
+  loom_serve_speech_request_deinitialize(&job);
+}
+
 TEST(SpeechRequestTest, RejectsAmbiguousAndUnsupportedProtocol) {
   const char* cases[] = {
       R"({"input":"hello","voice":"alba","response_format":"pcm"})",

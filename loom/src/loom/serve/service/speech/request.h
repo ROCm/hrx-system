@@ -17,7 +17,8 @@ extern "C" {
 
 // Zero selects standard 24 kHz mono PCM16 over chunked HTTP.
 typedef struct loom_serve_speech_http_profile_t {
-  // Retain the source sample rate and channel count.
+  // HTTP permits any source geometry. Native readers also accept S16LE
+  // blocks without expanding the samples to the default F32LE format.
   bool native_pcm;
   // Frame PCM16 blocks as server-sent events.
   bool event_stream;
@@ -37,7 +38,25 @@ typedef struct loom_serve_speech_request_t {
   float speed;
   // HTTP waveform geometry and framing, independent of model controls.
   loom_serve_speech_http_profile_t profile;
+  // Portable references in request order, framed as for history below.
+  iree_string_builder_t references;
+  // Ordered, client-owned history. Each artifact is prefixed by its exact
+  // unaligned little-endian u64 byte length. Empty for a fresh performance.
+  iree_string_builder_t history;
+  // The client requested the model's portable completed take.
+  bool return_take;
+  // Additional names after voice, packed in request order. NULL for a
+  // scalar selector or a request conditioned only by portable references.
+  struct loom_serve_speech_voice_ids_t* additional;
 } loom_serve_speech_request_t;
+
+// Returns the number of named speakers, excluding portable references.
+iree_host_size_t loom_serve_speech_voice_count(
+    const loom_serve_speech_request_t* request);
+
+// Borrows the ID of a named speaker below loom_serve_speech_voice_count().
+iree_string_view_t loom_serve_speech_voice_id(
+    const loom_serve_speech_request_t* request, iree_host_size_t ordinal);
 
 // Copies a native request without JSON encoding. Text, voice, and instructions
 // must be UTF-8; text and voice are nonempty and voice contains no NUL. Speed
@@ -45,6 +64,12 @@ typedef struct loom_serve_speech_request_t {
 // voice/instruction support. Failure leaves a deinitializable empty value.
 iree_status_t loom_serve_speech_request_initialize_text(
     iree_string_view_t input, iree_string_view_t voice,
+    iree_string_view_t instructions, uint64_t seed, float speed,
+    iree_allocator_t host_allocator, loom_serve_speech_request_t* out_request);
+
+// Native counterpart for an ordered, nonempty list of named voices.
+iree_status_t loom_serve_speech_request_initialize_text_voices(
+    iree_string_view_t input, iree_string_view_list_t voices,
     iree_string_view_t instructions, uint64_t seed, float speed,
     iree_allocator_t host_allocator, loom_serve_speech_request_t* out_request);
 
