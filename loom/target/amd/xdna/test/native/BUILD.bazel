@@ -88,7 +88,6 @@ _VM_REFERENCE_COMPATIBLE_WITH = loom_config_compatible_with([
         "matrix_tile_update",
         "packed_float_remainder",
         "scalar_conversion",
-        "segmented_streams",
         "staged_bindings",
         "strided_records",
         "vector_lanes",
@@ -132,6 +131,17 @@ loom_test(
         "streamed_offsets",
     ]
 ]
+
+loom_test(
+    name = "segmented_streams_execution_test",
+    srcs = ["segmented_streams.loom"],
+    benchmark_smoke = False,
+    execution_profiles = [XDNA_PORTABLE_HARDWARE_PROFILE],
+    workloads = {
+        "optional": {"config": {"optional": "true"}},
+        "positive": {},
+    },
+)
 
 loom_test(
     name = "active_streams_execution_test",

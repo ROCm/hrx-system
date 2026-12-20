@@ -26,6 +26,8 @@ typedef struct loom_aie4_shim_index_t {
   uint32_t words_stride;
   // Descriptors in a shim chain. Zero for ordinary traversals.
   uint8_t segments;
+  // The length word also encodes the live wrap of pitched rows.
+  bool live_wrap;
 } loom_aie4_shim_index_t;
 
 // Binding traversal delegated to the column's memory DMA.
@@ -51,7 +53,26 @@ typedef enum loom_aie4_index_kind_e {
   LOOM_AIE4_INDEX_SEGMENTS,
   // A packed segment staged through column SRAM.
   LOOM_AIE4_INDEX_COLUMN,
+  // The task writer selects the segments before the group runs.
+  LOOM_AIE4_INDEX_LIST,
 } loom_aie4_index_kind_t;
+
+// Segment facts shared by the direct controller and the task writer.
+typedef struct loom_aie4_segment_t {
+  // Number of rows sharing a live prefix, or one for a single traversal.
+  uint32_t rows;
+  // Whole records in each group counted by the task writer.
+  uint32_t group;
+  // Optional words_offset and words_stride for direct controller reads.
+  const loom_named_attr_t* words;
+} loom_aie4_segment_t;
+
+// Plans one descriptor execution at every selected binding displacement.
+iree_string_view_t loom_aie4_plan_segment(
+    const loom_module_t* module, const loom_op_t* op,
+    const loom_xdna_dma_facts_t* shim, uint64_t external, uint32_t length,
+    uint32_t period, uint32_t stride, loom_aie4_index_kind_t kind,
+    loom_aie4_shim_task_t* task, loom_aie4_segment_t* segment);
 
 // The binding span covers the displacement and reach of each segment.
 iree_string_view_t loom_aie4_plan_index(

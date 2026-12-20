@@ -39,7 +39,8 @@ static bool loom_aie4_list_field(uint32_t limit, uint32_t segments,
          offset + (uint64_t)(segments - 1) * stride + width <= limit;
 }
 
-iree_string_view_t loom_aie4_plan_list(const loom_xdna_array_family_t* family,
+iree_string_view_t loom_aie4_plan_list(const loom_module_t* module,
+                                       const loom_xdna_array_family_t* family,
                                        const loom_op_t* op, uint32_t column,
                                        uint64_t external, uint32_t period,
                                        uint32_t stride, uint64_t records,
@@ -64,42 +65,22 @@ iree_string_view_t loom_aie4_plan_list(const loom_xdna_array_family_t* family,
       &loom_xdna_array_tile_facts(family, sram)->memory;
   const uint32_t length = fifo->transfer.remaining;
   const uint64_t words = (uint64_t)period * (length / 4);
-  const uint64_t span = (uint64_t)FIELD(value_extent).i64;
   const uint32_t unit = VALUE(unit);
   const uint32_t step = VALUE(step);
-  if ((period != 1 && stride != length) ||
-      words > shim->maximum_encoded_transfer_length ||
-      records / period > AIE4_LIST_MAX_SEGMENTS ||
-      span < (unit ? length : 4 * words) ||
-      span > shim->address_maximum - external) {
-    return IREE_SV("bounded contiguous segments fitting the column DMA list");
+  if (records / period > AIE4_LIST_MAX_SEGMENTS) {
+    return IREE_SV("a segment count fitting the column DMA list");
   }
   loom_aie4_shim_task_t* task = &fifo->transfer.shim;
-  *task = (loom_aie4_shim_task_t){.span = span, .records_per_issue = period};
-  const loom_low_descriptor_set_t* set = loom_aie4_array_descriptor_set();
-  const loom_low_descriptor_layout_t* fields = loom_low_descriptor_layout(
-      set, &set->descriptors[loom_low_op_descriptor(op)]);
-  const bool pitched = attributes.count == fields->immediate_count;
-  uint32_t rows = 1;
-  uint32_t group = 1;
-  if (pitched) {
-    const uint64_t count =
-        (uint64_t)attributes.entries[attributes.count - 3].value.i64;
-    group = (uint32_t)attributes.entries[attributes.count - 2].value.i64;
-    const uint64_t pitch =
-        (uint64_t)attributes.entries[attributes.count - 1].value.i64;
-    if (!unit || !group) {
-      return IREE_SV("a live length selecting whole FIFO groups in each row");
-    }
-    const iree_string_view_t error = loom_aie4_plan_selected_rows(
-        shim, length, period, count, pitch, group, task);
-    if (!iree_string_view_is_empty(error)) {
-      return error;
-    }
-    rows = (uint32_t)count;
-  } else if (attributes.count + 3 != fields->immediate_count) {
-    return IREE_SV("window_count, window_group and window_stride together");
+  loom_aie4_segment_t segment;
+  const iree_string_view_t reason =
+      loom_aie4_plan_segment(module, op, shim, external, length, period, stride,
+                             LOOM_AIE4_INDEX_LIST, task, &segment);
+  if (!iree_string_view_is_empty(reason)) {
+    return reason;
   }
+  const uint32_t rows = segment.rows;
+  const uint32_t group = segment.group;
+  const bool pitched = rows > 1;
   const uint32_t width = VALUE(width);
   const uint32_t segments = (uint32_t)(records / period);
   const uint32_t limit = core->local_capacity - AIE4_LIST_ARGUMENT_BYTES;

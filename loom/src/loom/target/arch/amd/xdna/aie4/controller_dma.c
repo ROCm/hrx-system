@@ -271,22 +271,15 @@ static void loom_aie4_write_count(loom_aie4_controller_t* job,
   loom_aie4_word(&job->page, 0);
 }
 
-static bool loom_aie4_updates_wrap(const loom_aie4_transfer_t* transfer,
-                                   uint32_t side) {
-  return transfer->shim.wraps[0] &&
-         transfer->endpoints[side].facts->kind == LOOM_XDNA_TILE_KIND_SHIM_NOC;
-}
-
 static void loom_aie4_write_length(loom_aie4_controller_t* job,
-                                   const loom_aie4_transfer_t* transfer,
-                                   uint32_t side, uint32_t slot) {
-  const loom_aie4_endpoint_t* endpoint = &transfer->endpoints[side];
+                                   const loom_aie4_endpoint_t* endpoint,
+                                   uint32_t slot, bool live_wrap) {
   const uint32_t base =
       loom_aie4_slot_address(endpoint) + slot * AIE4_COLUMN_BD_BYTES;
   const uint32_t offset =
       endpoint->facts->kind == LOOM_XDNA_TILE_KIND_MEMORY ? 4 : 8;
   loom_aie4_write_count(job, base + offset);
-  if (loom_aie4_updates_wrap(transfer, side)) {
+  if (live_wrap && endpoint->facts->kind == LOOM_XDNA_TILE_KIND_SHIM_NOC) {
     // The count encodes the two wrap fields. Restore the burst setting
     // that shares their word before queuing the installed descriptor.
     loom_aie4_write_count(job, base + 12);
@@ -304,7 +297,8 @@ void loom_aie4_add_transfer(loom_aie4_transfer_batch_t* batch, uint32_t index,
     batch->task_bytes += 12;
     if (transfer->selection->words_address) {
       batch->task_bytes +=
-          8 + 2 * 12 + (transfer->shim.wraps[0] ? AIE4_WRITE_WRAP_BYTES : 0);
+          8 + 2 * 12 +
+          (transfer->selection->live_wrap ? AIE4_WRITE_WRAP_BYTES : 0);
     }
   }
   for (uint32_t side = 0; side < 2; ++side) {
@@ -354,8 +348,10 @@ iree_status_t loom_aie4_issue_transfers(loom_aie4_controller_t* job,
         &window[iree_math_count_trailing_zeros_u32(mask)];
     if (transfer->selection && transfer->selection->words_address) {
       loom_aie4_read_length(job, transfer->selection->words_address);
-      loom_aie4_write_length(job, transfer, 0, 0);
-      loom_aie4_write_length(job, transfer, 1, 0);
+      for (uint32_t side = 0; side < 2; ++side) {
+        loom_aie4_write_length(job, &transfer->endpoints[side], 0,
+                               transfer->selection->live_wrap);
+      }
     }
     loom_aie4_queue_tasks(job, &transfer->endpoints[1]);
     loom_aie4_queue_tasks(job, &transfer->endpoints[0]);
@@ -406,7 +402,8 @@ static void loom_aie4_apply_lengths(loom_aie4_controller_t* job,
   for (uint32_t i = 0; i < fifo->index.segments; ++i) {
     loom_aie4_read_length(
         job, fifo->index.words_address + i * fifo->index.words_stride);
-    loom_aie4_write_length(job, &fifo->transfer, !fifo->ingress, i);
+    loom_aie4_write_length(job, &fifo->transfer.endpoints[!fifo->ingress], i,
+                           fifo->index.live_wrap);
   }
 }
 
@@ -495,7 +492,9 @@ static uint32_t loom_aie4_batch_fifos(const loom_aie4_fifos_t* fifos,
     }
     if (slots && fifo->index.words_address) {
       batch.variable |= bit;
-      const bool wrap = loom_aie4_updates_wrap(&fifo->transfer, !fifo->ingress);
+      const bool wrap = fifo->index.live_wrap &&
+                        fifo->transfer.endpoints[!fifo->ingress].facts->kind ==
+                            LOOM_XDNA_TILE_KIND_SHIM_NOC;
       batch.length_bytes +=
           slots * (8 + 12 + (wrap ? AIE4_WRITE_WRAP_BYTES : 0));
     }

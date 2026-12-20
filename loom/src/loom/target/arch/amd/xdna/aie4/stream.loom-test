@@ -134,6 +134,7 @@ low.func.def public retain target<amd.xdna.aie4.array> abi(array_program) abi_la
 
 // Bit 32 comes from the selector, independently of the relocated origin.
 // The task writer must load both words even with just one transfer.
+// The second sample is 64 bytes after the first at the chosen origin.
 pipeline.def<kernel> public @wide_displacement() run(%binding: buffer) {
   %bank = buffer.assume.alignment %binding {minimum_alignment = 8} : buffer
   %pool = pipeline.memory<workgroup>[0, 2] : pool
@@ -157,9 +158,10 @@ pipeline.def<kernel> public @wide_displacement() run(%binding: buffer) {
     %raw = view.load %slot[0] : view<1xi64> -> i64
     %bounded = scalar.assume %raw [range(%raw, 0, 4294967296), multiple_of(%raw, 8)] : i64
     %offset = index.cast %bounded : i64 to offset
-    %value = buffer.view %bank[%offset] : buffer -> view<1xi64>
+    %value = buffer.view %bank[%offset] : buffer -> view<2xi32, #encoding.layout.strided<strides=[16]>>
     %write, %payload = channel.reserve %values : channel<tile<1xi64>> -> (write<tile<1xi64>>, view<1xi64>)
-    %copy = kernel.async.copy %value to %payload {cache_scope = workgroup, cache_temporal = regular, direction = global_to_workgroup} : view<1xi64> to view<1xi64> -> kernel.async.token
+    %samples = view.bitcast %payload : view<1xi64> -> view<2xi32>
+    %copy = kernel.async.copy %value to %samples {cache_scope = workgroup, cache_temporal = regular, direction = global_to_workgroup} : view<2xi32, #encoding.layout.strided<strides=[16]>> to view<2xi32> -> kernel.async.token
     %group = kernel.async.group %copy : kernel.async.token -> kernel.async.group
     kernel.async.wait %group {newer_groups = 0} : kernel.async.group
     channel.publish %write : write<tile<1xi64>>
@@ -173,7 +175,7 @@ pipeline.def<kernel> public @wide_displacement() run(%binding: buffer) {
 
 // ----
 
-CHECK: fifo.load.list *value_extent = 4294967304, *value_width = 8, *
+CHECK: fifo.load.list *value_extent = 4294967364, *value_width = 8, *
 
 // ====
 
