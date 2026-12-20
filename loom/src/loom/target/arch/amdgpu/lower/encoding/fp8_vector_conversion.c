@@ -488,6 +488,15 @@ static iree_status_t loom_amdgpu_vector_fp8_pack_f32_lanes(
   }
 
   IREE_ASSERT_EQ(state->plan->result_element_type, LOOM_SCALAR_TYPE_F16);
+  // E4M3 and E5M2 widen exactly to F16, even in the subnormal range.
+  // Decoded infinities and quiet NaNs are independent of rounding direction.
+  // Multiplying by a scale can introduce bits that require nearest-even.
+  if (lane_count == 2 && !loom_amdgpu_vector_fp8_plan_has_scale(state->plan) &&
+      state->float16_pack_descriptors->truncate_f16_pair.descriptor != NULL) {
+    return loom_amdgpu_emit_exact_f32_pair_to_packed_f16(
+        state->context, state->source_op, state->float16_pack_descriptors,
+        low_f32_lanes[0], high_lane, state->result_lane_type, out_low_packed);
+  }
   return loom_amdgpu_emit_f32_pair_to_packed_f16(
       state->context, state->source_op, state->float16_pack_descriptors,
       low_f32_lanes[0], high_lane, state->result_lane_type, out_low_packed);

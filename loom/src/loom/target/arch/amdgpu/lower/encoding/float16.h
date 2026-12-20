@@ -121,8 +121,8 @@ iree_status_t loom_amdgpu_emit_f32_pair_to_packed_f16(
     loom_value_id_t low_source_lane, loom_value_id_t high_source_lane,
     loom_type_t lane_type, loom_value_id_t* out_packed);
 
-// Converts two finite, exactly F16-representable F32 lanes with the target's
-// packed RTZ instruction. The planner must prove the exactness precondition.
+// Converts two F32 lanes with the packed RTZ instruction. The caller proves
+// that both conversions agree with round-to-nearest-even.
 iree_status_t loom_amdgpu_emit_exact_f32_pair_to_packed_f16(
     loom_low_lower_context_t* context, const loom_op_t* source_op,
     const loom_amdgpu_float16_pack_descriptors_t* descriptors,
