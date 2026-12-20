@@ -91,8 +91,7 @@ iree_string_view_t loom_aie4_attach_stream(loom_aie4_progress_t* cursor,
 }
 
 bool loom_aie4_bindings_independent(const loom_aie4_action_t* a,
-                                    const loom_aie4_action_t* b,
-                                    bool fixed_origins) {
+                                    const loom_aie4_action_t* b) {
   if (a->descriptor == AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_DMA_LOAD &&
       b->descriptor == AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_DMA_LOAD) {
     return true;
@@ -107,7 +106,7 @@ bool loom_aie4_bindings_independent(const loom_aie4_action_t* a,
     if (distance >= a->binding_span || !b->binding_span) {
       return true;
     }
-    if (!fixed_origins || !a->pattern || !b->pattern) {
+    if (!a->pattern || !b->pattern) {
       return false;
     }
     // One side may move a whole row per record while the other streams
@@ -134,8 +133,7 @@ bool loom_aie4_streams_independent(const loom_aie4_stream_t* a,
   return loom_aie4_core_link(a) || loom_aie4_core_link(b) ||
          (a->binding_policy == LOOM_AIE4_STREAM_EXCLUSIVE_OUTPUT &&
           b->binding_policy == LOOM_AIE4_STREAM_EXCLUSIVE_OUTPUT) ||
-         loom_aie4_bindings_independent(&a->transfer, &b->transfer,
-                                        !a->index && !b->index);
+         loom_aie4_bindings_independent(&a->transfer, &b->transfer);
 }
 
 static void loom_aie4_reserve_scratch(loom_aie4_column_scratch_t* scratch,
