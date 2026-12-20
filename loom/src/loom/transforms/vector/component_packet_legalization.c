@@ -21,23 +21,13 @@
 #include "loom/util/fact_origin.h"
 #include "loom/util/fact_vector_partition.h"
 
-// Limit the number of statically emitted packet operations per component.
-// A terminal can consume a larger expression with a single packet loop.
-#define LOOM_VECTOR_COMPONENT_PACKET_OP_LIMIT 64u
 #define LOOM_VECTOR_COMPONENT_MEMBER_LIMIT \
-  (LOOM_VECTOR_COMPONENT_PACKET_OP_LIMIT / 2u)
+  (LOOM_VECTOR_PACKET_STATIC_OP_LIMIT / 2u)
 
 typedef enum loom_vector_component_candidate_scope_e {
   LOOM_VECTOR_COMPONENT_CANDIDATE_SCOPE_REJECTED_ROOTS = 0,
   LOOM_VECTOR_COMPONENT_CANDIDATE_SCOPE_LEGAL_PRODUCERS = 1,
 } loom_vector_component_candidate_scope_t;
-
-static uint32_t loom_vector_component_expansion_op_limit(
-    const loom_target_vector_packet_policy_t* policy) {
-  return policy->maximum_component_expansion_op_count != 0
-             ? policy->maximum_component_expansion_op_count
-             : LOOM_VECTOR_COMPONENT_PACKET_OP_LIMIT;
-}
 
 // Keep widths whose static expansion fits one component. Applying this before
 // union preserves the opportunity to select each smaller group independently.

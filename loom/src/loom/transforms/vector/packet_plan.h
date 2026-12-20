@@ -32,6 +32,14 @@ extern "C" {
 // aggregate types from expanding without limit.
 #define LOOM_VECTOR_PACKET_DYNAMIC_WINDOW_OP_LIMIT 384u
 
+// Bounds static expansion of a component, including additional packet origins.
+static inline uint32_t loom_vector_component_expansion_op_limit(
+    const loom_target_vector_packet_policy_t* policy) {
+  return policy->maximum_component_expansion_op_count
+             ? policy->maximum_component_expansion_op_count
+             : LOOM_VECTOR_PACKET_STATIC_OP_LIMIT;
+}
+
 static inline bool loom_vector_packet_retains_compute_width(
     const loom_target_vector_packet_policy_t* policy) {
   return iree_any_bit_set(
