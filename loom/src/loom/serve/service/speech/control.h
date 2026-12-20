@@ -15,6 +15,14 @@
 extern "C" {
 #endif
 
+// ABI 3 uses one warm signature for all models. These cold capabilities
+// describe which kinds of inputs and results the model can represent.
+enum loom_serve_speech_feature_bits_e {
+  LOOM_SERVE_SPEECH_PORTABLE_TAKES = 1u << 0,
+  LOOM_SERVE_SPEECH_ORDERED_VOICES = 1u << 1,
+  LOOM_SERVE_SPEECH_CONTEXT_USAGE = 1u << 2,
+};
+
 // The model owns the VM environment and the cold state through the last
 // numerical request. All resolved warm roles borrow this control program.
 typedef struct loom_serve_speech_control_t {
@@ -36,7 +44,17 @@ typedef struct loom_serve_speech_control_t {
   iree_vm_buffer_t* initial_conditioning;
   // Read-only view of retired feedback, borrowed only during complete.
   iree_vm_buffer_t* feedback;
-  // CPU one-time voice preparation, present only for speech ABI2.
+  // ABI version from the selected model component. Zero uses ABI 1.
+  uint32_t version;
+  // Validated cold features, empty for ABI 1 and 2.
+  uint32_t features;
+  // F32 byte limit across all original channels, before mixing or resampling.
+  iree_host_size_t recording_bytes;
+  // Duration in frames at the output rate, independent of input geometry.
+  iree_host_size_t recording_frames;
+  // Maximum variable device bytes one request can use.
+  iree_device_size_t variable_capacity;
+  // One-time CPU enrollment when the model accepts recordings.
   iree_vm_function_t prepare_voice;
   // CPU request preparation entry.
   iree_vm_function_t prepare_request;
@@ -48,6 +66,12 @@ typedef struct loom_serve_speech_control_t {
   iree_vm_function_t generate;
   // CPU interpretation of successfully retired output.
   iree_vm_function_t complete;
+  // Selects a cold speaker, a writable checkpoint, or a cached prefix.
+  iree_vm_function_t bind_voice;
+  // Compacts the completed enrollment into a durable speaker.
+  iree_vm_function_t publish_voice;
+  // Serializes a completed enrollment or performance on demand.
+  iree_vm_function_t take;
 } loom_serve_speech_control_t;
 
 // Bind the warm roles once after linking, before a request can run.

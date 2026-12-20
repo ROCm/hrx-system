@@ -166,6 +166,40 @@ loom_cc_test(
 )
 
 loom_cc_library(
+    name = "speaker",
+    srcs = ["speaker.c"],
+    hdrs = ["speaker.h"],
+    deps = [
+        ":checkpoint",
+        ":control",
+        "//loom/src/loom/runtime/program",
+        "//loom/src/loom/runtime/program:input",
+        "//loom/src/loom/service:outcome",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/codec/audio:pcm_buffer",
+        "//runtime/src/iree/codec/audio:source",
+        "//runtime/src/iree/vm",
+    ],
+)
+
+loom_cc_library(
+    name = "request_program",
+    srcs = ["request_program.c"],
+    hdrs = ["request_program.h"],
+    deps = [
+        ":control",
+        ":request",
+        ":speaker",
+        ":voice_registry",
+        "//loom/src/loom/runtime/program",
+        "//loom/src/loom/runtime/program:input",
+        "//loom/src/loom/service:outcome",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/vm",
+    ],
+)
+
+loom_cc_library(
     name = "control",
     srcs = ["control.c"],
     hdrs = ["control.h"],
@@ -181,8 +215,12 @@ loom_cc_library(
     srcs = ["model.c"],
     hdrs = ["model.h"],
     deps = [
+        ":checkpoint",
         ":control",
         ":generator",
+        ":request_program",
+        ":speaker",
+        ":voice_registry",
         "//loom/binding/c:loomc",
         "//loom/src/loom/model:card",
         "//loom/src/loom/runtime/device",
@@ -209,7 +247,6 @@ loom_cc_library(
         "//loom/src/loom/runtime/storage:rows",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/threading",
-        "//runtime/src/iree/codec/audio:pcm_buffer",
         "//runtime/src/iree/codec/audio:source",
         "//runtime/src/iree/hal",
         "//runtime/src/iree/hal/vm:types",

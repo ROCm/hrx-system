@@ -631,7 +631,7 @@ class ModelCard:
                         empty=True,
                     ).items():
                         path = current + ".voices." + identity
-                        _object(voice, path, ("file",), ("content_type",))
+                        _object(voice, path, ("file",), ("content_type", "transcript"))
                         _file(voice["file"], origins, path + ".file")
                         if (
                             isinstance(voice["file"], dict)
@@ -640,6 +640,8 @@ class ModelCard:
                             _fail(path, "use content_type instead of file.format")
                         if "content_type" in voice:
                             _string(voice["content_type"], path + ".content_type")
+                        if "transcript" in voice:
+                            _string(voice["transcript"], path + ".transcript")
 
     def choices(self) -> list[dict[str, str]]:
         """Enumerates declared compatible choices without reading any payload."""

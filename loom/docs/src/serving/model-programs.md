@@ -950,29 +950,103 @@ owns the exact signatures, scalar widths and buffer layouts. `prepare_batch`
 receives the prepared stage-tag catalog separately from the packed request work;
 the source chooses its numerical stage and packing representation.
 
-Speech ABI 2 adds reusable uploaded voices. `speech_prepare_v2` appends
-`voice_capacity` and `voice_audio_capacity` to the eleven scalar preparation
-results, followed by the existing four metadata buffers. The latter capacity
-bounds decoded original F32 audio bytes. Initial conditioning can populate a
-prefix of the declared conditioning buffer; the service copies it once.
+### Voice and take providers
 
-`speech_prepare_voice_v2(model, slot, samples, rate, channels)` runs on a CPU
-worker with interleaved F32 audio at its original rate and channel count.
-The shared decoder has checked complete frames and finite normalized samples.
-The program owns model-specific mixing, resampling, trimming, and resource
-limits. It returns an opaque voice buffer, retained upload state, and immutable
-request bytes. Learned encoding then uses the ordinary `prepare_work`,
-`prepare_batch`, `generate`, and `complete` lifecycle. Upload completion publishes
-no audio; EOF publishes the voice only after accepted work retires.
+A speech card's service version selects exports named `speech_<role>_vN`.
+ABI 1 accepts package-defined voice IDs. ABI 2 appends `voice_capacity`
+(fixed upload slots) and `voice_audio_capacity` (decoded F32 bytes) to
+the eleven cold scalar results. Initial conditioning can populate a prefix
+of the conditioning buffer. `prepare_voice` receives the slot ordinal and
+original samples, rate, and channels. It returns an opaque voice buffer,
+upload state, and input bytes. `prepare_request` receives this voice buffer
+after the upload completes. Each occupied slot lasts through the final
+synthesis that captured it.
 
-`speech_prepare_request_v2` receives that opaque voice buffer in place of a
-voice-ID string. The native service maps IDs to slots and captures each voice
-at admission, including queued requests. Removing an ID hides it immediately
-but preserves conditioning for captured readers. A slot has one preparation
-writer and is reused only after that writer and every reader retire. Programs
-need neither a name table nor a second readiness protocol. The other roots use
-the same `speech_*_v2` suffix. Speech ABI 1 retains its source-defined voices and
-rejects uploads.
+ABI 3 has one set of signatures. Cold preparation receives the context
+window in addition to the asset directory and options. It appends six
+scalars to the original eleven, in this order.
+
+| Scalar | Meaning |
+| --- | --- |
+| Recording frames | Optional duration in sample frames at the model's output rate. |
+| Recording bytes | Optional maximum number of decoded F32 bytes at the original rate and channel count. |
+| Features | Bit 0 enables portable takes, bit 1 enables ordered voice IDs, and bit 2 enables context position reporting. |
+| Waveform encoding | 1 for interleaved S16LE or 2 for interleaved F32LE. |
+| Variable bytes | Maximum variable storage per request, in bytes across all planes. |
+| Planes | Number of equal-sized planes, or one for fixed rows. |
+
+Each nonzero recording limit applies independently. Set both to zero
+to disable uploads. A duration-only model also gets a decoded storage
+bound derived from the recording and the allowed duration.
+
+The runtime binds the roles declared by the card and the cold results.
+The following signatures use `buffer` for all unannotated values.
+`voices` is a read-only span of VM buffer references with `count` elements.
+`prepare_batch` and `generate` retain the ABI 1 signatures.
+
+```text
+prepare_request(model, text, count: i64, voices, instructions, seed: i64,
+                speed: f32, references, history, capture: i32)
+  -> (state, payload, checkpoint_voice: i64, initial_bytes: i64)
+prepare_work(model, state, payload)
+  -> (work, units: i64, tag: i64, next_state, required_bytes: i64)
+complete(model, state, plan, ordinal: i64, feedback)
+  -> (position: i64, offset: i64, frames: i64, completion: i32,
+      prompt_positions: i64, generated_positions: i64)
+prepare_voice(model, samples, rate: i64, channels: i64, transcript)
+  -> (state, payload, checkpoint_bytes: i64)
+publish_voice(model, state) -> (speaker)
+bind_voice(model, state, speaker, byte_offset: i64, access: i32) -> (state)
+take(model, state) -> (artifact)
+```
+
+| Role | Source responsibility |
+| --- | --- |
+| `prepare_voice` | Receive interleaved F32LE samples at the original rate and channel count plus the UTF-8 transcript. Return upload state, input bytes, and the optional speaker checkpoint size in bytes. |
+| `publish_voice` | After the final upload step, return a speaker buffer sufficient to reconstruct conditioning. Uploads go through the ordinary scheduler and produce no audio. |
+| `bind_voice` | Return the request state for a selected speaker and byte offset in the conditioning buffer. Access 0 reconstructs the prefix, 1 also saves it, and 2 restores a completed prefix. |
+| `take` | When requested, serialize one completed upload or performance for reuse by a fresh instance of this model. Omit this role when take support is zero. |
+
+Every ABI 3 `prepare_request` receives a count and a borrowed read-only
+span of VM buffer references. `input.buffer_at` retains one entry.
+Entries hold published speakers, or UTF-8 names for a model with
+built-in voices. Ordered selection allows multiple entries. Return
+the request state, immutable input bytes, the request-local index of
+an uploaded speaker to bind (or `-1`), and the initial variable size.
+
+The other inputs include `references`, `history`, and an `i32` capture flag.
+Each collection contains consecutive little-endian `u64` byte lengths,
+each immediately followed by the opaque bytes of one take. Validate the
+records before use. A references-only request has no named voices.
+The original registration stays alive even if its name is removed and
+reused. Cached device prefixes are optional and may be evicted.
+Fixed pools use reconstruction.
+
+### Context and variable state
+
+When a model declares an input stride, admission uploads nonempty
+input bytes to that row. ABI 3 also retains the host payload for
+`prepare_work`. Models can set the input stride to zero and stage
+slices of a longer recording in the packed work. Each offer returns
+a replacement host state and the required variable size. Only accepted
+work advances the numerical cursor.
+
+For each batch member the directory starts with three little-endian
+`i64` values for the resident row, packed work offset, and packed work
+length. ABI 3 appends the byte origin and extent of variable state
+within the stream binding. Fixed rows leave both words zero. For
+variable rows, divide the extent by the plane count to obtain the
+stride between planes. Use only the live prefix of each plane.
+Growth and relocation preserve those prefixes. Read the current
+batch's directory each time. Fixed backing needs room for both the
+old binding and its replacement during a copy.
+
+`complete` in ABI 3 returns prompt and generated position counts.
+Models without position reporting leave these zero. Completion code
+0 continues, 1 finishes the performance, and 2 reports exhaustion
+at the declared context limit. Only code 1 can return a take.
+
+### Batch membership and output
 
 Consider a request A already decoding when B arrives with another voice and a
 longer prefix. B first runs its required conditioning and prefix work. At a

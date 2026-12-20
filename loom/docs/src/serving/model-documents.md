@@ -133,7 +133,10 @@ selected programs. Omitting `version` selects development names such as
 also runs published ABI 1 text and sequence packages from 0.2 with their
 original model cards, source or LoomBC archives, and weights.
 
-Each service and component declares its own version. Speech uses version 2.
+Each service and component declares its own version. Speech exports use
+versions 1 through 3. See the
+[speech program contract](model-programs.md#voice-and-take-providers)
+to choose the version for a package.
 Image, embedding, decision, recognition, and activity use version 1. This
 chat service pairs its ABI 2 text controller with an ABI 1 image projector.
 
@@ -193,22 +196,23 @@ key is the ID used by speech requests; `file` follows the same destination and
 origin rules as other assets. Optional `content_type` uses the upload media-type
 syntax. Encoded recordings can omit it and use container detection; raw PCM
 requires its rate, channels, and optional `format=f32le` (`s16le` is the default).
-The `file` itself has no `format`, since the media type owns that distinction:
+The file descriptor has no `format` field. For models using speech ABI 3, include a UTF-8 `transcript` if the model uses the spoken words.
 
 ```json
 "voices": {
   "narrator": {
     "file": {"path": "voice/narrator.wav", "origin": "@recordings/original.wav"},
-    "content_type": "audio/wav"
+    "content_type": "audio/wav",
+    "transcript": "Welcome home."
   }
 }
 ```
 
-`loom-fetch` acquires and locks these original bytes. Speech ABI 2 prepares each
-recording through the native upload lifecycle before the model becomes ready;
-failed preparation fails model registration. Models can also accept
-[uploaded voices](http-profiles.md#voice-registration) after startup. Prepared
-conditioning belongs to the loaded model and is not a parameter archive.
+`loom-fetch` acquires and locks the original recordings. Each passes through
+the [voice upload](http-profiles.md#voice-registration) path before the
+model becomes ready. A failed upload fails registration. ABI 2 accepts
+recordings without transcripts. Models with upload support can also register
+voices after startup.
 
 Variant `config` values override program defaults and reach both preparation
 and generated native stages. Values are compiler scalars: booleans, finite
@@ -646,11 +650,16 @@ changing compatible batches, and different voices or playback positions need
 not require separate registrations. A package supplies compatibility tags and
 additive work units for its next operations.
 
-The [speech HTTP profile](http-profiles.md#speech-synthesis) exposes incremental
-24 kHz mono PCM; a package producing other geometry rejects during preparation.
-Voice identifiers and conditioning assets belong to the package. The service
-keeps request state alive until accepted device work and output copies retire,
-allowing subsequent requests to reuse the model safely.
+For speech ABI 3 models that report positions, `context_capacity` limits each request in model-defined
+positions. Set it in a preset's `execution` or the deployment's `definition`.
+The default is 16,384. The package can impose a smaller maximum. Voice
+references, prior performances, text, and generated audio can share this
+budget. The ready model reports `context_length` in `GET /v1/models`.
+A model without position reporting rejects an explicit window.
+
+The [speech HTTP profile](http-profiles.md#speech-synthesis) delivers PCM16
+at the model's sample rate and channel count with `pcm_native`. Use `pcm`
+for a 24 kHz mono deployment. Clients can choose raw audio or events.
 
 The normal pin/unpin, activation, drain and removal controls also apply to
 speech. Pinning governs parameter residency, independently of mutable-state

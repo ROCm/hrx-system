@@ -1,88 +1,12 @@
 # Stream source-defined speech
 
-A `speech` deployment serves `POST /v1/audio/speech` from a source model package.
-An explicit `response_format: "pcm"` produces signed little-endian PCM16 at
-24 kHz, mono, declared as `Content-Type: audio/pcm;rate=24000;channels=1`.
-Audio is delivered incrementally; request completion closes the response.
-The HTTP response uses chunked transfer and terminates with one declared
-`Loom-Request-Metrics` JSON trailer. TCP reads and HTTP chunks need not coincide
-with waveform blocks.
-
-```json
-{
-  "model": "speech",
-  "input": "Good day.",
-  "voice": "alba",
-  "response_format": "pcm"
-}
-```
-
-Voice identifiers select the loaded package's voices or recordings registered
-with a model supporting voice uploads. A voice object `{"id":"alba"}` selects
-the same identifier as the string `"alba"`. Optional
-`instructions`, `speed` (0.25–4, default 1) and `seed` are also passed to source;
-the package rejects controls it cannot implement. `stream_format` accepts
-`"audio"`. Encoded-file formats, SSE and an omitted response format reject;
-they are not silently converted to raw PCM.
-
-The [waveform fixture](../../fixture/speech/README.md) is an executable example
-of the model contract. It generates deterministic samples, not learned speech.
-
-## Register a voice recording
-
-Speech ABI2 models accept a recording through `POST /v1/audio/voices`. The file
-uses the same audio input path as dictation: WAV, MP3, and FLAC when those codecs
-are enabled, or raw PCM with explicit sample rate and channels. Filenames are
-opaque; container metadata or the raw PCM content type identifies the format.
-
-```sh
-curl --fail http://127.0.0.1:8080/v1/audio/voices \
-  -F model=speech -F id=my-voice -F 'file=@recording.wav;type=audio/wav'
-# {"id":"my-voice"}
-
-curl --fail http://127.0.0.1:8080/v1/audio/speech \
-  -H 'Content-Type: application/json' \
-  -d '{"model":"speech","input":"Good day.","voice":"my-voice","response_format":"pcm"}' \
-  --output speech.pcm
-```
-
-A successful upload response means preparation has finished and the voice is
-ready. The model processes the recording once, including its channel mixing,
-resampling, and learned voice encoding. Later speech requests reuse the resulting
-conditioning. Registration lasts for the loaded model's lifetime; it does not
-write a prepared checkpoint or change the model card.
-
-Raw input uses `audio/pcm;rate=44100;channels=2`, with optional `format=s16le`
-(the default) or `format=f32le`. F32 input contains finite normalized samples
-between -1 and 1. Both formats are little-endian and interleaved. The model
-bounds decoded recording storage and may reject recordings outside its duration
-or content requirements. The server also bounds the original HTTP body.
-
-An existing or preparing ID returns HTTP 409. When all voice slots are occupied,
-an upload returns 503. Removing a voice releases its name immediately:
-
-```sh
-curl --fail http://127.0.0.1:8080/v1/audio/voices/remove \
-  -H 'Content-Type: application/json' \
-  -d '{"model":"speech","id":"my-voice"}'
-```
-
-Accepted speech, including queued requests, keeps its original voice through
-completion. A replacement upload with the same name uses another free slot until
-those captures retire. Removing an unknown or unfinished voice returns 404.
-Disconnecting an upload before successful completion cancels registration;
-accepted processing still retires safely. Voice removal also works while model
-admission is drained. ABI1 models retain their package-defined voices and reject
-uploads with 501.
-
-Native applications use `loom_serve_speech_voice_request_initialize` and
-`loom_serve_registry_try_upload_voice`. Successful admission moves the owned
-recording into the service and returns a completion handle; pressure preserves
-caller ownership. Check `loom_serve_speech_voice_upload_is_complete` and its
-terminal status before selecting the ID in a speech request. Closing the handle
-before completion cancels publication without waiting for CPU or device work.
-`loom_serve_registry_remove_voice` hides a published ID on the serving owner.
-The independent completion handle remains valid after model removal.
+A speech deployment streams one utterance per request from a model package.
+The [speech walkthrough](../../../../../docs/src/serving/workflows/stream-speech.md)
+shows how to enroll a recording and stream audio. The
+[HTTP profile](../../../../../docs/src/serving/http-profiles.md#speech-synthesis)
+defines PCM and event responses. The
+[waveform fixture](../../fixture/speech/README.md) exercises these paths
+without model weights.
 
 ## Model ownership
 
@@ -123,27 +47,52 @@ before the batch releases its feedback. Conditioning becomes reusable only
 after its producer retires; cancelled partial work cannot publish a valid cache
 entry.
 
-The [generator](generator.h) carries native sample rate and channel count.
-Native streams preserve that geometry. The HTTP consumer requires 24 kHz mono
-and rejects incompatible geometry before publishing audio. This wire format
-does not redefine the model ABI's geometry.
+The [program contract](../../../../../docs/src/serving/model-programs.md#voice-and-take-providers)
+specifies versioned source exports and the units of each limit. The
+[generator](generator.h) carries sample rate, channels, and encoding across
+the native service boundary. HTTP delivers PCM16. A native stream exposes
+interleaved F32LE samples by default. Set `request.profile.native_pcm`
+to borrow S16LE directly from a model with packed output.
+
+## Native voice registration
+
+Call `loom_serve_speech_voice_request_initialize_with_transcript` with the ID,
+transcript, content type, and recording bytes. Use
+`loom_serve_speech_voice_request_initialize` when there is no transcript.
+Set `return_take` if the model can export a portable reference.
+`loom_serve_registry_try_upload_voice` moves the input only on acceptance
+and returns an independent completion handle. A full admission queue
+returns OK with no handle. Retry with the same request or deinitialize it.
+
+Once `loom_serve_speech_voice_upload_is_complete` returns true, check
+`loom_serve_speech_voice_upload_status` before using the ID.
+`loom_serve_speech_voice_upload_take` borrows the saved bytes until
+`loom_serve_speech_voice_upload_close`. Closing before completion cancels
+publication. `loom_serve_registry_remove_voice` hides a published name.
+Queued and active requests keep the speaker they selected at admission,
+even if a later upload reuses its name.
 
 ## Native consumers
 
-Applications can initialize owned text, voice, and instruction fields with
-`loom_serve_speech_request_initialize_text`, then admit the request through
-`loom_serve_registry_try_open_speech`. Native and HTTP requests share one model,
-admission queue, compatible execution cohorts, and task executor. Acceptance
-moves the request into the service; queue pressure leaves it with the caller.
+Use `loom_serve_speech_request_initialize_text` for one speaker or
+`loom_serve_speech_request_initialize_text_voices` for an ordered list.
+`loom_serve_speech_request_initialize` decodes the HTTP JSON fields. Set `return_take` on a native
+text request to capture a completed performance.
+`loom_serve_registry_try_open_speech` moves the request and returns an
+independent stream on acceptance. Queue pressure preserves caller ownership.
 
-The returned stream exposes copied F32 waveform blocks with the source's
-sample rate, channel count, and absolute frame position. `peek` borrows the
-current block until `consume` returns its output credit. Holding a block makes
-only that request ineligible for more source work. The bounded stream storage
-is allocated once per request, and each block is copied at the existing CPU
-collection boundary. HTTP encodes directly into its own bounded response
-storage at that same boundary, then copies one framed chunk into admitted
-transport storage without retaining the model block.
+`loom_serve_speech_stream_format` specifies how to read each interleaved
+block. `loom_serve_speech_stream_peek` borrows the samples, absolute frame
+position, and any final take until `loom_serve_speech_stream_consume` or
+close. The final block can contain a take or context usage without audio.
+Copy the take before consuming that block. With position reporting,
+`context_exhausted` indicates partial output that cannot be used as history.
+
+An unread block excludes only that request from further model work. The
+consumer copies feedback before the service reuses the batch buffer.
+`loom_serve_speech_stream_is_complete` requires service detachment and
+consumption of final output. Check `loom_serve_speech_stream_status` for
+failure.
 
 The caller closes its stream handle independently of service retirement. Close
 withdraws publication interest immediately, while accepted CPU and device work
@@ -178,10 +127,10 @@ A failure while interpreting retired source output or encoding one request's
 block terminates that request without publishing the partial block. Every
 original batch ordinal is still collected, including cancelled peers. Healthy
 requests continue, and failed rows become reusable after ordinary retirement.
-An HTTP failure before the first audio byte returns a JSON error; a failure
-after audio begins terminates the chunked response without a terminal chunk or
-metrics trailer. Completed synthesis stops its service wall clock after source
-release, then waits independently for one send slot to publish the trailer.
+An HTTP failure before streaming starts returns a JSON error. A failure
+while streaming ends the response without a metrics trailer or completion
+event. On success, source release precedes publication of the raw audio
+trailer or the final speech event.
 
 Dynamic registration and removal use the same constructors and teardown as
 startup model documents. Protocol rejection preserves the prepared service;

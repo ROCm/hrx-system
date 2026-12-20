@@ -1,0 +1,95 @@
+target.decl @speech_target
+
+// Enrollment returns the source gain. Synthesis saves or restores it and
+// populates both prefixes. The first frame reads after growth and the second
+// frame consumes both new pages.
+kernel.def target(@speech_target) @render_context() {
+  %unit_extent = index.constant 1 : index
+  kernel.launch.config workgroups(%unit_extent, %unit_extent, %unit_extent) workgroup_size(%unit_extent, %unit_extent, %unit_extent) : index
+} launch(%work: buffer, %conditioning: buffer, %stream: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %record = index.constant 40 : offset
+  %prefill_phase = scalar.constant 0 : i32
+  %save_mode = scalar.constant 1 : i32
+  %restore_mode = scalar.constant 2 : i32
+  %upload_phase = scalar.constant 3 : i32
+  %header = buffer.view %work[%record] : buffer -> view<2xi32>
+  %phase = view.load %header[0] : view<2xi32> -> i32
+  %upload = scalar.cmpi eq, %phase, %upload_phase : i32
+  %sample = scf.if %upload -> (f32) {
+    %mean_bits = view.load %header[1] : view<2xi32> -> i32
+    %mean = scalar.bitcast %mean_bits : i32 to f32
+    scf.yield %mean : f32
+  } else {
+    %ranges = buffer.view %work[%origin] : buffer -> view<5xi64>
+    %start = view.load %ranges[3] : view<5xi64> -> i64
+    %span = view.load %ranges[4] : view<5xi64> -> i64
+    %planes = scalar.constant 2 : i64
+    %stride = scalar.divui %span, %planes : i64
+    %next = scalar.addi %start, %stride : i64
+    %base = scalar.assume %start [range(%start, 0, 9223372036854775807)] : i64
+    %second = scalar.assume %next [range(%next, 0, 9223372036854775807)] : i64
+    %left = index.cast %base : i64 to offset
+    %right = index.cast %second : i64 to offset
+    %a = buffer.view %stream[%left] : buffer -> view<1xf32>
+    %b = buffer.view %stream[%right] : buffer -> view<1xf32>
+    %prefill = scalar.cmpi eq, %phase, %prefill_phase : i32
+    %value = scf.if %prefill -> (f32) {
+      %fields = buffer.view %work[%record] : buffer -> view<6xi32>
+      %wide = buffer.view %work[%record] : buffer -> view<2xi64>
+      %mode = view.load %fields[4] : view<6xi32> -> i32
+      %bits = view.load %fields[5] : view<6xi32> -> i32
+      %gain = scalar.bitcast %bits : i32 to f32
+      %address = view.load %wide[1] : view<2xi64> -> i64
+      %location = scalar.assume %address [range(%address, 0, 9223372036854775807)] : i64
+      %offset = index.cast %location : i64 to offset
+      %save = scalar.cmpi eq, %mode, %save_mode : i32
+      %restore = scalar.cmpi eq, %mode, %restore_mode : i32
+      scf.if %save {
+        %slot = buffer.view %conditioning[%offset] : buffer -> view<1xf32>
+        view.store %gain, %slot[0] : f32, view<1xf32>
+      }
+      %initial = scf.if %restore -> (f32) {
+        %cached = buffer.view %conditioning[%offset] : buffer -> view<1xf32>
+        %saved = view.load %cached[0] : view<1xf32> -> f32
+        scf.yield %saved : f32
+      } else {
+        scf.yield %gain : f32
+      }
+      %double = scalar.addf %initial, %initial : f32
+      view.store %initial, %a[0] : f32, view<1xf32>
+      view.store %double, %b[0] : f32, view<1xf32>
+      scf.yield %initial : f32
+    } else {
+      %page = index.constant 4096 : offset
+      %x = index.add %left, %page : offset
+      %y = index.add %right, %page : offset
+      %c = buffer.view %stream[%x] : buffer -> view<1xf32>
+      %d = buffer.view %stream[%y] : buffer -> view<1xf32>
+      %first_frame = scalar.constant 1 : i32
+      %first = scalar.cmpi eq, %phase, %first_frame : i32
+      %wave = scf.if %first -> (f32) {
+        %low = view.load %a[0] : view<1xf32> -> f32
+        %high = view.load %b[0] : view<1xf32> -> f32
+        view.store %low, %c[0] : f32, view<1xf32>
+        view.store %high, %d[0] : f32, view<1xf32>
+        scf.yield %low : f32
+      } else {
+        %l = view.load %c[0] : view<1xf32> -> f32
+        %h = view.load %d[0] : view<1xf32> -> f32
+        %difference = scalar.subf %l, %h : f32
+        scf.yield %difference : f32
+      }
+      scf.yield %wave : f32
+    }
+    scf.yield %value : f32
+  }
+  %result = buffer.view %output[%origin] : buffer -> view<1xf32>
+  view.store %sample, %result[0] : f32, view<1xf32>
+  kernel.return
+}
+
+command.def public @context_audio() launch(%work: buffer, %request: buffer, %conditioning: buffer, %stream: buffer, %output: buffer) {
+  kernel.launch @render_context(%work, %conditioning, %stream, %output) : (buffer, buffer, buffer, buffer)
+  command.return
+}

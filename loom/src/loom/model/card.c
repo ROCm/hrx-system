@@ -475,8 +475,8 @@ static iree_status_t loom_model_voices(const loom_model_json_object_t* variant,
       continue;
     }
     loom_model_json_object_t voice;
-    status = loom_model_object(variant->card, field->value, "file content_type",
-                               &voice);
+    status = loom_model_object(variant->card, field->value,
+                               "file content_type transcript", &voice);
     const loom_model_json_field_t* file = NULL;
     if (iree_status_is_ok(status)) {
       file = loom_model_field(&voice, IREE_SV("file"));
@@ -498,6 +498,10 @@ static iree_status_t loom_model_voices(const loom_model_json_object_t* variant,
     if (iree_status_is_ok(status)) {
       status = loom_model_string_field(&voice, "content_type", false,
                                        &values[i].content_type);
+    }
+    if (iree_status_is_ok(status)) {
+      status = loom_model_string_field(&voice, "transcript", false,
+                                       &values[i].transcript);
     }
   }
   return status;

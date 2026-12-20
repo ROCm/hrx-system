@@ -520,7 +520,9 @@ static iree_status_t loom_serve_speech_registration_create(
   const loom_serve_speech_model_options_t model_options = {
       .sources = configuration->sources,
       .asset_directory = configuration->assets,
-      .options = configuration->options};
+      .options = configuration->options,
+      .context_capacity = configuration->speech_context_capacity,
+  };
   iree_status_t status = loom_serve_speech_load_allocate(
       registration->device, pool, &model_options, observer.wake,
       observer.user_data, host_allocator, &registration->load);

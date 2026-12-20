@@ -87,15 +87,23 @@ func.def public @prepare_work(%model: buffer, %state: buffer) -> (buffer, i64, i
 
 // Only the small row map changes as independently resident requests join/leave.
 func.def public @prepare_batch(%model: buffer, %tags: buffer, %ranges: buffer, %packed: buffer) -> (buffer, buffer) {
+  %words = index.constant 3 : index
+  %payload, %plan = func.call @fixture_pack_rows(%ranges, %packed, %words) : (buffer, buffer, index) -> (buffer, buffer)
+  func.return %payload, %plan : buffer, buffer
+}
+
+func.def public @fixture_pack_rows(%ranges: buffer, %packed: buffer, %words: index) -> (buffer, buffer) {
   %origin = index.constant 0 : offset
   %map_offset = index.constant 8 : offset
   %length = buffer.length %ranges
   %bytes = index.cast %length : offset to i64
-  %record_bytes = scalar.constant 24 : i64
+  %word_bytes = scalar.constant 8 : i64
+  %width = index.cast %words : index to i64
+  %record_bytes = scalar.muli %width, %word_bytes : i64
   %count64 = scalar.divui %bytes, %record_bytes : i64
   %bounded_count = scalar.assume %count64 [range(%count64, 1, 4)] : i64
   %count = index.cast %bounded_count : i64 to index
-  %records = buffer.view %ranges[%origin] : buffer -> view<[%count]x3xi64>
+  %records = buffer.view %ranges[%origin] : buffer -> view<[%count]x[%words]xi64>
   %work_length = index.constant 24 : offset
   %payload = buffer.alloca<private> align(8) %work_length : buffer
   %header = buffer.view %payload[%origin] : buffer -> view<2xi32>
@@ -113,7 +121,7 @@ func.def public @prepare_batch(%model: buffer, %tags: buffer, %ranges: buffer, %
     view.store %c0_i32, %map[%i] : i32, view<4xi32>
   }
   scf.for %i = [%begin to %count step %step] {
-    %row = view.load %records[%i, 0] : view<[%count]x3xi64> -> i64
+    %row = view.load %records[%i, 0] : view<[%count]x[%words]xi64> -> i64
     %row32 = scalar.trunci %row : i64 to i32
     view.store %row32, %map[%i] : i32, view<4xi32>
   }

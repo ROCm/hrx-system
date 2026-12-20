@@ -66,6 +66,8 @@ typedef struct loom_model_voice_t {
   loom_model_file_t file;
   // Upload content type, including raw PCM geometry, or empty for sniffing.
   iree_string_view_t content_type;
+  // Optional UTF-8 speech in this recording, supplied to voice preparation.
+  iree_string_view_t transcript;
 } loom_model_voice_t;
 
 // A caller may select a canonical preset and override its choices.
