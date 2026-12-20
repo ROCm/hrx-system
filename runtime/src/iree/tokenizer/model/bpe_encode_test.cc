@@ -106,11 +106,129 @@ TEST(BPEEncodeTest, LaterPriorityChainChangesTheFirstToken) {
   for (size_t i = 0; i < written; ++i) {
     EXPECT_EQ(tokens[i], static_cast<int32_t>(24 + 2 * i));
   }
+
+  // Put the same last letter just beyond the first backtracking window.
+  // Nothing in the alternating chain can be published from that window.
+  std::string padding(2048 - (input.size() - 1), 'x');
+  std::vector<int32_t> expected(padding.size(), 23);
+  expected.insert(expected.end(), tokens, tokens + written);
+  testing::TestEncode(model.get(), padding + input, expected, false);
+}
+
+TEST(BPEEncodeTest, LongWordResumesAcrossProvenBoundariesWithoutGrowth) {
+  testing::ScopedVocabBuilder builder;
+  for (const char* spelling : {"a", "aa", "aaaa", "aaaaaa", "x"}) {
+    builder.AddToken(spelling);
+  }
+  builder.AddMerge(0, 0);
+  builder.AddMerge(1, 1);
+  builder.AddMerge(2, 1);
+  testing::ScopedVocab vocab(builder.Build());
+  iree_tokenizer_model_t* raw_model = nullptr;
+  IREE_ASSERT_OK(iree_tokenizer_bpe_model_allocate(
+      vocab.get(), 0, iree_allocator_system(), &raw_model));
+  testing::ScopedModel model(raw_model);
+  testing::ScopedModelState state(model.get(), iree_allocator_null());
+
+  // "aaaa" could take a following "aa", and "aa" can precede "a".
+  // That "a" cannot survive before another "a". Only the last token
+  // gets six bytes. Interrupt at every ID, including at window edges.
+  const size_t count = 1800;
+  std::string text(4 * count + 2, 'a');
+  const size_t origin = SIZE_MAX - text.size();
+  iree_tokenizer_segment_t segment = {origin, SIZE_MAX};
+  auto segments = iree_tokenizer_make_segment_list(&segment, 1);
+  segments.buffer_offset = origin;
+  const auto input = iree_make_const_byte_span(text.data(), text.size());
+  int32_t id;
+  iree_tokenizer_offset_t offset;
+  auto output = iree_tokenizer_make_token_output(&id, &offset, nullptr, 1);
+  size_t consumed = 0, written = 0;
+  for (size_t i = 0; i < count; ++i) {
+    if (iree_tokenizer_model_state_has_pending(state.get())) {
+      IREE_ASSERT_OK(
+          iree_tokenizer_model_state_finalize(state.get(), output, &written));
+    } else {
+      IREE_ASSERT_OK(iree_tokenizer_model_state_encode(
+          state.get(), input, segments, output, &consumed, &written));
+      ASSERT_EQ(consumed, i + 1 == count ? 1u : 0u);
+    }
+    ASSERT_EQ(written, 1u);
+    ASSERT_EQ(id, i + 1 == count ? 3 : 2);
+    ASSERT_EQ(offset.start, origin + 4 * i);
+    ASSERT_EQ(offset.end, i + 1 == count ? SIZE_MAX : offset.start + 4);
+  }
+  EXPECT_FALSE(iree_tokenizer_model_state_has_pending(state.get()));
+
+  // With 12 bytes of lookahead the first two 2036-byte prefixes are
+  // identical. The 'x' in the second lookahead changes its last ID.
+  const size_t per_run = 1018;
+  const std::string run(4 * per_run + 2, 'a');
+  std::vector<int32_t> expected(2 * per_run + 1, 2);
+  expected[per_run - 1] = 3;
+  expected[per_run] = 4;
+  expected.back() = 3;
+  testing::TestEncode(model.get(), run + "x" + run, expected, false);
+
+  // An interrupted interior window still borrows the rest of this word.
+  iree_tokenizer_model_state_reset(state.get());
+  IREE_ASSERT_OK(iree_tokenizer_model_state_encode(
+      state.get(), input, segments, output, &consumed, &written));
+  ASSERT_EQ(consumed, 0u);
+  segment.end = origin + 1;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      iree_tokenizer_model_state_encode(state.get(), input, segments, output,
+                                        &consumed, &written));
+}
+
+TEST(BPEEncodeTest, OnlyTheTrueEndingReceivesTheSuffix) {
+  testing::ScopedVocabBuilder builder;
+  for (const char* spelling : {"€", "x</w>", "€x</w>"}) {
+    builder.AddToken(spelling);
+  }
+  builder.AddMerge(0, 1);
+  testing::ScopedVocab vocab(builder.Build());
+  iree_tokenizer_model_t* raw_model = nullptr;
+  IREE_ASSERT_OK(iree_tokenizer_bpe_model_allocate(
+      vocab.get(), 0, iree_allocator_system(), &raw_model));
+  testing::ScopedModel model(raw_model);
+  IREE_ASSERT_OK(iree_tokenizer_bpe_model_set_end_of_word_suffix(
+      model.get(), IREE_SV("</w>")));
+  testing::ScopedModelState state(model.get(), iree_allocator_null());
+
+  // The stack window ends inside a scalar. In the final window '?' has
+  // no spelling and is omitted, so the last € merges with the suffixed x.
+  std::string text;
+  const size_t scalars = 1400;
+  for (size_t i = 0; i < scalars; ++i) {
+    text += "€";
+  }
+  text += "?x";
+  iree_tokenizer_segment_t segment = {0, text.size()};
+  std::vector<int32_t> ids(scalars);
+  std::vector<iree_tokenizer_offset_t> offsets(scalars);
+  size_t consumed = 0, written = 0;
+  IREE_ASSERT_OK(iree_tokenizer_model_state_encode(
+      state.get(), iree_make_const_byte_span(text.data(), text.size()),
+      iree_tokenizer_make_segment_list(&segment, 1),
+      iree_tokenizer_make_token_output(ids.data(), offsets.data(), nullptr,
+                                       ids.size()),
+      &consumed, &written));
+  ASSERT_EQ(consumed, 1u);
+  ASSERT_EQ(written, scalars);
+  for (size_t i = 0; i < scalars; ++i) {
+    ASSERT_EQ(ids[i], i + 1 == scalars ? 2 : 0);
+    ASSERT_EQ(offsets[i].start, 3 * i);
+    ASSERT_EQ(offsets[i].end, i + 1 == scalars ? text.size() : 3 * i + 3);
+  }
 }
 
 TEST(BPEEncodeTest, ExplicitSymbolsUseCallerAllocationBudget) {
   testing::ScopedVocabBuilder builder;
   builder.AddToken(0, "a");
+  builder.AddToken(1, "aa");
+  builder.AddMerge(0, 0);
   testing::ScopedVocab vocab(builder.Build());
   iree_tokenizer_model_t* raw_model = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_bpe_model_allocate(
@@ -131,12 +249,14 @@ TEST(BPEEncodeTest, ExplicitSymbolsUseCallerAllocationBudget) {
   };
   testing::ScopedModelState state(model.get(),
                                   iree_allocator_t{&requested_size, allocate});
-  // A large segment reaches the caller's allocator before consuming input.
+  // A missing atom disappears and exposes a merge across the gap.
+  // This segment needs explicit symbols before any output can be delivered.
   // Deny the request there without committing its full backing in the test.
   const size_t large_workspace_size = 128 * 1024 * 1024;
   const size_t bytes_per_symbol = sizeof(iree_tokenizer_bpe_symbol_t) +
                                   2 * sizeof(iree_tokenizer_bpe_heap_entry_t);
   std::string input(large_workspace_size / bytes_per_symbol + 1, 'a');
+  input[1] = '?';
   iree_tokenizer_segment_t segment = {0, input.size()};
   size_t consumed = 0, written = 0;
   int32_t token;
@@ -242,6 +362,8 @@ TEST(BPEEncodeTest, CharacterAtomsDoNotSplitIntoRawByteTokens) {
                       "a\xC3"
                       "a",
                       {0, 1, 0}, false);
+  // Repeating an invalid lead byte stops where it forms a complete é.
+  testing::TestEncode(model.get(), "\xC3\xC3\xC3\xA9", {1, 1}, false);
 }
 
 TEST(BPEEncodeTest, BacktrackPrefixesEndAtAtomBoundaries) {

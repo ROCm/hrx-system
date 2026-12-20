@@ -107,6 +107,8 @@ TEST_F(BpeBacktrackTest, SimpleMerge) {
 
   // The merge should be applied.
   TestEncode(model(), "ab", {2}, false);
+  // After two independent 'a' tokens, the third still merges with 'b'.
+  TestEncode(model(), "aaab", {0, 0, 2}, false);
 }
 
 TEST_F(BpeBacktrackTest, ChainedMerges) {
@@ -598,6 +600,7 @@ TEST_F(BpeBacktrackTest, IsolatedByteFallbackNeedsNoSymbolHeap) {
   AddByteFallback(builder);
   builder.AddToken(256, "a");
   builder.AddToken(257, "aa");
+  builder.AddToken(258, "\xA9");
   builder.AddMerge(256, 256);
   CreateModel(builder);
 
@@ -628,6 +631,15 @@ TEST_F(BpeBacktrackTest, IsolatedByteFallbackNeedsNoSymbolHeap) {
     ASSERT_EQ(offset.end, i == 1 ? 2 : i + 2);
   }
   EXPECT_FALSE(iree_tokenizer_model_state_has_pending(state.get()));
+
+  // A 2048-byte window with two six-byte spellings of lookahead could
+  // cut between the fallback IDs of é. Reinterpreting its second byte
+  // in isolation would produce the literal ID 258 instead of 0xA9.
+  std::string word(2049, '?');
+  word.replace(2035, 2, "é");
+  const auto* bytes = reinterpret_cast<const uint8_t*>(word.data());
+  TestEncode(model(), word, std::vector<int32_t>(bytes, bytes + word.size()),
+             false);
 }
 
 TEST_F(BpeBacktrackTest, ByteFallbackCanParticipateInMerges) {

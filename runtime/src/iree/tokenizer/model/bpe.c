@@ -49,18 +49,14 @@ iree_status_t iree_tokenizer_bpe_model_allocate(
   const iree_host_size_t max_length =
       iree_tokenizer_vocab_max_token_length(vocab);
 
-  // Backtracking path capacities.
-  // Segments up to this size use the O(n) backtracking algorithm.
-  // Larger segments use the indexed explicit-symbol heap.
-  // Capped at 4095 so the bitfield (ceil_div(4096, 64) = 64 words) fits in
-  // a single uint64_t dirty mask for O(1) amortized per-segment init.
-  // Spelling lengths are 16-bit. The stack needs at most one slot per byte.
-  model->max_backtrack_segment_bytes =
+  // Backtracking needs at most one token per input byte. A larger word
+  // can reuse the stack across proven boundaries. Each bitfield word
+  // tracks 64 byte positions (including the end of the window). At 4095
+  // bytes a single uint64_t mask still tracks all dirty words.
+  model->backtrack_stack_capacity =
       iree_min(4095, iree_max(2048, max_length * 16));
-  // Bitfield tracks one bit per byte position, including the end position
-  // (positions 0..segment_size inclusive, so segment_size+1 bits needed).
   model->backtrack_bitfield_capacity =
-      iree_host_size_ceil_div(model->max_backtrack_segment_bytes + 1, 64);
+      iree_host_size_ceil_div(model->backtrack_stack_capacity + 1, 64);
 
   // Reserve the word cache only for models that split the input into
   // reusable segments and have at least a byte alphabet's worth of IDs.
@@ -84,7 +80,7 @@ iree_status_t iree_tokenizer_bpe_model_allocate(
   iree_host_size_t state_size = 0;
   iree_status_t status = IREE_STRUCT_LAYOUT(
       sizeof(iree_tokenizer_bpe_state_t), &state_size,
-      IREE_STRUCT_FIELD(model->max_backtrack_segment_bytes,
+      IREE_STRUCT_FIELD(model->backtrack_stack_capacity,
                         iree_tokenizer_bpe_backtrack_entry_t,
                         &model->backtrack_stack_offset),
       IREE_STRUCT_FIELD(model->backtrack_bitfield_capacity, uint64_t,

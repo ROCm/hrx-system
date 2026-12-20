@@ -29,9 +29,9 @@ extern "C" {
 typedef struct iree_tokenizer_bpe_symbol_t {
   // Vocabulary ID, or -1 after this node is merged into its predecessor.
   int32_t token_id;
-  // Inclusive input byte position within the segment.
+  // Inclusive byte position relative to the start of the symbol input.
   uint32_t start_byte;
-  // Exclusive input byte position within the segment.
+  // Exclusive byte position relative to the start of the symbol input.
   uint32_t end_byte;
   // Number of initial symbols in this run, valid at its first and last slots.
   uint32_t run_length;
@@ -77,14 +77,14 @@ static inline uint32_t iree_tokenizer_bpe_effective_rank(
   return iree_max(split.left_boundary_rank, split.right_boundary_rank);
 }
 
-// Backtracking covers a segment with contiguous reachable tokens. Both
-// offsets fit in 16 bits because max_backtrack_segment_bytes is at most 4095.
+// Backtracking covers a window with contiguous reachable tokens. Both
+// offsets fit in 16 bits because backtrack_stack_capacity is at most 4095.
 typedef struct iree_tokenizer_bpe_backtrack_entry_t {
   // Vocabulary token ID.
   int32_t token_id;
-  // Inclusive offset in the original segment.
+  // Inclusive byte offset within the window.
   uint16_t start_byte;
-  // Exclusive offset in the original segment.
+  // Exclusive byte offset within the window.
   uint16_t end_byte;
 } iree_tokenizer_bpe_backtrack_entry_t;
 
@@ -149,10 +149,8 @@ typedef struct iree_tokenizer_bpe_model_t {
   // Owned canonical histories indexed by vocabulary ID.
   iree_tokenizer_bpe_backtrack_tables_t backtrack_tables;
 
-  // Backtracking encode configuration and state buffer offsets.
-  // Segments <= max_backtrack_segment_bytes use the backtracking path;
-  // longer segments use the indexed explicit-symbol heap.
-  iree_host_size_t max_backtrack_segment_bytes;
+  // Maximum number of input bytes the backtrack stack can cover at once.
+  iree_host_size_t backtrack_stack_capacity;
   // Number of uint64_t words in the boundary-search bitfield.
   iree_host_size_t backtrack_bitfield_capacity;
   // Byte offset of compact tokens from the state base.
@@ -171,12 +169,13 @@ typedef struct iree_tokenizer_bpe_model_t {
 // BPE State Structure
 //===----------------------------------------------------------------------===//
 
-// Input is borrowed until its segment completes; only computed token results
-// remain pending under output backpressure.
+// Only the final stack or symbol results can drain without input. An
+// interior prefix needs the caller to resubmit the unconsumed segment.
 typedef enum iree_tokenizer_bpe_phase_e {
   IREE_TOKENIZER_BPE_PHASE_SEGMENT_START = 0,
   IREE_TOKENIZER_BPE_PHASE_BACKTRACK_EMIT,
   IREE_TOKENIZER_BPE_PHASE_SYMBOL_EMIT,
+  IREE_TOKENIZER_BPE_PHASE_PREFIX_EMIT,
 } iree_tokenizer_bpe_phase_t;
 
 // Caller-provided fixed state with optional owned overflow workspace.
@@ -190,7 +189,7 @@ typedef struct iree_tokenizer_bpe_state_t {
   // Current encoding phase (see iree_tokenizer_bpe_phase_t).
   iree_tokenizer_bpe_phase_t phase;
 
-  // Transformed input origin of the tokens held under output backpressure.
+  // Logical byte origin of the current stack or symbol input.
   iree_host_size_t segment_offset;
 
   // Next compact token or live symbol to emit, according to phase.
@@ -417,6 +416,14 @@ bool iree_tokenizer_bpe_backtrack_encode(
     const iree_tokenizer_bpe_model_t* model, iree_tokenizer_bpe_state_t* state,
     const uint8_t* segment_data, iree_host_size_t segment_size,
     iree_tokenizer_bpe_prefix_t candidate);
+
+// Populates the stack with an independently encodable prefix of the
+// remaining nonempty input. Returns its byte length, or zero if the
+// remainder requires explicit merging. Whole-word overrides are resolved
+// before the first window and never apply to an interior spelling.
+iree_host_size_t iree_tokenizer_bpe_backtrack_window(
+    const iree_tokenizer_bpe_model_t* model, iree_tokenizer_bpe_state_t* state,
+    const uint8_t* data, iree_host_size_t size);
 
 iree_status_t iree_tokenizer_bpe_encode_symbols(
     const iree_tokenizer_bpe_model_t* model, iree_tokenizer_bpe_state_t* state,
