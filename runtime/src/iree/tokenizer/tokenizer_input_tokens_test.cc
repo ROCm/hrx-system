@@ -23,12 +23,12 @@ class TokenizerInputTokensTest : public ::testing::Test {
       "added_tokens":[
         {"id":10,"content":"<R>","single_word":false,"lstrip":false,
          "rstrip":false,"normalized":false,"special":true},
-        {"id":11,"content":"<S>","single_word":false,"lstrip":false,
-         "rstrip":false,"normalized":false,"special":true},
+        {"id":11,"content":"<S>","single_word":false,"lstrip":true,
+         "rstrip":true,"normalized":false,"special":true},
         {"id":12,"content":"<n>","single_word":false,"lstrip":false,
          "rstrip":false,"normalized":true,"special":true},
-        {"id":13,"content":"<t>","single_word":false,"lstrip":false,
-         "rstrip":false,"normalized":true,"special":true},
+        {"id":13,"content":"<t>","single_word":false,"lstrip":true,
+         "rstrip":true,"normalized":true,"special":true},
         {"id":14,"content":"ab","single_word":false,"lstrip":false,
          "rstrip":false,"normalized":false,"special":false},
         {"id":15,"content":"abé中","single_word":false,"lstrip":false,
@@ -48,7 +48,8 @@ class TokenizerInputTokensTest : public ::testing::Test {
         {"id":22,"content":"abé中🙂","single_word":false,"lstrip":false,
          "rstrip":false,"normalized":false,"special":false}],
       "model":{"type":"BPE","vocab":{
-        "a":1,"b":2,"c":3,"<":4,">":5,"q":6,"é":7,"中":8,"🙂":9},
+        " ":0,"a":1,"b":2,"c":3,"<":4,">":5,"q":6,"é":7,"中":8,"🙂":9,
+        "\u2003":23,"\t":24},
         "merges":[]}})";
     IREE_ASSERT_OK(iree_tokenizer_from_huggingface_json(
         IREE_SV(kJson), iree_allocator_system(), &tokenizer_));
@@ -166,7 +167,7 @@ TEST_F(TokenizerInputTokensTest, RawPositionsSurviveDeferredMatches) {
   // "abé" is still a possible longer spelling. The next feed resolves
   // "ab" and recovers the retained "é" as part of the next token.
   std::vector<int32_t> tokens;
-  for (const char* part : {"É<N>abé", "🙂é🙂ab"}) {
+  for (const char* part : {"É<N>abé", "🙂é🙂 \u2003", "<S> ", " ab"}) {
     auto text = iree_make_cstring_view(part);
     while (text.size) {
       int32_t ids[2];
@@ -182,8 +183,9 @@ TEST_F(TokenizerInputTokensTest, RawPositionsSurviveDeferredMatches) {
   }
   // The final "ab" only resolves at the end of input.
   Finalize(&tokens);
-  EXPECT_EQ(tokens, (std::vector<int32_t>{7, 12, 14, 16, 16, 14}));
-  EXPECT_EQ(positions, (Positions{{5, 2}, {7, 3}, {13, 4}, {19, 5}}));
+  EXPECT_EQ(tokens, (std::vector<int32_t>{7, 12, 14, 16, 16, 11, 14}));
+  // Strips change the number of output tokens but never the byte origin.
+  EXPECT_EQ(positions, (Positions{{5, 2}, {7, 3}, {13, 4}, {23, 5}, {28, 6}}));
 }
 
 TEST_F(TokenizerInputTokensTest,
@@ -228,6 +230,12 @@ TEST_F(TokenizerInputTokensTest,
       {"BC中a", {19, 21}},
       {"BC<R>中", {19, 10, 8}},
       {"BC中qbé", {20, 6, 18}},
+      // Strips can cross feeds on either side, in either matching stage.
+      {"a \u2003<S>\t b", {1, 11, 2}},
+      {"a\t\u2003<T> \u2003c", {1, 13, 3}},
+      // Unclaimed runs must retain their exact bytes and order.
+      {" \t\u2003<R>\u2003\t ", {0, 24, 23, 10, 23, 24, 0}},
+      {"a\t \u2003<", {1, 24, 0, 23, 4}},
   };
   for (const auto& item : cases) {
     const std::string text = item.input;
@@ -315,7 +323,7 @@ TEST(TokenizerInputTokens, RawLookaheadAtWritableBoundary) {
         "vocab":{"a":0," ":1,"\u2003":2,"<":3,"m":4}},
         "added_tokens":[
           {"id":5,"content":"<m>","lstrip":true,"normalized":false,
-           "rstrip":false,"special":true,"single_word":false},
+           "rstrip":false,"special":true,"single_word":true},
           {"id":6,"content":"<n>","lstrip":false,"normalized":false,
            "rstrip":false,"special":true,"single_word":false}]})"),
       iree_allocator_system(), &tokenizer));
@@ -335,7 +343,7 @@ TEST(TokenizerInputTokens, RawLookaheadAtWritableBoundary) {
         tokenizer, &item, 1, IREE_TOKENIZER_ENCODE_FLAG_NONE,
         iree_make_byte_span(storage.data(), storage.size()),
         iree_make_byte_span(transform, sizeof(transform)),
-        iree_tokenizer_offset_run_list_empty(), iree_allocator_system()));
+        iree_tokenizer_offset_run_list_empty(), iree_allocator_null()));
     actual.resize(item.out_token_count);
     EXPECT_EQ(actual, expected);
   };

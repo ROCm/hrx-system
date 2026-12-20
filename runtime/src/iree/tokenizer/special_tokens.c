@@ -8,6 +8,9 @@
 
 #include <string.h>
 
+#include "iree/base/internal/unicode.h"
+#include "iree/tokenizer/word.h"
+
 //===----------------------------------------------------------------------===//
 // Special Tokens Lifecycle
 //===----------------------------------------------------------------------===//
@@ -453,32 +456,46 @@ iree_status_t iree_tokenizer_special_tokens_builder_build(
 // Matching
 //===----------------------------------------------------------------------===//
 
-// SINGLE_WORD checks ASCII boundaries in the available view.
-static bool iree_tokenizer_is_word_boundary_byte(uint8_t byte) {
-  return byte <= 0x2F || (byte >= 0x3A && byte <= 0x40) ||
-         (byte >= 0x5B && byte <= 0x60) || (byte >= 0x7B && byte <= 0x7E);
-}
+typedef enum iree_tokenizer_word_match_e {
+  IREE_TOKENIZER_WORD_MATCH,
+  IREE_TOKENIZER_WORD_REJECT,
+  IREE_TOKENIZER_WORD_INCOMPLETE,
+} iree_tokenizer_word_match_t;
 
-static bool iree_tokenizer_special_tokens_flags_allow_match(
-    iree_tokenizer_special_token_flags_t flags, iree_string_view_t input,
-    iree_host_size_t start, iree_host_size_t end) {
-  if (!iree_any_bit_set(flags, IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_SINGLE_WORD)) {
-    return true;
-  }
-  if (start > 0) {
-    // A trailing UTF-8 continuation byte does not identify the character.
-    uint8_t previous = (uint8_t)input.data[start - 1];
-    if (previous < 0x80 && !iree_tokenizer_is_word_boundary_byte(previous)) {
-      return false;
-    }
-  }
-  return end == input.size ||
-         iree_tokenizer_is_word_boundary_byte((uint8_t)input.data[end]);
-}
-
-iree_tokenizer_special_token_match_t iree_tokenizer_special_tokens_find(
-    const iree_tokenizer_special_tokens_t* tokens, iree_string_view_t input,
+// Both neighbors refer to the spelling before any whitespace is stripped.
+// The left neighbor may already have left the producer's storage.
+static iree_tokenizer_word_match_t iree_tokenizer_match_word(
+    iree_tokenizer_special_token_policy_t policy, iree_string_view_t input,
+    uint32_t previous, iree_host_size_t start, iree_host_size_t end,
     bool span_complete) {
+  iree_tokenizer_word_class_t word_class =
+      policy == IREE_TOKENIZER_SPECIAL_TOKEN_POLICY_HUGGINGFACE_V2
+          ? IREE_TOKENIZER_WORD_ADDED_V2
+          : IREE_TOKENIZER_WORD_UNICODE_16;
+  if (start) {
+    previous = iree_tokenizer_previous_scalar(input.data, &start);
+  }
+  if (iree_tokenizer_is_word(previous, word_class)) {
+    return IREE_TOKENIZER_WORD_REJECT;
+  }
+  if (end == input.size) {
+    return span_complete ? IREE_TOKENIZER_WORD_MATCH
+                         : IREE_TOKENIZER_WORD_INCOMPLETE;
+  }
+  if (!span_complete && input.size - end < IREE_UNICODE_UTF8_MAX_BYTE_LENGTH &&
+      iree_unicode_utf8_incomplete_tail_length(
+          input.data + end, input.size - end) == input.size - end) {
+    return IREE_TOKENIZER_WORD_INCOMPLETE;
+  }
+  return iree_tokenizer_is_word(iree_unicode_utf8_decode(input, &end),
+                                word_class)
+             ? IREE_TOKENIZER_WORD_REJECT
+             : IREE_TOKENIZER_WORD_MATCH;
+}
+
+iree_tokenizer_special_token_match_t iree_tokenizer_special_tokens_scan(
+    const iree_tokenizer_special_tokens_t* tokens, iree_string_view_t input,
+    uint32_t previous, bool span_complete) {
   iree_host_size_t position = 0;
   while (position < input.size) {
     position += iree_tokenizer_special_tokens_safe_prefix_length(
@@ -491,6 +508,7 @@ iree_tokenizer_special_token_match_t iree_tokenizer_special_tokens_find(
     uint32_t node = tokens->first_byte_to_bucket[bytes[0]];
     iree_host_size_t known = 1;
     uint32_t best = UINT32_MAX;
+    iree_host_size_t rejected = 1;
     for (;;) {
       const iree_tokenizer_special_tokens_branch_t* branch =
           &tokens->nodes[node].branch;
@@ -524,9 +542,28 @@ iree_tokenizer_special_token_match_t iree_tokenizer_special_tokens_find(
                                                       .repeatable = true};
       }
       if (terminal != UINT32_MAX) {
-        if (!iree_tokenizer_special_tokens_flags_allow_match(
-                tokens->flags[terminal], input, position, position + length)) {
-          terminal = branch->unconditional;
+        if (iree_any_bit_set(tokens->flags[terminal],
+                             IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_SINGLE_WORD)) {
+          iree_tokenizer_word_match_t decision = iree_tokenizer_match_word(
+              tokens->policy, input, previous, position, position + length,
+              span_complete);
+          if (decision == IREE_TOKENIZER_WORD_INCOMPLETE) {
+            return (iree_tokenizer_special_token_match_t){.offset = position,
+                                                          .index = terminal};
+          }
+          if (decision == IREE_TOKENIZER_WORD_REJECT) {
+            if (tokens->policy == IREE_TOKENIZER_SPECIAL_TOKEN_POLICY_NATIVE) {
+              terminal = branch->unconditional;
+            } else {
+              // JSON vocabularies choose the longest literal before testing
+              // its flags. A shorter terminal at this start cannot win.
+              best = terminal = UINT32_MAX;
+              if (tokens->policy ==
+                  IREE_TOKENIZER_SPECIAL_TOKEN_POLICY_HUGGINGFACE_V1) {
+                rejected = length;
+              }
+            }
+          }
         }
         if (terminal != UINT32_MAX) {
           best = terminal;
@@ -549,8 +586,7 @@ iree_tokenizer_special_token_match_t iree_tokenizer_special_tokens_find(
       return (iree_tokenizer_special_token_match_t){
           .offset = position, .index = best, .complete = true};
     }
-    // A later match can start anywhere in the rejected prefix.
-    ++position;
+    position += rejected;
   }
   return (iree_tokenizer_special_token_match_t){.offset = input.size};
 }

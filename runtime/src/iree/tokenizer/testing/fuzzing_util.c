@@ -12,6 +12,7 @@
 #include "iree/tokenizer/decoder/byte_level.h"
 #include "iree/tokenizer/model/bpe.h"
 #include "iree/tokenizer/segmenter/whitespace.h"
+#include "iree/tokenizer/special_tokens.h"
 #include "iree/tokenizer/testing/model_file.h"
 #include "iree/tokenizer/vocab/vocab.h"
 #include "iree/tokenizer/vocab/vocab_builder.h"
@@ -39,6 +40,27 @@ iree_status_t iree_tokenizer_fuzz_feed(iree_tokenizer_encode_state_t* state,
     }
     available += iree_min(available, remaining.size - available);
   }
+  return status;
+}
+
+// Extract punctuation in both domains. Without a match the unmerged BPE
+// model emits three individual IDs, making incorrect boundaries observable.
+static iree_status_t iree_tokenizer_fuzz_contextual_token(
+    const iree_tokenizer_vocab_t* vocab, iree_string_view_t spelling,
+    iree_tokenizer_special_tokens_t* out_tokens) {
+  iree_allocator_t allocator = iree_allocator_system();
+  iree_tokenizer_special_tokens_builder_t builder;
+  iree_tokenizer_special_tokens_builder_initialize(allocator, &builder);
+  iree_status_t status = iree_tokenizer_special_tokens_builder_add(
+      &builder, spelling, iree_tokenizer_vocab_lookup(vocab, spelling),
+      IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_SINGLE_WORD |
+          IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_LSTRIP |
+          IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_RSTRIP);
+  if (iree_status_is_ok(status)) {
+    status = iree_tokenizer_special_tokens_builder_build(&builder, allocator,
+                                                         out_tokens);
+  }
+  iree_tokenizer_special_tokens_builder_deinitialize(&builder);
   return status;
 }
 
@@ -96,6 +118,10 @@ static iree_status_t iree_tokenizer_fuzz_populate_builder(
     return status;
   }
   iree_tokenizer_builder_set_vocab(builder, vocab);
+  IREE_RETURN_IF_ERROR(iree_tokenizer_fuzz_contextual_token(
+      vocab, IREE_SV("..."), &builder->special_tokens));
+  IREE_RETURN_IF_ERROR(iree_tokenizer_fuzz_contextual_token(
+      vocab, IREE_SV("!!!"), &builder->special_tokens_post_norm));
 
   iree_tokenizer_segmenter_t* segmenter = NULL;
   IREE_RETURN_IF_ERROR(iree_tokenizer_segmenter_whitespace_allocate(

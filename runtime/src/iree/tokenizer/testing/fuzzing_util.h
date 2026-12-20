@@ -37,6 +37,7 @@ extern "C" {
 // - 256 one-byte spellings, longer strings, and two ByteLevel fragments
 // - UNK=0, BOS=1 and EOS=2
 // - Whitespace segmentation and BPE with FUSE_UNK and no merges
+// - Raw "..." and normalized "!!!" with word and whitespace constraints
 // - BOS/EOS templates for single sequences and pairs
 // - A ByteLevel decoder
 //

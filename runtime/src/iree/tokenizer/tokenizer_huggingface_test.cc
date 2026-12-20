@@ -310,8 +310,104 @@ TEST(BPEByteLevelTest, EmptyFeedPreservesPartialLiteral) {
 }
 
 //===----------------------------------------------------------------------===//
-// Post-Normalization Special Token Tests
+// Added Token Matching
 //===----------------------------------------------------------------------===//
+
+TEST(AddedTokenSearchTest, ConstraintsUseLogicalSpanNeighbors) {
+  for (bool v2 : {false, true}) {
+    const std::string json =
+        std::string(v2 ? R"({"version":"2.0","model":{"byte_level":false,)"
+                       : R"({"model":{)") +
+        R"("type":"BPE","vocab":{"#":0,"c":1,"a":2,"t":3},"merges":[]},
+           "added_tokens":[
+             {"id":4,"content":"##","normalized":false,"single_word":true,
+              "lstrip":false,"rstrip":false,"special":false,"control":false},
+             {"id":5,"content":"zz","normalized":false,"single_word":false,
+              "lstrip":false,"rstrip":true,"special":false,"control":false},
+             {"id":6,"content":"cat","normalized":true,"single_word":true,
+              "lstrip":false,"rstrip":false,"special":false,"control":false},
+             {"id":7,"content":"ca","normalized":true,"single_word":false,
+              "lstrip":false,"rstrip":false,"special":false,"control":false},
+             {"id":8,"content":"at","normalized":true,"single_word":false,
+              "lstrip":false,"rstrip":false,"special":false,"control":false},
+             {"id":9,"content":" a","normalized":false,"single_word":false,
+              "lstrip":false,"rstrip":false,"special":false,"control":false},
+             {"id":10,"content":"\t","normalized":false,"single_word":false,
+              "lstrip":true,"rstrip":true,"special":false,"control":false}]})";
+    iree_tokenizer_t* tokenizer = nullptr;
+    IREE_ASSERT_OK(iree_tokenizer_from_huggingface_json(
+        iree_make_cstring_view(json.c_str()), iree_allocator_system(),
+        &tokenizer));
+    TokenizerPtr owner(tokenizer);
+    auto check = [&](const char* text, std::vector<int32_t> expected) {
+      SCOPED_TRACE(text);
+      for (size_t chunk : {0, 1}) {
+        IREE_ASSERT_OK_AND_ASSIGN(
+            auto ids, EncodeStreaming(tokenizer, iree_make_cstring_view(text),
+                                      8, chunk, 1));
+        EXPECT_EQ(ids, expected);
+      }
+    };
+    // A raw token is still a neighbor for raw matches, but starts a new
+    // normalized span. Neither the input window nor output credit does.
+    check("zz## zzcat", {5, 0, 0, 5, 6});
+    check("é## ##_ ##\u200d ##🙂 —##", {0, 0, 0, 0, 0, 0, 4, 4});
+    // Both schemas reject the longest spelling in "cats". Only 2.0 can
+    // find "at" inside it. Neither can take the shorter "ca" at its start.
+    const std::vector<int32_t> rejected =
+        v2 ? std::vector<int32_t>{1, 8} : std::vector<int32_t>{1, 2, 3};
+    check("cats", rejected);
+    check("\u0301cat", rejected);
+    check("cat", {6});
+    // A right strip can overlap the next spelling only in schema 1.0.
+    // The tab's own left strip leaves it empty in that overlap.
+    check("zz\t a", {5, v2 ? 2 : 9});
+    // A newer Alphabetic character and a post-Unicode-8 decimal digit
+    // change membership in opposite directions.
+    check("\U0001E6C0## ##\U0001E950",
+          v2 ? std::vector<int32_t>{0, 0, 4} : std::vector<int32_t>{4, 0, 0});
+  }
+}
+
+TEST(AddedTokenSearchTest, MetaspaceRetainsSpellingAndUndecidedSpaces) {
+  std::string spelling(255, 'x');
+  std::string json = R"({
+    "model":{"type":"BPE","merges":[],"vocab":{"!":0,"🙂":1,"▁":2,"x":3}},
+    "pre_tokenizer":{"type":"Metaspace","replacement":"▁","split":true,
+                     "prepend_scheme":"always"},
+    "added_tokens":[{"id":4,"content":")" +
+                     spelling + R"(","single_word":true,
+      "lstrip":true,"rstrip":false,"normalized":true,"special":false}]})";
+  iree_tokenizer_t* tokenizer = nullptr;
+  IREE_ASSERT_OK(iree_tokenizer_from_huggingface_json(
+      iree_make_cstring_view(json.c_str()), iree_allocator_system(),
+      &tokenizer));
+  TokenizerPtr owner(tokenizer);
+  auto check = [&](const std::string& text,
+                   const std::vector<int32_t>& expected) {
+    IREE_ASSERT_OK_AND_ASSIGN(
+        auto ids,
+        EncodeStreaming(tokenizer, iree_make_cstring_view(text.c_str()), 16, 0,
+                        1));
+    EXPECT_EQ(ids, expected);
+  };
+  // The spelling fits the 512-byte window but its last neighbor byte does
+  // not. The released prefix must make room for the entire neighbor.
+  const std::string padding(254, '!');
+  std::vector<int32_t> expected(1 + padding.size(), 0);
+  expected.front() = 2;  // Prepended Metaspace marker.
+  expected.insert(expected.end(), {4, 2, 1});
+  check(padding + spelling + "🙂", expected);
+
+  // A run longer than the window produces tentative markers. Only the
+  // right neighbor decides whether any of them may reach the segmenter.
+  std::string prefix = "!" + std::string(513, ' ') + spelling;
+  check(prefix + "🙂", {2, 0, 4, 2, 1});
+  expected = {2, 0};
+  expected.insert(expected.end(), 513, 2);
+  expected.insert(expected.end(), 256, 3);
+  check(prefix + "x", expected);
+}
 
 // Post-normalization special tokens have normalized=true and are matched AFTER
 // the normalizer runs. This test suite verifies correct behavior when these

@@ -87,12 +87,24 @@ iree_runtime_cc_library(
 )
 
 iree_runtime_cc_library(
+    name = "word",
+    srcs = ["word.c"],
+    hdrs = ["word.h"],
+    deps = [
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal:unicode",
+    ],
+)
+
+iree_runtime_cc_library(
     name = "special_tokens",
     srcs = ["special_tokens.c"],
     hdrs = ["special_tokens.h"],
     deps = [
         ":types",
+        ":word",
         "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal:unicode",
     ],
 )
 
@@ -123,6 +135,8 @@ iree_runtime_cc_library(
     name = "tokenizer",
     srcs = [
         "decode.c",
+        "input_tokens.c",
+        "input_tokens.h",
         "piece_state.c",
         "piece_state.h",
         "tokenizer.c",
@@ -139,6 +153,7 @@ iree_runtime_cc_library(
         ":segmenter",
         ":special_tokens",
         ":types",
+        ":word",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal",
         "//runtime/src/iree/base/internal:unicode",
