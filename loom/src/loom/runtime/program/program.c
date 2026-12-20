@@ -415,6 +415,34 @@ iree_host_size_t loom_runtime_program_host_result_count(
   return loom_runtime_program_count_results(signature.results, &raised);
 }
 
+static const char* loom_runtime_program_field_storage(
+    iree_vm_signature_type_kind_t kind) {
+  switch (kind & IREE_VM_SIGNATURE_TYPE_SPAN_MASK) {
+    case IREE_VM_SIGNATURE_TYPE_SPAN_READ_ONLY:
+      return "read-only span";
+    case IREE_VM_SIGNATURE_TYPE_SPAN_WRITE_ONLY:
+      return "write-only span";
+    case IREE_VM_SIGNATURE_TYPE_SPAN_READ_WRITE:
+      return "read-write span";
+    case IREE_VM_SIGNATURE_TYPE_SPAN_NO_ACCESS:
+      return "no-access span";
+    default:
+      return "single value";
+  }
+}
+
+static const char* loom_runtime_program_element_prefix(
+    iree_vm_signature_type_kind_t kind) {
+  switch (iree_vm_signature_element_kind(kind)) {
+    case IREE_VM_SIGNATURE_TYPE_KIND_REF:
+      return "ref<";
+    case IREE_VM_SIGNATURE_TYPE_KIND_PTR:
+      return "ptr<";
+    default:
+      return "";
+  }
+}
+
 static iree_status_t loom_runtime_program_check_fields(
     const iree_vm_module_t* module, iree_string_view_t export_name,
     bool is_result, iree_vm_signature_type_span_t expected,
@@ -433,8 +461,9 @@ static iree_status_t loom_runtime_program_check_fields(
   }
   for (iree_host_size_t i = 0; i < expected.count; ++i) {
     const iree_vm_signature_type_t required = expected.data[i];
-    const iree_vm_module_signature_type_t field =
-        actual.data[i + (i >= raised)];
+    const iree_vm_signature_type_t field =
+        iree_vm_module_resolve_signature_type(module,
+                                              actual.data[i + (i >= raised)]);
     if (required.kind == IREE_VM_SIGNATURE_TYPE_KIND_FUNCTION) {
       return iree_make_status(
           IREE_STATUS_UNIMPLEMENTED,
@@ -442,39 +471,31 @@ static iree_status_t loom_runtime_program_check_fields(
           "fields is not supported",
           (int)export_name.size, export_name.data, side, i);
     }
-    iree_vm_ref_type_t ref = NULL;
-    if (iree_vm_module_signature_type_kind_is_ref(field.kind)) {
-      IREE_RETURN_IF_ERROR(
-          iree_vm_module_ref_type_by_ordinal(module, field.type_ordinal, &ref));
-    }
-    if ((required.kind == IREE_VM_SIGNATURE_TYPE_KIND_SCALAR &&
-         field.kind == required.value.scalar) ||
-        (((required.kind == IREE_VM_SIGNATURE_TYPE_KIND_REF &&
-           field.kind == IREE_VM_MODULE_SIGNATURE_TYPE_KIND_REF) ||
-          (required.kind == IREE_VM_SIGNATURE_TYPE_KIND_PTR &&
-           field.kind == IREE_VM_MODULE_SIGNATURE_TYPE_KIND_PTR)) &&
-         ref == required.value.ref)) {
-      continue;
+    if ((required.kind ^ field.kind) & IREE_VM_SIGNATURE_TYPE_SPAN_MASK) {
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "model export '%.*s' %s %zu storage mismatch: "
+                              "host expects %s, source declares %s",
+                              (int)export_name.size, export_name.data, side, i,
+                              loom_runtime_program_field_storage(required.kind),
+                              loom_runtime_program_field_storage(field.kind));
     }
     const bool expected_ref = iree_vm_signature_type_kind_is_ref(required.kind);
-    const char* expected_prefix =
-        expected_ref
-            ? (required.kind == IREE_VM_SIGNATURE_TYPE_KIND_REF ? "ref<"
-                                                                : "ptr<")
-            : "";
-    const char* actual_prefix =
-        ref ? (field.kind == IREE_VM_MODULE_SIGNATURE_TYPE_KIND_REF ? "ref<"
-                                                                    : "ptr<")
-            : "";
+    const bool actual_ref = iree_vm_signature_type_kind_is_ref(field.kind);
+    if (required.kind == field.kind &&
+        (expected_ref ? required.value.ref == field.value.ref
+                      : required.value.scalar == field.value.scalar)) {
+      continue;
+    }
+    const iree_vm_ref_type_t ref = actual_ref ? field.value.ref : NULL;
     const iree_string_view_t expected_name =
         expected_ref ? required.value.ref->type_name
                      : loom_runtime_program_scalar_name(required.value.scalar);
     const iree_string_view_t actual_name =
         ref ? ref->type_name
-        : field.kind == IREE_VM_MODULE_SIGNATURE_TYPE_KIND_FUNCTION
+        : iree_vm_signature_element_kind(field.kind) ==
+                IREE_VM_SIGNATURE_TYPE_KIND_FUNCTION
             ? IREE_SV("function")
-            : loom_runtime_program_scalar_name(
-                  (iree_vm_scalar_type_t)field.kind);
+            : loom_runtime_program_scalar_name(field.value.scalar);
     const iree_string_view_t expected_namespace =
         expected_ref ? required.value.ref->table->namespace_name : IREE_SV("");
     const iree_string_view_t actual_namespace =
@@ -487,9 +508,11 @@ static iree_status_t loom_runtime_program_check_fields(
         status,
         "host expects %s%.*s%s%.*s%s, "
         "source declares %s%.*s%s%.*s%s",
-        expected_prefix, (int)expected_namespace.size, expected_namespace.data,
+        loom_runtime_program_element_prefix(required.kind),
+        (int)expected_namespace.size, expected_namespace.data,
         expected_namespace.size ? "." : "", (int)expected_name.size,
-        expected_name.data, expected_ref ? ">" : "", actual_prefix,
+        expected_name.data, expected_ref ? ">" : "",
+        loom_runtime_program_element_prefix(field.kind),
         (int)actual_namespace.size, actual_namespace.data,
         actual_namespace.size ? "." : "", (int)actual_name.size,
         actual_name.data, ref ? ">" : "");

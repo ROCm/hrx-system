@@ -286,6 +286,13 @@ iree_status_t loom_runtime_virtual_buffer_allocate_in_arena(
     iree_device_size_t alignment, loom_runtime_storage_statistics_t* statistics,
     loom_runtime_virtual_buffer_t** out_buffer);
 
+// Like allocate_in_arena, except a full or fragmented address interval
+// returns OK and a NULL buffer. Metadata and native failures still propagate.
+iree_status_t loom_runtime_virtual_buffer_try_allocate_in_arena(
+    loom_runtime_memory_arena_t* arena, iree_device_size_t length,
+    iree_device_size_t alignment, loom_runtime_storage_statistics_t* statistics,
+    loom_runtime_virtual_buffer_t** out_buffer);
+
 // Terminal checked removal after every arena consumer and accepted mapping
 // has retired. Required before range cleanup following a failed shared-target
 // edit. Failure preserves all backing ownership for another cleanup attempt.

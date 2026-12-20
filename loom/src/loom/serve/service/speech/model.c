@@ -28,6 +28,7 @@
 #include "loom/runtime/program/stage_set.h"
 #include "loom/runtime/program/tokenizer_load.h"
 #include "loom/runtime/storage/rows.h"
+#include "loom/serve/service/speech/control.h"
 #include "loomc/iree.h"
 
 typedef struct loom_serve_speech_model_stage_t {
@@ -119,38 +120,7 @@ struct loom_serve_speech_model_t {
     loom_serve_speech_model_stage_t* values;
   } stages;
   // Source control program and its retained VM reference environment.
-  struct {
-    // Environment outliving all escaped buffers and linked capabilities.
-    iree_vm_environment_t* environment;
-    // Canonical HAL reference types borrowed from the environment.
-    iree_hal_vm_types_t hal_types;
-    // Canonical VM reference types borrowed from the environment.
-    iree_vm_ref_types_t vm_types;
-    // Immutable source stage tags in little-endian i64 order.
-    iree_vm_buffer_t* tags;
-    // One source process used by serialized owner/CPU calls.
-    loom_runtime_program_t* program;
-    // Private input capability retained by the linked program.
-    iree_vm_module_t* input_module;
-    // Opaque model state; source publishes conditioning only after retirement.
-    iree_vm_buffer_t* state;
-    // Initial conditioning bytes, retained through model queue retirement.
-    iree_vm_buffer_t* initial_conditioning;
-    // Read-only view of retired feedback, borrowed only during complete.
-    iree_vm_buffer_t* feedback;
-    // CPU one-time voice preparation, present only for speech ABI2.
-    iree_vm_function_t prepare_voice;
-    // CPU request preparation entry.
-    iree_vm_function_t prepare_request;
-    // CPU next-work facts, evaluated before cohort selection.
-    iree_vm_function_t prepare_work;
-    // CPU numerical cohort packing and phase/shape selection.
-    iree_vm_function_t prepare_batch;
-    // Owner-side bounded submission entry.
-    iree_vm_function_t generate;
-    // CPU interpretation of successfully retired output.
-    iree_vm_function_t complete;
-  } control;
+  loom_serve_speech_control_t control;
   // Checkpoint domains shared by compatible roots across numerical stages.
   struct {
     // Number of domains, including partially initialized plans.
@@ -635,61 +605,8 @@ static iree_status_t loom_serve_speech_create_control(
   iree_vm_module_release(native_modules[3]);
   IREE_RETURN_IF_ERROR(status);
   model->control.input_module = native_modules[1];
-  const iree_vm_signature_type_t buffer = {
-      .kind = IREE_VM_SIGNATURE_TYPE_KIND_REF,
-      .value.ref = model->control.vm_types.buffer};
-  const iree_vm_signature_type_t i32 = {
-      .kind = IREE_VM_SIGNATURE_TYPE_KIND_SCALAR,
-      .value.scalar = IREE_VM_SCALAR_TYPE_I32};
-  const iree_vm_signature_type_t i64 = {
-      .kind = IREE_VM_SIGNATURE_TYPE_KIND_SCALAR,
-      .value.scalar = IREE_VM_SCALAR_TYPE_I64};
-  const iree_vm_signature_type_t f32 = {
-      .kind = IREE_VM_SIGNATURE_TYPE_KIND_SCALAR,
-      .value.scalar = IREE_VM_SCALAR_TYPE_F32};
-  const iree_vm_signature_type_t request_arguments[] = {buffer, buffer, buffer,
-                                                        buffer, i64,    f32};
-  const iree_vm_signature_type_t voice_arguments[] = {buffer, i64, buffer, i64,
-                                                      i64};
-  const iree_vm_signature_type_t voice_results[] = {buffer, buffer, buffer};
-  const iree_vm_signature_type_t state_pair[] = {buffer, buffer};
-  const iree_vm_signature_type_t work_results[] = {buffer, i64, i64};
-  const iree_vm_signature_type_t batch_arguments[] = {buffer, buffer, buffer,
-                                                      buffer};
-  const iree_vm_signature_type_t generate_arguments[] = {
-      buffer,        device_buffer, device_buffer,
-      device_buffer, device_buffer, device_buffer};
-  const iree_vm_signature_type_t complete_arguments[] = {buffer, buffer, buffer,
-                                                         i64, buffer};
-  const iree_vm_signature_type_t complete_results[] = {i64, i64, i64, i32};
-  const loom_runtime_program_binding_t bindings[] = {
-      {IREE_SVL("prepare_request"),
-       {request_arguments, IREE_ARRAYSIZE(request_arguments)},
-       {state_pair, IREE_ARRAYSIZE(state_pair)},
-       &model->control.prepare_request},
-      {IREE_SVL("prepare_work"),
-       {state_pair, IREE_ARRAYSIZE(state_pair)},
-       {work_results, IREE_ARRAYSIZE(work_results)},
-       &model->control.prepare_work},
-      {IREE_SVL("prepare_batch"),
-       {batch_arguments, IREE_ARRAYSIZE(batch_arguments)},
-       {state_pair, IREE_ARRAYSIZE(state_pair)},
-       &model->control.prepare_batch},
-      {IREE_SVL("generate"),
-       {generate_arguments, IREE_ARRAYSIZE(generate_arguments)},
-       {NULL, 0},
-       &model->control.generate},
-      {IREE_SVL("complete"),
-       {complete_arguments, IREE_ARRAYSIZE(complete_arguments)},
-       {complete_results, IREE_ARRAYSIZE(complete_results)},
-       &model->control.complete},
-      {IREE_SVL("prepare_voice"),
-       {voice_arguments, IREE_ARRAYSIZE(voice_arguments)},
-       {voice_results, IREE_ARRAYSIZE(voice_results)},
-       &model->control.prepare_voice},
-  };
-  return loom_runtime_program_bind_service(
-      model->control.program, model->voice_capacity ? 6 : 5, bindings);
+  return loom_serve_speech_control_bind(&model->control, device_buffer,
+                                        model->voice_capacity != 0);
 }
 
 // Cold binding records retain the source's checkpoint identity until all

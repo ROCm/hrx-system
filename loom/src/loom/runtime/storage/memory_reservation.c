@@ -279,7 +279,7 @@ iree_hal_buffer_t* loom_runtime_memory_arena_handle(
   return arena->address.handle;
 }
 
-iree_status_t loom_runtime_virtual_buffer_allocate_in_arena(
+iree_status_t loom_runtime_virtual_buffer_try_allocate_in_arena(
     loom_runtime_memory_arena_t* arena, iree_device_size_t length,
     iree_device_size_t alignment, loom_runtime_storage_statistics_t* statistics,
     loom_runtime_virtual_buffer_t** out_buffer) {
@@ -291,9 +291,10 @@ iree_status_t loom_runtime_virtual_buffer_allocate_in_arena(
       arena->pool, arena->geometry, length, alignment, statistics, arena,
       &buffer));
   iree_hal_memory_tlsf_allocation_t allocation;
-  iree_status_t status = iree_hal_memory_tlsf_allocate(
-      &arena->ranges, buffer->byte_length, &allocation);
-  if (iree_status_is_ok(status)) {
+  iree_hal_memory_tlsf_allocate_result_t result;
+  iree_status_t status = iree_hal_memory_tlsf_try_allocate(
+      &arena->ranges, buffer->byte_length, &allocation, &result);
+  if (iree_status_is_ok(status) && result == IREE_HAL_MEMORY_TLSF_ALLOCATE_OK) {
     buffer->block_index = allocation.block_index;
     iree_hal_buffer_t* handle = NULL;
     status = iree_hal_buffer_subspan(arena->address.handle, allocation.offset,
@@ -303,18 +304,34 @@ iree_status_t loom_runtime_virtual_buffer_allocate_in_arena(
       status = loom_runtime_memory_address_initialize(arena->pool, handle,
                                                       length, &buffer->address);
     }
-    if (!iree_status_is_ok(status)) {
+    if (iree_status_is_ok(status)) {
+      statistics->reserved_bytes += buffer->byte_length;
+      *out_buffer = buffer;
+    } else {
       iree_hal_memory_tlsf_free(&arena->ranges, allocation.block_index, NULL);
     }
   }
-  if (iree_status_is_ok(status)) {
-    statistics->reserved_bytes += buffer->byte_length;
-    *out_buffer = buffer;
-  } else {
+  if (!*out_buffer) {
     loom_runtime_backing_directory_deinitialize(&buffer->backing);
     iree_allocator_free(arena->pool->host_allocator, buffer);
   }
   return status;
+}
+
+iree_status_t loom_runtime_virtual_buffer_allocate_in_arena(
+    loom_runtime_memory_arena_t* arena, iree_device_size_t length,
+    iree_device_size_t alignment, loom_runtime_storage_statistics_t* statistics,
+    loom_runtime_virtual_buffer_t** out_buffer) {
+  IREE_RETURN_IF_ERROR(loom_runtime_virtual_buffer_try_allocate_in_arena(
+      arena, length, alignment, statistics, out_buffer));
+  if (!*out_buffer) {
+    return iree_make_status(
+        IREE_STATUS_RESOURCE_EXHAUSTED,
+        "no arena range for %" PRIdsz " bytes (largest free block %" PRIdsz
+        " bytes)",
+        length, iree_hal_memory_tlsf_largest_free_block(&arena->ranges));
+  }
+  return iree_ok_status();
 }
 
 void loom_runtime_memory_arena_free(loom_runtime_memory_arena_t* arena) {

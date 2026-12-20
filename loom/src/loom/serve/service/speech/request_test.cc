@@ -38,6 +38,26 @@ TEST(SpeechRequestTest, RetainsNativeInputWithoutJsonEscaping) {
   loom_serve_speech_request_deinitialize(&request);
 }
 
+TEST(SpeechRequestTest, SelectsGeometryAndFramingIndependently) {
+  for (bool native : {false, true}) {
+    for (bool events : {false, true}) {
+      const std::string json =
+          std::string(
+              R"({"model":"speech","input":"hi","voice":"alba","response_format":")") +
+          (native ? "pcm_native" : "pcm") +
+          (events ? R"(","stream_format":"sse"})" : R"("})");
+      loom_serve_speech_request_t request;
+      IREE_ASSERT_OK(loom_serve_speech_request_initialize(
+                         iree_make_string_view(json.data(), json.size()),
+                         IREE_SV("speech"), iree_allocator_system(), &request)
+                         .status);
+      EXPECT_EQ(request.profile.native_pcm, native);
+      EXPECT_EQ(request.profile.event_stream, events);
+      loom_serve_speech_request_deinitialize(&request);
+    }
+  }
+}
+
 TEST(SpeechRequestTest, RejectsInvalidNativeStringsAndSpeed) {
   const iree_string_view_t invalid_strings[][3] = {
       {IREE_SVL(""), IREE_SVL("alba"), IREE_SVL("")},
@@ -94,7 +114,7 @@ TEST(SpeechRequestTest, RejectsAmbiguousAndUnsupportedProtocol) {
       R"({"model":"speech","input":"hi","voice":{"name":"alba"},"response_format":"pcm"})",
       R"({"model":"speech","input":"hi","voice":"a\u0000b","response_format":"pcm"})",
       R"({"model":"speech","input":"hi","voice":"alba","response_format":"pcm","speed":0})",
-      R"({"model":"speech","input":"hi","voice":"alba","response_format":"pcm","stream_format":"sse"})",
+      R"({"model":"speech","input":"hi","voice":"alba","response_format":"pcm","stream_format":"socket"})",
       R"({"model":"speech","input":"hi","voice":"alba","response_format":"mp3"})",
       R"({"model":"speech","input":"hi","voice":"alba"})",
       R"({"model":"speech","input":"hi","voice":"alba","response_format":"pcm","v\u006fice":"other"})",
