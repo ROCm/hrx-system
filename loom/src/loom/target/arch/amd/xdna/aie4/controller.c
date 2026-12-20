@@ -306,11 +306,10 @@ static loom_aie4_endpoint_t loom_aie4_endpoint(
       .offset = offset};
 }
 
-static iree_status_t loom_aie4_bind_transfer(
-    loom_aie4_array_builder_t* job, bool ingress, uint32_t binding,
-    uint64_t external, loom_xdna_tile_coordinate_t coordinate, uint32_t local,
-    loom_aie4_transfer_t* transfer) {
-  const loom_xdna_array_family_t* family = job->routes.family;
+static iree_status_t loom_aie4_require_binding(loom_aie4_array_builder_t* job,
+                                               uint32_t binding,
+                                               uint64_t byte_length,
+                                               uint32_t access) {
   loom_aie4_program_t* program = job->program;
   // An omitted ABI layout infers the minimal dense binding table. Holes
   // have kind NONE and consume no address during invocation.
@@ -327,12 +326,29 @@ static iree_status_t loom_aie4_bind_transfer(
   argument->kind = IREE_XDNA_ELF_BINDING_KIND_BUFFER;
   argument->address_space = IREE_XDNA_ELF_BINDING_ADDRESS_SPACE_GLOBAL;
   argument->usage = IREE_XDNA_ELF_BINDING_USAGE_DEVICE_VISIBLE;
-  argument->access |= ingress ? IREE_XDNA_ELF_BINDING_ACCESS_READ
-                              : IREE_XDNA_ELF_BINDING_ACCESS_WRITE;
+  // A binding used only for its address still needs a device mapping.
+  // Once DMA uses the binding, the transfers alone define its permissions.
+  if (!argument->minimum_byte_length) {
+    argument->access = access ? access : IREE_XDNA_ELF_BINDING_ACCESS_READ;
+  } else {
+    argument->access |= access;
+  }
   argument->minimum_byte_length =
-      iree_max(argument->minimum_byte_length, external + transfer->shim.span);
+      iree_max(argument->minimum_byte_length, byte_length);
   argument->minimum_alignment = 4;
   argument->maximum_byte_offset = UINT64_MAX;
+  return iree_ok_status();
+}
+
+static iree_status_t loom_aie4_bind_transfer(
+    loom_aie4_array_builder_t* job, bool ingress, uint32_t binding,
+    uint64_t external, loom_xdna_tile_coordinate_t coordinate, uint32_t local,
+    loom_aie4_transfer_t* transfer) {
+  const loom_xdna_array_family_t* family = job->routes.family;
+  IREE_RETURN_IF_ERROR(
+      loom_aie4_require_binding(job, binding, external + transfer->shim.span,
+                                ingress ? IREE_XDNA_ELF_BINDING_ACCESS_READ
+                                        : IREE_XDNA_ELF_BINDING_ACCESS_WRITE));
   const loom_xdna_tile_coordinate_t shim = {coordinate.column, 0};
   transfer->endpoints[!ingress] = loom_aie4_endpoint(family, shim, 0);
   transfer->endpoints[ingress] = loom_aie4_endpoint(family, coordinate, local);
@@ -946,6 +962,15 @@ static void loom_aie4_reset_core(loom_aie4_page_builder_t* page,
                    AIE4_CORE_RESET, 0);
 }
 
+typedef struct loom_aie4_worker_address_t {
+  // Next address in the order declared for this run.
+  struct loom_aie4_worker_address_t* next;
+  // Configuration address of the eight-byte slot in compute SRAM.
+  uint32_t destination;
+  // Invocation binding supplying the address.
+  uint32_t binding;
+} loom_aie4_worker_address_t;
+
 typedef struct loom_aie4_placement_t {
   // Configuration aperture used to enable, join and reset this core.
   uint32_t base;
@@ -957,6 +982,8 @@ typedef struct loom_aie4_placement_t {
   uint32_t controller;
   // Cache entry for the instruction image currently on this tile.
   const loom_aie4_worker_image_t** installed;
+  // Address slots to initialize even when the instructions remain resident.
+  loom_aie4_worker_address_t* addresses;
   // Worker required for the coming run.
   const loom_aie4_worker_image_t* install;
   // Engines and locks reserved by this worker and its connected peers.
@@ -969,11 +996,26 @@ static iree_status_t loom_aie4_install_workers(
     loom_aie4_array_builder_t* job, uint32_t count,
     loom_aie4_placement_t* placements, loom_aie4_pending_program_t* deferred) {
   for (uint32_t i = 0; i < count; ++i) {
+    const uint32_t controller = placements[i].controller;
+    // A task writer can borrow this core's SRAM until it joins. Populate
+    // each run's slots here, independently of instruction image reuse.
+    if (placements[i].addresses) {
+      const loom_xdna_tile_coordinate_t shim = {placements[i].usage.tile.column,
+                                                0};
+      const uint64_t maximum =
+          loom_xdna_array_tile_facts(job->routes.family, shim)
+              ->dma.address_maximum;
+      for (const loom_aie4_worker_address_t* slot = placements[i].addresses;
+           slot; slot = slot->next) {
+        IREE_RETURN_IF_ERROR(loom_aie4_install_address(
+            &job->controllers[controller], slot->destination, slot->binding,
+            maximum));
+      }
+    }
     const loom_aie4_worker_image_t* image = placements[i].install;
     if (!image || (*placements[i].installed == image && !image->data_count)) {
       continue;
     }
-    const uint32_t controller = placements[i].controller;
     loom_aie4_page_builder_t* page = &job->controllers[controller].page;
     loom_aie4_pending_program_t* pending =
         deferred ? &deferred[controller] : NULL;
@@ -1114,6 +1156,30 @@ static iree_status_t loom_aie4_prepare_worker(
       .installed = installed,
       .install = image,
       .usage = {.tile = coord, .resident_capacity = image->resident_capacity}};
+  loom_aie4_worker_address_t** address = &placement->addresses;
+  while ((*command)->next_op && loom_low_op_isa((*command)->next_op) &&
+         loom_low_op_descriptor((*command)->next_op) ==
+             AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_PROGRAM_ADDRESS) {
+    *command = (*command)->next_op;
+    const loom_named_attr_slice_t slot = loom_low_op_attrs(*command);
+    const uint32_t binding =
+        (uint32_t)loom_aie4_array_array_program_address_binding(slot).i64;
+    const uint64_t offset =
+        (uint64_t)loom_aie4_array_array_program_address_tile_offset(slot).i64;
+    if (binding >= job->binding_limit || offset % 8 || offset + 8 > resident) {
+      return loom_aie4_reject(
+          request, *command,
+          IREE_SV("a declared binding and an aligned eight-byte slot "
+                  "in the core's reserved storage"));
+    }
+    IREE_RETURN_IF_ERROR(loom_aie4_require_binding(job, binding, 0, 0));
+    IREE_RETURN_IF_ERROR(
+        iree_arena_allocate(job->arena, sizeof(**address), (void**)address));
+    **address = (loom_aie4_worker_address_t){
+        .destination = placement->data_base + (uint32_t)offset,
+        .binding = binding};
+    address = &(*address)->next;
+  }
   while (loom_aie4_is_fifo((*command)->next_op)) {
     *command = (*command)->next_op;
     bool valid = false;
@@ -1603,6 +1669,12 @@ iree_status_t loom_aie4_build_controller(
     if (loom_aie4_is_fifo(op)) {
       return loom_aie4_reject(request, op,
                               IREE_SV("a program.run to own each FIFO"));
+    }
+    if (loom_low_op_descriptor(op) ==
+        AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_PROGRAM_ADDRESS) {
+      return loom_aie4_reject(request, op,
+                              IREE_SV("program.address after its program.run "
+                                      "and before any FIFO declarations"));
     }
     if (loom_low_op_descriptor(op) ==
             AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_PROGRAM_RUN ||

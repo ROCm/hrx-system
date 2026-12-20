@@ -12,8 +12,8 @@
 #include "loom/target/arch/amd/xdna/aie2p/pipeline/input.h"
 #include "loom/target/arch/amd/xdna/aie2p/pipeline/refill.h"
 #include "loom/target/arch/amd/xdna/aie2p/pipeline/semaphores.h"
-#include "loom/target/arch/amd/xdna/aie2p/pipeline/storage.h"
 #include "loom/target/arch/amd/xdna/array/invocation.h"
+#include "loom/target/arch/amd/xdna/array/worker.h"
 #include "loom/target/arch/amd/xdna/error_catalog.h"
 #include "loom/target/function_version.h"
 #include "loom/util/fact_extensions.h"
@@ -929,9 +929,12 @@ static iree_status_t loom_aie2p_native_select(
     if (!valid) {
       return iree_ok_status();
     }
-    IREE_RETURN_IF_ERROR(loom_aie2p_native_select_storage_accesses(
-        context, realization->invocations.workers[i].invocation, source, worker,
-        &valid));
+    IREE_RETURN_IF_ERROR(loom_xdna_worker_select_storage(
+        context->pass, module, context->family, &context->inventory,
+        tile->coordinate,
+        loom_region_entry_block(loom_func_like_body(realization->function)),
+        realization->invocations.workers[i].invocation, source,
+        &worker->storage, &valid));
     if (!valid) {
       return iree_ok_status();
     }

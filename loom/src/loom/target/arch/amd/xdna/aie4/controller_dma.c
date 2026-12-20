@@ -204,13 +204,33 @@ static void loom_aie4_descriptor(loom_aie4_controller_t* job,
   }
 }
 
-iree_status_t loom_aie4_reserve_shims(loom_aie4_controller_t* job,
-                                      uint32_t shim_count) {
+iree_status_t loom_aie4_reserve_addresses(loom_aie4_controller_t* job,
+                                          uint32_t count) {
   loom_aie4_controller_program_t* program = job->page.program;
   return iree_arena_grow_array(
       job->page.arena, program->relocation_count,
-      program->relocation_count + shim_count, sizeof(*program->relocations),
+      program->relocation_count + count, sizeof(*program->relocations),
       &job->relocation_capacity, (void**)&program->relocations);
+}
+
+iree_status_t loom_aie4_install_address(loom_aie4_controller_t* controller,
+                                        uint32_t destination, uint32_t binding,
+                                        uint64_t maximum) {
+  loom_aie4_page_builder_t* page = &controller->page;
+  IREE_RETURN_IF_ERROR(loom_aie4_reserve_addresses(controller, 1));
+  IREE_RETURN_IF_ERROR(loom_aie4_reserve(page, 4, AIE4_UC_DMA_BD_BYTES + 16));
+  loom_aie4_chain_t chain = loom_aie4_begin_chain(page, 1, 16);
+  loom_aie4_controller_program_t* program = page->program;
+  program->relocations[program->relocation_count++] =
+      (iree_xdna_elf_relocation_record_t){
+          .source_ordinal = binding,
+          .byte_offset = chain.offset,
+          .kind = IREE_XDNA_ELF_RELOCATION_KIND_CONTROLLER_ADDRESS_64,
+          .maximum_value = maximum,
+          .alignment = 4};
+  loom_aie4_next_image(&chain, destination, 8);
+  loom_aie4_issue_chain(page, &chain);
+  return iree_ok_status();
 }
 
 static uint32_t loom_aie4_task_bytes(const loom_aie4_endpoint_t* endpoint) {
@@ -298,7 +318,7 @@ iree_status_t loom_aie4_issue_transfers(loom_aie4_controller_t* job,
                                         loom_aie4_transfer_t* window) {
   const uint32_t count = iree_math_count_ones_u32(batch->members);
   const uint32_t followers = batch->followers;
-  IREE_RETURN_IF_ERROR(loom_aie4_reserve_shims(job, count + followers));
+  IREE_RETURN_IF_ERROR(loom_aie4_reserve_addresses(job, count + followers));
   const uint32_t descriptors = 2 * count + followers;
   const uint32_t image_bytes =
       batch->image_bytes + followers * AIE4_COLUMN_BD_BYTES;
@@ -506,7 +526,7 @@ iree_status_t loom_aie4_prepare_fifos(
     loom_aie4_controller_t* job, const loom_aie4_fifos_t* fifos,
     const loom_aie4_fifo_plan_t* plan,
     const loom_aie4_pending_program_t* pending) {
-  IREE_RETURN_IF_ERROR(loom_aie4_reserve_shims(job, plan->shims));
+  IREE_RETURN_IF_ERROR(loom_aie4_reserve_addresses(job, plan->shims));
   for (uint64_t mask = plan->relays; mask; mask &= mask - 1) {
     const loom_aie4_fifo_t* fifo =
         &fifos->members[iree_math_count_trailing_zeros_u64(mask)];

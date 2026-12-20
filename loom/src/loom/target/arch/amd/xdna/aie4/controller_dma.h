@@ -26,6 +26,11 @@ typedef struct loom_aie4_controller_t {
   iree_host_size_t relocation_capacity;
 } loom_aie4_controller_t;
 
+// Installs a full-width invocation address in a stopped core's data memory.
+iree_status_t loom_aie4_install_address(loom_aie4_controller_t* controller,
+                                        uint32_t destination, uint32_t binding,
+                                        uint64_t maximum);
+
 typedef struct loom_aie4_endpoint_t {
   // Physical DMA engine owner.
   loom_xdna_tile_coordinate_t tile;
@@ -178,10 +183,11 @@ enum {
   AIE4_LOCK_STRIDE = 16,
 };
 
-// Reserve sites before opening a chain. The origin can be installed in
-// either a prebound descriptor or the argument record of a task writer.
-iree_status_t loom_aie4_reserve_shims(loom_aie4_controller_t* job,
-                                      uint32_t shim_count);
+// Reserve the binding relocations of a chain before opening it.
+iree_status_t loom_aie4_reserve_addresses(loom_aie4_controller_t* job,
+                                          uint32_t count);
+
+// Set the external origin in a prebound descriptor or task writer record.
 void loom_aie4_bind_origin(loom_aie4_controller_t* job, uint32_t offset,
                            const loom_aie4_transfer_t* transfer,
                            const loom_xdna_dma_facts_t* shim);

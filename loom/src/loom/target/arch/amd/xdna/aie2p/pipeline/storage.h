@@ -13,15 +13,6 @@
 extern "C" {
 #endif
 
-// Resolves live buffer and view captures from retained reference facts and
-// invocation-owned placement. Selects the consuming core's address aperture;
-// storage identity, byte displacement, and layout do not require another walk.
-iree_status_t loom_aie2p_native_select_storage_accesses(
-    loom_aie2p_native_context_t* context,
-    const loom_pipeline_invocation_t* invocation,
-    const loom_pipeline_worker_t* source, loom_aie2p_native_worker_t* worker,
-    bool* out_valid);
-
 // Emits an ordinary Low helper returning one selected local address. Both
 // channel endpoints and direct captures use the same physical pointer ABI.
 iree_status_t loom_aie2p_native_address_helper(

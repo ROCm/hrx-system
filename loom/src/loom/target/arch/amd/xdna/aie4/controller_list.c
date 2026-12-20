@@ -280,7 +280,7 @@ iree_status_t loom_aie4_receive_list(loom_aie4_controller_t* job,
   const loom_aie4_dma_engine_t engine = loom_aie4_memory_receiver(channel);
   loom_aie4_page_builder_t* page = &job->page;
   const uint32_t bytes = AIE4_COLUMN_BD_BYTES + AIE4_LIST_ARGUMENT_BYTES;
-  IREE_RETURN_IF_ERROR(loom_aie4_reserve_shims(job, 1));
+  IREE_RETURN_IF_ERROR(loom_aie4_reserve_addresses(job, 1));
   // Include the writer's enable/DONE/reset and receiver's idle/mode writes.
   IREE_RETURN_IF_ERROR(loom_aie4_reserve(page, 4 + 20 + 24 + 64 + 28,
                                          2 * AIE4_UC_DMA_BD_BYTES + bytes));

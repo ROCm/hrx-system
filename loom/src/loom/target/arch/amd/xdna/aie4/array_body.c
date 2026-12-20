@@ -223,8 +223,21 @@ iree_status_t loom_aie4_emit_array_body(
     IREE_RETURN_IF_ERROR(
         loom_aie4_emit_action(builder, set, workers, source, action));
     if (action->descriptor == AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_PROGRAM_RUN) {
-      for (const loom_aie4_stream_t* stream = workers[action->ordinal].streams;
-           stream; stream = stream->next) {
+      const loom_aie4_progress_t* worker = &workers[action->ordinal];
+      for (uint16_t j = 0; j < worker->captures.binding_count; ++j) {
+        const loom_xdna_worker_capture_t* slot = &worker->captures.accesses[j];
+        if (j && slot[-1].binding == slot->binding) {
+          continue;
+        }
+        const uint64_t values[] = {slot->binding,
+                                   slot->address - worker->window->base};
+        IREE_RETURN_IF_ERROR(loom_aie4_emit_instruction(
+            builder, set, AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_PROGRAM_ADDRESS,
+            loom_symbol_ref_null(), IREE_ARRAYSIZE(values), values, NULL,
+            action->location));
+      }
+      for (const loom_aie4_stream_t* stream = worker->streams; stream;
+           stream = stream->next) {
         if (!loom_aie4_core_link(stream)) {
           IREE_RETURN_IF_ERROR(
               loom_aie4_emit_stream(builder, set, programs, stream));
