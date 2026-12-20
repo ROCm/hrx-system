@@ -40,20 +40,20 @@ static void CheckEncoding(iree_tokenizer_model_state_t* state,
       input.data_length * 2 + segments.count * (sizeof(kSuffix) - 1) + 1;
   std::vector<int32_t> ids(capacity);
   std::vector<int32_t> replay(capacity);
+  const auto* model =
+      reinterpret_cast<const iree_tokenizer_bpe_model_t*>(state->model);
   size_t split = 0;
   if (segments.count == 1) {
     // Withhold the rest of the word until after the boundary is chosen.
     auto prefix = iree_make_string_view(
         reinterpret_cast<const char*>(input.data), (input.data_length + 1) / 2);
-    split = iree_tokenizer_model_find_split(state->model, prefix, false);
+    split = iree_tokenizer_bpe_find_split(model, prefix);
     if (split && split >= prefix.size) {
       iree_abort();
     }
   }
   // Compare even short runs against global merge ordering unless a
   // whole-word override could bypass it.
-  const auto* model =
-      reinterpret_cast<const iree_tokenizer_bpe_model_t*>(state->model);
   const bool check_merges =
       segments.count == 1 &&
       (!iree_any_bit_set(model->flags, IREE_TOKENIZER_BPE_FLAG_IGNORE_MERGES) ||
@@ -106,28 +106,45 @@ static void CheckEncoding(iree_tokenizer_model_state_t* state,
     segments = iree_tokenizer_make_segment_list(parts, 2);
   }
 
-  // Even with cached results available the model must defer a partial
-  // spelling. Supply the whole first segment again once the boundary is known.
+  // Withhold the end of the first word. Exercise both reclaiming each
+  // proved prefix and resubmitting the entire word after the first ID.
   iree_tokenizer_model_state_reset(state);
   auto partial = segments.values[0];
   partial.end -= (partial.end - partial.start) / 2;
   auto first = iree_tokenizer_make_segment_list(&partial, 1);
   first.last_is_partial = true;
+  const bool reclaim = segments.count == 1 && (input.data_length & 1);
   int32_t id;
-  auto output = iree_tokenizer_make_token_output(&id, nullptr, nullptr, 1);
-  IREE_CHECK_OK(iree_tokenizer_model_state_encode(state, input, first, output,
-                                                  &consumed, &count));
-  if (count || consumed || iree_tokenizer_model_state_reclaim(state)) {
-    iree_abort();
-  }
-
-  // Resume with bounded credit. Finish the last interrupted segment using
-  // just retained state, without supplying the input again.
   iree_tokenizer_offset_t offset;
-  output.token_offsets = &offset;
+  auto output = iree_tokenizer_make_token_output(&id, &offset, nullptr, 1);
   size_t written = 0;
   while (segments.count) {
-    if (segments.count == 1 && iree_tokenizer_model_state_has_pending(state)) {
+    if (first.last_is_partial) {
+      IREE_CHECK_OK(iree_tokenizer_model_state_encode(
+          state, input, first, output, &consumed, &count));
+      if (consumed) {
+        iree_abort();
+      }
+      if (reclaim) {
+        if (state->input_position < partial.start ||
+            state->input_position > partial.end) {
+          iree_abort();
+        }
+        partial.start = state->input_position;
+      }
+      if (!reclaim || !count) {
+        first.last_is_partial = false;
+        if (reclaim) {
+          partial.end = segments.values[0].end;
+          segments = first;
+        }
+        if (!count) {
+          continue;
+        }
+      }
+    } else if (segments.count == 1 &&
+               iree_tokenizer_model_state_has_pending(state)) {
+      // Finish a final interrupted result without resupplying its input.
       IREE_CHECK_OK(iree_tokenizer_model_state_finalize(state, output, &count));
       consumed = !iree_tokenizer_model_state_has_pending(state);
     } else {

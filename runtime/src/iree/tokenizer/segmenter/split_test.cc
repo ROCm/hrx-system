@@ -878,6 +878,32 @@ TEST(SplitSegmenterTest, ContiguousRunClosesAtFirstGap) {
   EXPECT_EQ(segment.end, 1u);
 }
 
+TEST(SplitSegmenterTest, RetainsLookaheadPastAnAcceptedMatch) {
+  ScopedSplitSegmenter segmenter("^(ab+c*z|ab+)",
+                                 IREE_TOKENIZER_UTIL_REGEX_SPLIT_REMOVED,
+                                 /*invert=*/true);
+  IREE_ASSERT_OK(segmenter.status());
+  ScopedSegmenterState state(segmenter.get());
+  iree_tokenizer_segment_t segment;
+  auto output = iree_tokenizer_make_segment_output(&segment, 1);
+  for (bool extend : {false, true}) {
+    size_t consumed = 0, count = 0;
+    IREE_ASSERT_OK(iree_tokenizer_segmenter_state_process(
+        state.get(), IREE_SV("abbcc"), output, &consumed, &count));
+    ASSERT_EQ(consumed, 0u);
+    ASSERT_EQ(count, 0u);
+    // Only "abb" is certain. Keep its last byte and the entire "cc" suffix.
+    EXPECT_EQ(iree_tokenizer_segmenter_state_prefix(state.get(), 0), 2u);
+    EXPECT_EQ(iree_tokenizer_segmenter_state_prefix(state.get(), 2), 2u);
+    IREE_ASSERT_OK(iree_tokenizer_segmenter_state_finalize(
+        state.get(), extend ? IREE_SV("bccz") : IREE_SV("bcc"), output,
+        &count));
+    ASSERT_EQ(count, 1u);
+    EXPECT_EQ(segment.start, 0u);
+    EXPECT_EQ(segment.end, extend ? 4u : 1u);
+  }
+}
+
 // MERGED_WITH_NEXT: appended input extends the retained view while matcher
 // state skips the prefix it already scanned.
 //

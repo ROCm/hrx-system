@@ -59,7 +59,7 @@ void ExpectStream(iree_tokenizer_model_t* model, const std::string& text,
       EXPECT_EQ(offsets[i].start, origin + expected_offsets[emitted].start);
       EXPECT_EQ(offsets[i].end, origin + expected_offsets[emitted].end);
     }
-    size_t reclaimed = iree_tokenizer_model_state_reclaim(state);
+    size_t reclaimed = state->input_position - segment.start;
     ASSERT_LE(reclaimed, borrowed.size());
     ASSERT_GT(reclaimed + count + consumed, 0u);
     accepted += reclaimed;
@@ -335,7 +335,7 @@ TEST(UnigramStreamingTest, GrowthFailureResetAndCancellationReleaseWorkspace) {
         state.Reset();
         segments.last_is_partial = true;
         IREE_ASSERT_OK(encode());
-        EXPECT_EQ(iree_tokenizer_model_state_reclaim(state.get()), text.size());
+        EXPECT_EQ(state.get()->input_position, text.size());
       }
       EXPECT_EQ(workspace.live, 0u);
     }

@@ -393,14 +393,38 @@ static bool iree_tokenizer_segmenter_split_state_has_pending(
           iree_tokenizer_regex_cursor_has_pending(&self->regex));
 }
 
-static iree_host_size_t iree_tokenizer_segmenter_split_state_take_prefix(
-    iree_tokenizer_segmenter_state_t* state) {
+static iree_host_size_t iree_tokenizer_segmenter_split_state_prefix(
+    iree_tokenizer_segmenter_state_t* state, iree_host_size_t limit) {
   iree_tokenizer_segmenter_split_state_t* self =
       (iree_tokenizer_segmenter_split_state_t*)state;
-  // Process has already discarded ignored gaps and closed any contiguous
-  // run followed by a confirmed gap. The prefix is all in one segment.
-  return iree_tokenizer_delimiter_take_prefix(
-      &self->delivery, iree_tokenizer_split_gap_end(self));
+  const iree_tokenizer_segmenter_split_t* segmenter =
+      (const iree_tokenizer_segmenter_split_t*)state->segmenter;
+  iree_tokenizer_delimiter_state_t* delivery = &self->delivery;
+  const iree_host_size_t gap_end = iree_tokenizer_split_gap_end(self);
+  // An accepted regex match can still extend, but no continuation can
+  // move its endpoint backwards. Include it only if it belongs to the
+  // first retained segment. Never lend speculative lookahead or a match
+  // the delimiter policy will discard.
+  const bool retained =
+      delivery->behavior != IREE_TOKENIZER_UTIL_REGEX_SPLIT_REMOVED ||
+      delivery->discard_gaps;
+  const bool same_segment =
+      gap_end == delivery->committed_end ||
+      delivery->behavior ==
+          IREE_TOKENIZER_UTIL_REGEX_SPLIT_MERGED_WITH_PREVIOUS ||
+      (delivery->behavior == IREE_TOKENIZER_UTIL_REGEX_SPLIT_CONTIGUOUS &&
+       gap_end == delivery->pending_end);
+  if (retained && same_segment && !segmenter->is_literal &&
+      self->regex.best_branch != IREE_TOKENIZER_UTIL_REGEX_NO_BRANCH) {
+    iree_host_size_t prefix =
+        iree_tokenizer_delimiter_prefix(delivery, self->regex.match_end, limit);
+    // Deliver only the suffix still borrowed, preserving the DFA state,
+    // the accepted endpoint, and the original span's anchor context.
+    self->regex.match_start =
+        iree_max(self->regex.match_start, delivery->input_base);
+    return prefix;
+  }
+  return iree_tokenizer_delimiter_prefix(delivery, gap_end, limit);
 }
 
 static iree_status_t iree_tokenizer_segmenter_split_state_flush(
@@ -456,5 +480,5 @@ static const iree_tokenizer_segmenter_vtable_t
         .state_finalize = iree_tokenizer_segmenter_split_state_finalize,
         .state_has_pending = iree_tokenizer_segmenter_split_state_has_pending,
         .state_flush = iree_tokenizer_segmenter_split_state_flush,
-        .state_take_prefix = iree_tokenizer_segmenter_split_state_take_prefix,
+        .state_prefix = iree_tokenizer_segmenter_split_state_prefix,
 };

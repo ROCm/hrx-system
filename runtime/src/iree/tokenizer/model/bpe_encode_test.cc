@@ -41,7 +41,7 @@ TEST(BPEEncodeTest, PartialSpanRemainsWithCallerUntilComplete) {
       &written));
   EXPECT_EQ(consumed, 0u);
   EXPECT_EQ(written, 0u);
-  EXPECT_EQ(iree_tokenizer_model_state_reclaim(state.get()), 0u);
+  EXPECT_EQ(state.get()->input_position, segment.start);
 
   // Complete the original span before supplying the next segment.
   segment = {0, 1};
@@ -93,7 +93,7 @@ TEST(BPEEncodeTest, LaterPriorityChainChangesTheFirstToken) {
       &consumed, &written));
   EXPECT_EQ(written, 0u);
   EXPECT_EQ(consumed, 0u);
-  EXPECT_EQ(iree_tokenizer_model_state_reclaim(state.get()), 0u);
+  EXPECT_EQ(state.get()->input_position, segment.start);
   // Even after eleven longest-token lengths, one more character changes the
   // first token from "a" to "ab" by reversing every adjacent priority choice.
   segment.end = input.size();
@@ -136,9 +136,10 @@ TEST(BPEEncodeTest, LongWordResumesAcrossProvenBoundariesWithoutGrowth) {
   const size_t count = 1800;
   std::string text(4 * count + 2, 'a');
   const size_t origin = SIZE_MAX - text.size();
-  iree_tokenizer_segment_t segment = {origin, SIZE_MAX};
+  iree_tokenizer_segment_t segment = {origin, origin + 4096};
   auto segments = iree_tokenizer_make_segment_list(&segment, 1);
   segments.buffer_offset = origin;
+  segments.last_is_partial = true;
   const auto input = iree_make_const_byte_span(text.data(), text.size());
   int32_t id;
   iree_tokenizer_offset_t offset;
@@ -157,7 +158,17 @@ TEST(BPEEncodeTest, LongWordResumesAcrossProvenBoundariesWithoutGrowth) {
     ASSERT_EQ(id, i + 1 == count ? 3 : 2);
     ASSERT_EQ(offset.start, origin + 4 * i);
     ASSERT_EQ(offset.end, i + 1 == count ? SIZE_MAX : offset.start + 4);
+    if (segments.last_is_partial) {
+      size_t released = state.get()->input_position - segment.start;
+      if (released) {
+        // Close the word at a later position once the first proof drains.
+        ASSERT_EQ(released, offset.end - origin);
+        segment = {offset.end, SIZE_MAX};
+        segments.last_is_partial = false;
+      }
+    }
   }
+  EXPECT_FALSE(segments.last_is_partial);
   EXPECT_FALSE(iree_tokenizer_model_state_has_pending(state.get()));
 
   // With 12 bytes of lookahead the first two 2036-byte prefixes are
@@ -172,6 +183,7 @@ TEST(BPEEncodeTest, LongWordResumesAcrossProvenBoundariesWithoutGrowth) {
 
   // An interrupted interior window still borrows the rest of this word.
   iree_tokenizer_model_state_reset(state.get());
+  segment.start = origin;
   IREE_ASSERT_OK(iree_tokenizer_model_state_encode(
       state.get(), input, segments, output, &consumed, &written));
   ASSERT_EQ(consumed, 0u);

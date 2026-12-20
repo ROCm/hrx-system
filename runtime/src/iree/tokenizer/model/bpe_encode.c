@@ -4,9 +4,8 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-// BPE complete-segment encoding. Partial spans remain caller-owned until the
-// segmenter establishes a boundary; output backpressure retains computed
-// tokens.
+// Resumable BPE encoding. Complete words can share cache entries. An open
+// word releases a prefix only when no continuation can change its tokens.
 
 #include "iree/tokenizer/model/bpe_state.h"
 
@@ -141,12 +140,12 @@ static inline void iree_tokenizer_bpe_emit(
   --output->capacity;
 }
 
-// Drain the current result. An interior prefix stays on the stack until
-// there is credit to continue from its last byte.
+// Drain the stack or symbol queue. Only an interior prefix still borrows
+// the word after its last ID.
 static void iree_tokenizer_bpe_emit_results(
     iree_tokenizer_bpe_state_t* state, const iree_tokenizer_bpe_model_t* model,
     iree_tokenizer_token_output_t* output) {
-  if (state->phase != IREE_TOKENIZER_BPE_PHASE_SYMBOL_EMIT) {
+  if (state->phase == IREE_TOKENIZER_BPE_PHASE_BACKTRACK_EMIT) {
     const iree_tokenizer_bpe_backtrack_entry_t* stack =
         iree_tokenizer_bpe_state_backtrack_stack(state, model);
     while (state->emit_index < state->emit_end) {
@@ -155,11 +154,9 @@ static void iree_tokenizer_bpe_emit_results(
       }
       const iree_tokenizer_bpe_backtrack_entry_t entry =
           stack[state->emit_index++];
-      iree_tokenizer_bpe_emit(output, entry.token_id, state->segment_offset,
-                              entry.start_byte, entry.end_byte);
-    }
-    if (state->phase == IREE_TOKENIZER_BPE_PHASE_PREFIX_EMIT) {
-      return;
+      iree_tokenizer_bpe_emit(output, entry.token_id,
+                              state->base.input_position, entry.start_byte,
+                              entry.end_byte);
     }
   } else {
     while (state->emit_index < state->emit_end) {
@@ -168,70 +165,106 @@ static void iree_tokenizer_bpe_emit_results(
       }
       const iree_tokenizer_bpe_symbol_t* symbol =
           &state->symbols[state->emit_index];
-      iree_tokenizer_bpe_emit(output, symbol->token_id, state->segment_offset,
-                              symbol->start_byte, symbol->end_byte);
+      iree_tokenizer_bpe_emit(output, symbol->token_id,
+                              state->base.input_position, symbol->start_byte,
+                              symbol->end_byte);
       state->emit_index += symbol->run_length;
     }
   }
-  state->phase = IREE_TOKENIZER_BPE_PHASE_SEGMENT_START;
+  if (!state->prefix_length) {
+    state->phase = IREE_TOKENIZER_BPE_PHASE_SEGMENT_START;
+  }
 }
 
-// Handles interrupted output and segments the complete-word stack could not
-// encode. Reborrow the input at its logical origin after each interruption.
+// Handles interrupted output and windows of long or still-open segments.
+// Reborrow the input at its logical origin after each interruption.
 static IREE_ATTRIBUTE_NOINLINE iree_status_t
 iree_tokenizer_bpe_encode_remainder(iree_tokenizer_bpe_state_t* state,
                                     const iree_tokenizer_bpe_model_t* model,
                                     const uint8_t* data,
                                     const iree_tokenizer_segment_t* segment,
+                                    bool partial,
                                     iree_tokenizer_token_output_t* output) {
-  const iree_tokenizer_bpe_backtrack_entry_t* stack =
-      iree_tokenizer_bpe_state_backtrack_stack(state, model);
-  if (state->phase == IREE_TOKENIZER_BPE_PHASE_PREFIX_EMIT &&
-      (segment->start > state->segment_offset ||
-       segment->end <=
-           state->segment_offset + stack[state->emit_end - 1].end_byte)) {
+  if (segment->start > state->base.input_position ||
+      segment->end <= state->base.input_position + state->prefix_length) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "resubmit the unconsumed BPE segment");
   }
 
-  // Short words have already attempted backtracking or require a suffix.
+  // Short complete words already attempted backtracking or require a suffix.
   const iree_host_size_t limit = model->backtrack_stack_capacity;
-  const bool oversized = segment->end - segment->start > limit;
+  const bool use_window =
+      partial || state->phase != IREE_TOKENIZER_BPE_PHASE_SEGMENT_START ||
+      segment->end - segment->start > limit;
   iree_status_t status = iree_ok_status();
   while (iree_status_is_ok(status)) {
-    if (state->phase != IREE_TOKENIZER_BPE_PHASE_SEGMENT_START) {
+    if (state->phase >= IREE_TOKENIZER_BPE_PHASE_BACKTRACK_EMIT) {
       iree_tokenizer_bpe_emit_results(state, model, output);
-      if (state->phase != IREE_TOKENIZER_BPE_PHASE_PREFIX_EMIT ||
-          !output->capacity) {
+      if (!state->prefix_length || state->emit_index != state->emit_end ||
+          (!partial && !output->capacity)) {
         break;
       }
-      const iree_host_size_t step = stack[state->emit_end - 1].end_byte;
-      const uint8_t* previous = data + (state->segment_offset - segment->start);
-      state->segment_offset += step;
+      const iree_host_size_t step = state->prefix_length;
+      const uint8_t* previous =
+          data + (state->base.input_position - segment->start);
       // Equal interior windows prove the same IDs and relative offsets.
-      // Compare the lookahead too. It can change the last emitted token.
-      if (segment->end - state->segment_offset > limit &&
-          memcmp(previous, previous + step, limit) == 0) {
+      // Include the entire lookahead, even the right atom of a predecessor
+      // test at the very end of the stack.
+      const iree_host_size_t proof_size =
+          iree_max(limit, step + IREE_UNICODE_UTF8_MAX_BYTE_LENGTH);
+      const bool repeat =
+          state->phase == IREE_TOKENIZER_BPE_PHASE_BACKTRACK_EMIT &&
+          segment->end - state->base.input_position - step > proof_size &&
+          memcmp(previous, previous + step, proof_size) == 0;
+      state->base.input_position += step;
+      if (repeat) {
         state->emit_index = 0;
+      } else {
+        state->prefix_length = 0;
+        state->phase = IREE_TOKENIZER_BPE_PHASE_CONTINUE;
+      }
+      if (partial) {
+        break;  // Let the producer retire this prefix and extend the view.
+      }
+      if (repeat) {
         continue;
       }
     }
 
-    const uint8_t* remaining = data + (state->segment_offset - segment->start);
-    const iree_host_size_t size = segment->end - state->segment_offset;
-    iree_host_size_t covered = oversized ? iree_tokenizer_bpe_backtrack_window(
-                                               model, state, remaining, size)
-                                         : 0;
-    if (covered) {
-      state->phase = covered == size ? IREE_TOKENIZER_BPE_PHASE_BACKTRACK_EMIT
-                                     : IREE_TOKENIZER_BPE_PHASE_PREFIX_EMIT;
+    const uint8_t* remaining =
+        data + (state->base.input_position - segment->start);
+    const iree_host_size_t size = segment->end - state->base.input_position;
+    iree_host_size_t covered =
+        use_window ? iree_tokenizer_bpe_backtrack_window(
+                         model, state, remaining, size, !partial)
+                   : 0;
+    bool stacked = covered != 0;
+    if (!covered && (partial || size > limit)) {
+      // The bounded proof failed. An edge no merge can cross still
+      // lets either algorithm treat its left side as a complete word.
+      covered = iree_tokenizer_bpe_find_split(
+          model, iree_make_string_view((const char*)remaining, size));
+      if (covered && covered <= limit) {
+        stacked = iree_tokenizer_bpe_backtrack_window(
+                      model, state, remaining, covered, /*complete=*/true) != 0;
+      }
+    }
+    if (!covered && partial) {
+      break;  // Keep the entire unresolved remainder.
+    }
+    if (stacked) {
+      state->phase = IREE_TOKENIZER_BPE_PHASE_BACKTRACK_EMIT;
     } else {
       status = iree_tokenizer_bpe_encode_symbols(
-          model, state, iree_make_string_view((const char*)remaining, size));
-      state->phase = iree_status_is_ok(status)
-                         ? IREE_TOKENIZER_BPE_PHASE_SYMBOL_EMIT
-                         : IREE_TOKENIZER_BPE_PHASE_SEGMENT_START;
+          model, state,
+          iree_make_string_view((const char*)remaining,
+                                covered ? covered : size));
+      if (!iree_status_is_ok(status)) {
+        break;
+      }
+      state->phase = IREE_TOKENIZER_BPE_PHASE_SYMBOL_EMIT;
     }
+    state->prefix_length = covered == size ? 0 : (uint32_t)covered;
   }
   return status;
 }
@@ -269,21 +302,30 @@ iree_status_t iree_tokenizer_bpe_state_encode(
                            transform_buffer.data_length);
       break;
     }
-    // The caller resubmits a segment until we consume it. Never commit a
-    // partial spelling or restart a merge whose output was interrupted.
-    if (segments.last_is_partial && consumed == segments.count - 1) {
-      break;
-    }
+    const bool partial =
+        segments.last_is_partial && consumed == segments.count - 1;
     const iree_host_size_t length = segment->end - segment->start;
     if (!length) {
+      if (state->phase != IREE_TOKENIZER_BPE_PHASE_SEGMENT_START) {
+        status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                  "resubmit the unconsumed BPE segment");
+        break;
+      }
+      if (partial) {
+        state->base.input_position = segment->start;
+        break;
+      }
       continue;
     }
     const iree_host_size_t offset = segment->start - segments.buffer_offset;
     const uint8_t* data = transform_buffer.data + offset;
-    if (state->phase != IREE_TOKENIZER_BPE_PHASE_SEGMENT_START) {
+    if (partial || state->phase != IREE_TOKENIZER_BPE_PHASE_SEGMENT_START) {
+      if (state->phase == IREE_TOKENIZER_BPE_PHASE_SEGMENT_START) {
+        state->base.input_position = segment->start;
+      }
       status = iree_tokenizer_bpe_encode_remainder(state, model, data, segment,
-                                                   &output);
-      if (!iree_status_is_ok(status) ||
+                                                   partial, &output);
+      if (partial || !iree_status_is_ok(status) ||
           state->phase != IREE_TOKENIZER_BPE_PHASE_SEGMENT_START) {
         break;
       }
@@ -312,7 +354,7 @@ iree_status_t iree_tokenizer_bpe_state_encode(
       iree_tokenizer_bpe_emit(&output, prefix.token_id, segment->start, 0,
                               prefix.length);
     } else {
-      state->segment_offset = segment->start;
+      state->base.input_position = segment->start;
       if (length <= model->backtrack_stack_capacity && !has_suffix &&
           iree_tokenizer_bpe_backtrack_encode(model, state, data, length,
                                               prefix)) {
@@ -320,7 +362,7 @@ iree_status_t iree_tokenizer_bpe_state_encode(
         iree_tokenizer_bpe_emit_results(state, model, &output);
       } else {
         status = iree_tokenizer_bpe_encode_remainder(state, model, data,
-                                                     segment, &output);
+                                                     segment, false, &output);
         if (!iree_status_is_ok(status)) {
           break;
         }
@@ -359,6 +401,6 @@ bool iree_tokenizer_bpe_state_has_pending(
     const iree_tokenizer_model_state_t* state) {
   const iree_tokenizer_bpe_state_t* bpe_state =
       (const iree_tokenizer_bpe_state_t*)state;
-  return bpe_state->phase == IREE_TOKENIZER_BPE_PHASE_BACKTRACK_EMIT ||
-         bpe_state->phase == IREE_TOKENIZER_BPE_PHASE_SYMBOL_EMIT;
+  return bpe_state->phase >= IREE_TOKENIZER_BPE_PHASE_BACKTRACK_EMIT &&
+         !bpe_state->prefix_length;
 }

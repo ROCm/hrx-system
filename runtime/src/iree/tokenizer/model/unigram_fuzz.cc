@@ -131,7 +131,7 @@ static void CheckEncoding(iree_tokenizer_model_state_t* state,
             state, iree_make_const_byte_span(input.data + start, length), part,
             output, &consumed, &count);
         if (iree_status_is_ok(status)) {
-          size_t reclaimed = iree_tokenizer_model_state_reclaim(state);
+          size_t reclaimed = state->input_position - start;
           if (consumed || reclaimed > length || (!reclaimed && !count)) {
             iree_abort();
           }

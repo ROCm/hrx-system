@@ -265,6 +265,7 @@ iree_runtime_cc_fuzz(
     name = "wordpiece_fuzz",
     srcs = ["wordpiece_fuzz.cc"],
     deps = [
+        ":word_level",
         ":wordpiece",
         "//runtime/src/iree/base",
         "//runtime/src/iree/tokenizer/vocab",

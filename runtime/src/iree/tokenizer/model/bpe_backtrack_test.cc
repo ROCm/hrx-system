@@ -665,7 +665,9 @@ TEST_F(BpeBacktrackTest, UnknownSubstitutionCanJoinLiteralNeighbors) {
 
   // There is no literal path to "[unk]ab" and no merge of "a" with "b".
   // Nevertheless, the substitution for "x" brings all three together.
-  EXPECT_EQ(iree_tokenizer_model_find_split(model(), IREE_SV("xab"), false),
+  EXPECT_EQ(iree_tokenizer_bpe_find_split(
+                reinterpret_cast<const iree_tokenizer_bpe_model_t*>(model()),
+                IREE_SV("xab")),
             0u);
   TestEncode(model(), "xab", {4}, false);
 }

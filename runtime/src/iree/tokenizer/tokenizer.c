@@ -1416,10 +1416,8 @@ static void iree_tokenizer_consume_raw(iree_tokenizer_encode_state_t* state,
   }
 }
 
-// Relieve transform pressure without inventing a segment boundary. A model
-// can split a passthrough span into independent segments, or take ownership
-// of bytes in an open segment while its selection is still unresolved.
-static iree_host_size_t iree_tokenizer_encode_state_take_prefix(
+// Find bytes that will belong to the next segment whatever follows.
+static iree_host_size_t iree_tokenizer_encode_state_open_prefix(
     iree_tokenizer_encode_state_t* state, iree_string_view_t text) {
   const iree_tokenizer_t* tokenizer = state->tokenizer;
   if (!state->piece &&
@@ -1437,22 +1435,13 @@ static iree_host_size_t iree_tokenizer_encode_state_take_prefix(
     text.size = stable;
   }
   if (!state->segmenter_state) {
-    iree_host_size_t split = iree_tokenizer_model_find_split(
-        tokenizer->model, text, /*complete=*/false);
-    if (split) {
-      return split;
-    }
+    return text.size;
   }
-  if (!tokenizer->model->vtable->state_reclaim || text.size <= 1) {
-    return 0;
-  }
-  // Leave at least one byte so the next boundary closes this segment.
-  iree_host_size_t prefix =
-      state->segmenter_state
-          ? iree_tokenizer_segmenter_state_take_prefix(state->segmenter_state)
-          : text.size - 1;
-  state->partial_segment = prefix != 0;
-  return prefix;
+  // The segmenter reserves one byte to deliver its eventual boundary.
+  // The model can already use that byte for lookahead.
+  const iree_host_size_t available =
+      iree_tokenizer_segmenter_state_prefix(state->segmenter_state, 0);
+  return available ? available + 1 : 0;
 }
 
 // Internal helper: run one iteration of the encode pipeline.
@@ -1502,13 +1491,21 @@ static iree_status_t iree_tokenizer_encode_state_pump(
         tokens_written);
 
     if (IREE_UNLIKELY(state->partial_segment)) {
-      // The model keeps this segment open. Retire the batch once the model
-      // owns all its bytes, or resume the remaining borrow after backpressure.
-      iree_host_size_t reclaimed =
-          iree_tokenizer_model_state_reclaim(state->model_state);
-      pending_base->start += reclaimed;
-      *out_made_progress = reclaimed != 0;
-      if (pending_base->start == pending_base->end) {
+      // An interrupted result may still borrow its input. Once the model
+      // releases any bytes, ask the producer to extend the remaining view.
+      const iree_host_size_t reclaimed =
+          iree_min(state->model_state->input_position, pending_base->end - 1) -
+          pending_base->start;
+      if (reclaimed) {
+        if (state->segmenter_state) {
+          iree_tokenizer_segmenter_state_prefix(state->segmenter_state,
+                                                reclaimed);
+        }
+        state->segmenter_view_start += reclaimed;
+      } else if (!tokens_written) {
+        IREE_RETURN_IF_ERROR(iree_tokenizer_transform_grow(state));
+      }
+      if (reclaimed || !tokens_written) {
         segments_consumed = 1;
         state->partial_segment = false;
       }
@@ -1664,13 +1661,8 @@ static iree_status_t iree_tokenizer_encode_state_pump(
           state->segmenter_state, normalized_text, segment_output,
           &bytes_consumed, &segments_produced));
     } else if (span_complete) {
-      // The whole unmatched span is one segment unless the model can prove
-      // that processing a shorter prefix gives exactly the same output.
-      bytes_consumed = iree_tokenizer_model_find_split(
-          tokenizer->model, normalized_text, /*complete=*/true);
-      if (!bytes_consumed) {
-        bytes_consumed = normalized_text.size;
-      }
+      // Without a segmenter the entire unmatched span is a single word.
+      bytes_consumed = normalized_text.size;
       segment_output.values[0].start = 0;
       segment_output.values[0].end = bytes_consumed;
       segments_produced = 1;
@@ -1824,12 +1816,12 @@ static iree_status_t iree_tokenizer_encode_state_pump(
       transform_blocked &&
       state->write_position > state->segmenter_view_start &&
       state->segment_count <= state->segments_consumed) {
-    iree_host_size_t split =
-        iree_tokenizer_encode_state_take_prefix(state, normalized_text);
-    if (split) {
-      state->segments[0] = (iree_tokenizer_segment_t){0, split};
+    const iree_host_size_t prefix =
+        iree_tokenizer_encode_state_open_prefix(state, normalized_text);
+    if (prefix > 1) {
+      state->partial_segment = true;
+      state->segments[0] = (iree_tokenizer_segment_t){0, prefix};
       iree_tokenizer_encode_state_queue_segments(state, 1);
-      state->segmenter_view_start += split;
     } else {
       IREE_RETURN_IF_ERROR(iree_tokenizer_transform_grow(state));
     }

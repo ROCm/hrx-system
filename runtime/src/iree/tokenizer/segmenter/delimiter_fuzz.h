@@ -60,6 +60,7 @@ inline void FuzzDelimiter(
   iree_host_size_t base = 0;
   iree_host_size_t next = 0;
   iree_host_size_t previous_end = 0;
+  iree_host_size_t lent = 0;
   auto check = [&](iree_host_size_t count, iree_host_size_t limit) {
     if (count > output.capacity || count > expected_count - next) {
       iree_abort();
@@ -68,12 +69,13 @@ inline void FuzzDelimiter(
       const auto segment = segments[i];
       const auto reference = expected[next++];
       if (segment.start >= segment.end || segment.end > limit ||
-          reference.start != base + segment.start ||
+          reference.start + lent != base + segment.start ||
           reference.end != base + segment.end ||
           reference.start < previous_end ||
           (preserves_input && reference.start != previous_end)) {
         iree_abort();
       }
+      lent = 0;
       previous_end = reference.end;
     }
   };
@@ -97,8 +99,24 @@ inline void FuzzDelimiter(
     // Sequence can emit from a span still borrowed by one of its children.
     check(count, composed ? available - base : consumed);
     base += consumed;
-    if (next < expected_count && expected[next].start < base) {
+    if (next < expected_count && expected[next].start + lent < base) {
       iree_abort();
+    }
+    if (!count && !consumed && (schedule & 1)) {
+      // Each loan must extend the next segment, leaving a nonempty suffix
+      // for the actual boundary even if a speculative match later fails.
+      const size_t offered = iree_tokenizer_segmenter_state_prefix(state, 0);
+      const size_t prefix = (schedule & 2) ? (offered + 1) / 2 : offered;
+      if (prefix) {
+        if (next == expected_count || expected[next].start + lent != base ||
+            offered >= available - base ||
+            offered >= expected[next].end - base ||
+            iree_tokenizer_segmenter_state_prefix(state, prefix) != offered) {
+          iree_abort();
+        }
+        lent += prefix;
+        base += prefix;
+      }
     }
   }
 

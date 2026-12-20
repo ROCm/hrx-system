@@ -19,12 +19,11 @@
 //   merge('he','ll') -> ['hell','o']
 //   merge('hell','o') -> ['hello']
 //
-// Streaming processes complete pre-tokenizer segments independently. An
-// unfinished segment remains caller-owned: merge-priority dependencies can
-// propagate arbitrarily farther than the longest vocabulary token. Computed
-// tokens are retained when output fills. Long segments can reuse fixed
-// storage across proven token boundaries. If a merge needs more workspace,
-// it grows through the caller's allocator.
+// Merge priorities can propagate arbitrarily farther than the longest
+// vocabulary token. An open segment can release input only where the model
+// proves that no continuation changes its tokens. Both open and complete
+// segments reuse fixed storage at those boundaries and retain computed tokens
+// when output fills. Extra merge workspace uses the caller's allocator.
 
 #ifndef IREE_TOKENIZER_MODEL_BPE_H_
 #define IREE_TOKENIZER_MODEL_BPE_H_

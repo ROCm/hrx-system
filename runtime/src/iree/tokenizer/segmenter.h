@@ -122,9 +122,9 @@ struct iree_tokenizer_segmenter_vtable_t {
                                iree_host_size_t* out_segment_count,
                                iree_host_size_t* out_bytes_committed);
   // Optional operation lending part of the next segment to a downstream
-  // segmenter or model. See iree_tokenizer_segmenter_state_take_prefix.
-  iree_host_size_t (*state_take_prefix)(
-      iree_tokenizer_segmenter_state_t* state);
+  // segmenter or model. See iree_tokenizer_segmenter_state_prefix.
+  iree_host_size_t (*state_prefix)(iree_tokenizer_segmenter_state_t* state,
+                                   iree_host_size_t limit);
 };
 
 //===----------------------------------------------------------------------===//
@@ -206,15 +206,16 @@ static inline bool iree_tokenizer_segmenter_state_has_pending(
   return state->segmenter->vtable->state_has_pending(state);
 }
 
-// After process neither consumes bytes nor produces segments despite
-// available output space, consumes a prefix guaranteed to belong to the
-// next segment. It may end inside a UTF-8 scalar. At least one byte stays
-// with the segmenter so the true boundary closes that same segment at the
-// new origin. Returns zero if no prefix can be released.
-static inline iree_host_size_t iree_tokenizer_segmenter_state_take_prefix(
-    iree_tokenizer_segmenter_state_t* state) {
-  return state->segmenter->vtable->state_take_prefix
-             ? state->segmenter->vtable->state_take_prefix(state)
+// After process stalls with output credit, returns the number of leading
+// bytes available to lend from the next segment. Consumes at most |limit|
+// of those bytes. Zero queries without advancing, so the consumer can
+// decide how much to accept. The loan may end within a UTF-8 scalar. If
+// nonzero, the next byte also belongs to the same segment. It is available
+// as lookahead but stays behind to convey the true boundary.
+static inline iree_host_size_t iree_tokenizer_segmenter_state_prefix(
+    iree_tokenizer_segmenter_state_t* state, iree_host_size_t limit) {
+  return state->segmenter->vtable->state_prefix
+             ? state->segmenter->vtable->state_prefix(state, limit)
              : 0;
 }
 
