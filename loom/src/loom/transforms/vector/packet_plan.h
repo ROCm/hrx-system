@@ -26,6 +26,22 @@ extern "C" {
 // Keep short runs of independent native transfers in one scheduling region.
 #define LOOM_VECTOR_PACKET_TRANSFER_GROUP_LIMIT 4u
 
+// Each group may hold two windows of inputs for one window of stores.
+#define LOOM_VECTOR_PACKET_INPUT_WINDOWS 2u
+
+// Two groups of reads can overlap. Bound the eager snapshot by their
+// combined input span. Subword inputs may expand to one register word per
+// lane, borrowing the space of one group of results until it is computed.
+static inline bool loom_vector_packet_narrows_large_input(
+    const loom_target_vector_packet_policy_t* policy, uint32_t lanes,
+    uint32_t input_bits, uint32_t output_bits) {
+  const uint32_t input_bytes =
+      2u * LOOM_VECTOR_PACKET_INPUT_WINDOWS * policy->row_store_bytes;
+  return input_bytes && input_bits > output_bits &&
+         ((uint64_t)lanes * input_bits > 8u * input_bytes ||
+          lanes > (input_bytes + policy->row_store_bytes) / sizeof(uint32_t));
+}
+
 // Dynamic windows also materialize one constant/add pair for every packet
 // after the first. The wider bound covers a 64-lane predicate snapshot feeding
 // signed and unsigned 64-bit consumers while keeping malformed or enormous

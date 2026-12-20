@@ -818,7 +818,8 @@ bool loom_vector_packet_static_expansion_is_bounded(
 // stay together for targets that can hide their latency.
 static iree_status_t loom_vector_packet_capture_producers(
     loom_vector_packetization_t* packetization,
-    const loom_vector_packet_shape_t* shape, loom_value_id_t source,
+    const loom_vector_packet_shape_t* shape,
+    const loom_vector_packetized_value_t* root,
     loom_vector_packet_value_t** out_packets) {
   const iree_host_size_t packet_count =
       (iree_host_size_t)packetization->value_count * shape->chunk_count;
@@ -858,9 +859,6 @@ static iree_status_t loom_vector_packet_capture_producers(
           packetized_value->packet;
     }
   }
-  loom_vector_packetized_value_t* root =
-      loom_vector_packet_find(packetization, source);
-  IREE_ASSERT(root != NULL);
   *out_packets = &packets[(root - packetization->values) * shape->chunk_count];
   return iree_ok_status();
 }
@@ -922,22 +920,52 @@ iree_status_t loom_vector_packet_capture_group(
   return iree_ok_status();
 }
 
+// Number of leading results that can retire a large input one packet at a
+// time. Zero keeps the ordinary producer or grouped snapshot.
+static uint32_t loom_vector_packet_early_narrowing_count(
+    const loom_vector_packetization_t* packetization,
+    const loom_vector_packet_shape_t* shape,
+    const loom_vector_packetized_value_t* root, uint32_t output_bits) {
+  const uint32_t input_bits = packetization->maximum_load_element_bit_count;
+  if (packetization->streamed_load_count != 1 ||
+      !loom_vector_packet_narrows_large_input(
+          packetization->policy, shape->lane_count, input_bits, output_bits)) {
+    return 0;
+  }
+  // A result can cost a full shader word even if its storage is narrower.
+  if (input_bits > 32u) {
+    return shape->chunk_count;
+  }
+  // Split subword reads compete with the temporaries of the last few
+  // conversions. Hold the final input group until earlier results retire.
+  if (input_bits < 32u &&
+      !iree_any_bit_set(packetization->selection_flags,
+                        LOOM_VECTOR_PACKET_SELECTION_FLAG_NATIVE_TRANSFERS) &&
+      shape->chunk_count > LOOM_VECTOR_PACKET_TRANSFER_GROUP_LIMIT &&
+      root->source_action == LOOM_VECTOR_PACKET_SOURCE_ACTION_OPERATION) {
+    return shape->chunk_count - LOOM_VECTOR_PACKET_TRANSFER_GROUP_LIMIT;
+  }
+  return 0;
+}
+
 // Budget the complete snapshot and the temporary reads of each group.
 static iree_status_t loom_vector_packet_capture_results(
     loom_vector_packetization_t* packetization,
-    const loom_vector_packet_shape_t* shape, loom_value_id_t source,
+    const loom_vector_packet_shape_t* shape,
+    const loom_vector_packetized_value_t* root, uint32_t early_count,
     loom_vector_packet_value_t* results) {
   const uint32_t read_count = packetization->streamed_load_count;
   const uint32_t capacity =
-      loom_vector_packet_capture_group_capacity(packetization, shape);
-  const loom_vector_packetized_value_t* root =
-      loom_vector_packet_find(packetization, source);
+      early_count
+          ? LOOM_VECTOR_PACKET_TRANSFER_GROUP_LIMIT
+          : loom_vector_packet_capture_group_capacity(packetization, shape);
   const uint32_t budget =
       iree_max(LOOM_VECTOR_PACKET_STATIC_OP_LIMIT, shape->chunk_count);
   for (uint32_t base = 0; base < shape->chunk_count;) {
     // Completed packets remain live. As the snapshot fills the budget,
     // retain only a short run of independent reads for latency hiding.
-    uint32_t count = iree_min(capacity, shape->chunk_count - base);
+    uint32_t count =
+        base < early_count ? 1u : iree_min(capacity, shape->chunk_count - base);
     if (count * read_count > budget - base) {
       count = iree_min(count, LOOM_VECTOR_PACKET_TRANSFER_GROUP_LIMIT);
     }
@@ -956,23 +984,42 @@ iree_status_t loom_vector_packet_static_store(
     loom_vector_memory_cache_policy_t store_cache_policy, loom_op_t* store_op,
     bool interleave) {
   loom_vector_packet_value_t* results = NULL;
+  uint32_t early_count = 0;
   if (!interleave) {
     const uint32_t register_count =
         packetization->policy->packet_register_count;
     const uint32_t capacity =
         register_count ? register_count : LOOM_VECTOR_PACKET_STATIC_OP_LIMIT;
-    if ((uint64_t)packetization->value_count * shape->chunk_count <= capacity) {
+    const loom_vector_packetized_value_t* root =
+        loom_vector_packet_find(packetization, store_footprint->value);
+    early_count = loom_vector_packet_early_narrowing_count(
+        packetization, shape, root,
+        store_footprint->vector_access.element_bit_count);
+    if (!early_count &&
+        (uint64_t)packetization->value_count * shape->chunk_count <= capacity) {
       IREE_RETURN_IF_ERROR(loom_vector_packet_capture_producers(
-          packetization, shape, store_footprint->value, &results));
+          packetization, shape, root, &results));
     } else {
       IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
           packetization->context->arena, shape->chunk_count, sizeof(*results),
           (void**)&results));
       IREE_RETURN_IF_ERROR(loom_vector_packet_capture_results(
-          packetization, shape, store_footprint->value, results));
+          packetization, shape, root, early_count, results));
     }
   }
+  loom_builder_t* builder = &packetization->context->rewriter->builder;
+  if (early_count && early_count < shape->chunk_count) {
+    // Capturing a group emits every read before cloning its first pure
+    // root. That root is the earliest safe insertion point for stores of
+    // completed results, even when the source and destination overlap.
+    loom_builder_set_before(builder, loom_value_def_op(loom_module_value(
+                                         packetization->context->module,
+                                         results[early_count].vector)));
+  }
   for (uint32_t i = 0; i < shape->chunk_count; ++i) {
+    if (early_count && i == early_count) {
+      loom_builder_set_before(builder, store_op);
+    }
     const loom_vector_packet_slice_t slice =
         loom_vector_packet_static_slice(shape, i);
     loom_vector_packet_value_t packet;

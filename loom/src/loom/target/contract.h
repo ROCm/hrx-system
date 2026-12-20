@@ -213,7 +213,7 @@ typedef struct loom_target_vector_packet_policy_t {
   // Prefer conditional memory updates when a loop can preserve a vector
   // without a store, allowing implied guards to skip subsequent updates.
   bool prefer_conditional_stores;
-  // Preferred power-of-two store span for distributed rows, or zero.
+  // Preferred power-of-two span for grouped row and narrowing stores, or zero.
   uint8_t row_store_bytes;
   // Number of shared low address bits at which to stagger workgroup reads.
   uint8_t row_stagger_bits;

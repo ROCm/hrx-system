@@ -13,6 +13,22 @@
 namespace loom {
 namespace {
 
+TEST(VectorPacketPlan, NarrowingBoundsBothReadBytesAndPromotedLanes) {
+  loom_target_vector_packet_policy_t policy = {.row_store_bytes = 64};
+  // Two overlapping read groups cover 256 bytes.
+  EXPECT_FALSE(loom_vector_packet_narrows_large_input(&policy, 32, 64, 32));
+  EXPECT_TRUE(loom_vector_packet_narrows_large_input(&policy, 33, 64, 32));
+  EXPECT_FALSE(loom_vector_packet_narrows_large_input(&policy, 64, 32, 16));
+  EXPECT_TRUE(loom_vector_packet_narrows_large_input(&policy, 65, 32, 16));
+
+  // Promoted halfwords run out of register space before the reads fill it.
+  EXPECT_FALSE(loom_vector_packet_narrows_large_input(&policy, 80, 16, 8));
+  EXPECT_TRUE(loom_vector_packet_narrows_large_input(&policy, 81, 16, 8));
+  EXPECT_FALSE(loom_vector_packet_narrows_large_input(&policy, 128, 16, 32));
+  policy.row_store_bytes = 0;
+  EXPECT_FALSE(loom_vector_packet_narrows_large_input(&policy, 128, 64, 32));
+}
+
 TEST(VectorPacketPlan, ReadAheadUsesSpareNativeSnapshotSlots) {
   loom_target_vector_packet_policy_t policy = {
       .flags = LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_GROUP_NATIVE_READS,

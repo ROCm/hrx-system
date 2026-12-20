@@ -1335,6 +1335,23 @@ static iree_status_t loom_vector_component_compact(
   return iree_ok_status();
 }
 
+// A sole store can retire groups of inputs while capturing just results.
+static bool loom_vector_component_prefers_read_groups(
+    const loom_target_vector_packet_policy_t* policy,
+    const loom_vector_component_t* component, uint32_t load_count,
+    const loom_value_t* first_input, const loom_value_t* result) {
+  if (load_count > 1) {
+    return component->packet_count * (1u + (uint64_t)load_count) >
+           LOOM_VECTOR_PACKET_STATIC_OP_LIMIT;
+  }
+  const uint32_t input_bits = loom_vector_packet_element_bit_count(
+      policy, loom_type_element_type(first_input->type));
+  const uint32_t output_bits = loom_vector_packet_element_bit_count(
+      policy, loom_type_element_type(result->type));
+  return loom_vector_packet_narrows_large_input(policy, component->lane_count,
+                                                input_bits, output_bits);
+}
+
 static iree_status_t loom_vector_component_select(
     loom_vector_component_plan_t* plan, loom_vector_component_t* component) {
   if (!component->widest_lanes) {
@@ -1472,26 +1489,27 @@ static iree_status_t loom_vector_component_select(
   }
   component->packet_lane_count =
       uniform_lanes ? uniform_lanes : component->widest_lanes;
-  // A component retains a tuple for each input and one for its result. A
-  // sole store can retire groups of inputs while capturing just the result.
-  // Keep the authored anchor if an intervening barrier requires snapshots.
+  if (plan->context->mode != LOOM_TARGET_LEGALIZATION_MODE_EAGER ||
+      last->store_value == LOOM_VALUE_ID_INVALID || !retained_load_count) {
+    return iree_ok_status();
+  }
+  const loom_value_t* first_input = loom_module_value(
+      plan->context->module,
+      plan->context->value_domain->value_ids[first_load_ordinal]);
+  const loom_value_t* result =
+      loom_module_value(plan->context->module, last->store_value);
   const bool group_reads =
       iree_any_bit_set(
           policy->flags,
           LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_GROUP_NATIVE_READS) &&
-      retained_load_count > 1 &&
-      component->packet_count * (1u + (uint64_t)retained_load_count) >
-          LOOM_VECTOR_PACKET_STATIC_OP_LIMIT;
-  if (plan->context->mode == LOOM_TARGET_LEGALIZATION_MODE_EAGER &&
-      last->store_value != LOOM_VALUE_ID_INVALID &&
-      (group_reads ||
-       loom_vector_packet_inputs_fill_registers(policy, component->packet_count,
-                                                retained_load_count))) {
-    const loom_op_t* first_load = loom_value_def_op(loom_module_value(
-        plan->context->module,
-        plan->context->value_domain->value_ids[first_load_ordinal]));
-    const loom_op_t* store = loom_use_user_op(*loom_value_single_use(
-        loom_module_value(plan->context->module, last->store_value)));
+      loom_vector_component_prefers_read_groups(
+          policy, component, retained_load_count, first_input, result);
+  // Keep the authored anchor if an intervening barrier requires snapshots.
+  if (group_reads ||
+      loom_vector_packet_inputs_fill_registers(policy, component->packet_count,
+                                               retained_load_count)) {
+    const loom_op_t* first_load = loom_value_def_op(first_input);
+    const loom_op_t* store = loom_use_user_op(*loom_value_single_use(result));
     bool can_move = false;
     IREE_RETURN_IF_ERROR(loom_vector_packet_read_can_cross(
         plan->context, first_load, store, &can_move));
