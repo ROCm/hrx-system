@@ -150,7 +150,7 @@ iree_host_size_t iree_tokenizer_bpe_find_split(
     bool complete) {
   const iree_tokenizer_bpe_model_t* model =
       (const iree_tokenizer_bpe_model_t*)base_model;
-  const iree_host_size_t limit = model->max_backtrack_segment_bytes;
+  const iree_host_size_t limit = model->backtrack_stack_capacity;
   // A new segment would get its own suffix or whole-word override.
   if (model->end_of_word_suffix_length ||
       iree_any_bit_set(model->flags, IREE_TOKENIZER_BPE_FLAG_IGNORE_MERGES) ||
@@ -284,4 +284,113 @@ bool iree_tokenizer_bpe_backtrack_encode(
   state->emit_end = (uint32_t)count;
   state->emit_index = 0;
   return true;
+}
+
+// paths[0] is the last token to the left of the proposed boundary. The
+// remainder may begin with any reachable prefix, even one the window
+// skipped. Queue only first tokens that would merge across the boundary.
+// Extend each with every compatible successor. If all paths dead-end in
+// the lookahead, no first token of the real remainder can undo the cut.
+static bool iree_tokenizer_bpe_can_cut(
+    const iree_tokenizer_bpe_model_t* model, const uint8_t* data,
+    iree_host_size_t window_size, iree_host_size_t max_token_length,
+    iree_tokenizer_bpe_backtrack_entry_t* paths, uint32_t* pair_budget) {
+  uint32_t count = 1;
+  for (uint32_t i = 0; i < count; ++i) {
+    const iree_tokenizer_bpe_backtrack_entry_t left = paths[i];
+    const uint8_t* start = data + left.end_byte;
+    iree_tokenizer_bpe_prefix_t right = iree_tokenizer_bpe_match_prefix(
+        model, start, window_size - left.end_byte, /*ignore_merges=*/false);
+    if (right.token_id < 0) {
+      // Backtracking covered these bytes. The only nonliteral possibility
+      // is an isolated fallback ID. It can follow either the selected left
+      // token (safe cut) or a competing path (cannot rule it out).
+      return i == 0;
+    }
+    do {
+      if (!*pair_budget) {
+        return false;
+      }
+      --*pair_budget;
+      const bool compatible = iree_tokenizer_bpe_is_valid_token_pair(
+          model, left.token_id, right.token_id);
+      const bool competing = i == 0 ? !compatible : compatible;
+      if (competing) {
+        const uint32_t end = left.end_byte + right.length;
+        if (window_size - end < max_token_length) {
+          return false;
+        }
+        paths[count++] = (iree_tokenizer_bpe_backtrack_entry_t){
+            .token_id = right.token_id,
+            .start_byte = left.end_byte,
+            .end_byte = (uint16_t)end,
+        };
+      }
+      right = iree_tokenizer_bpe_next_prefix(model, right, start);
+    } while (right.token_id >= 0);
+  }
+  return true;
+}
+
+iree_host_size_t iree_tokenizer_bpe_backtrack_window(
+    const iree_tokenizer_bpe_model_t* model, iree_tokenizer_bpe_state_t* state,
+    const uint8_t* data, iree_host_size_t size) {
+  // A suffix changes the last atom. Leave it for the explicit merge path.
+  iree_host_size_t window_size =
+      iree_min(model->backtrack_stack_capacity,
+               model->end_of_word_suffix_length ? size - 1 : size);
+  const bool byte_level =
+      iree_any_bit_set(model->flags, IREE_TOKENIZER_BPE_FLAG_BYTE_LEVEL_INPUT);
+  if (window_size < size && !byte_level) {
+    window_size -= iree_unicode_utf8_incomplete_tail_length((const char*)data,
+                                                            window_size);
+  }
+  const iree_host_size_t max_token_length =
+      iree_tokenizer_vocab_max_token_length(model->vocab);
+  if (window_size < size &&
+      (!max_token_length || max_token_length > window_size / 4)) {
+    return 0;
+  }
+  iree_tokenizer_bpe_prefix_t prefix = iree_tokenizer_bpe_match_prefix(
+      model, data, window_size, /*ignore_merges=*/false);
+  if (!iree_tokenizer_bpe_backtrack_encode(model, state, data, window_size,
+                                           prefix)) {
+    return 0;
+  }
+  if (window_size == size) {
+    return size;
+  }
+
+  // Each prefix of the stack is canonical in isolation. It composes with
+  // the true remainder if their adjacent merge histories are compatible.
+  // Backtracking covered the window with literal atoms or isolated fallback.
+  // ByteLevel only expands spellings. Looking ahead by the maximum spelling
+  // length therefore covers every possible next token.
+  iree_tokenizer_bpe_backtrack_entry_t* stack =
+      iree_tokenizer_bpe_state_backtrack_stack(state, model);
+  // Leave at least two spellings to resolve competing first tokens. Work
+  // backwards so each abandoned slot can hold a competing path. One pair
+  // check can append at most one slot. Never test more pairs than there
+  // are free slots or bytes we retain on a successful cut.
+  uint32_t pair_budget = (uint32_t)window_size / 2;
+  for (uint32_t count = state->emit_end; count && pair_budget; --count) {
+    const iree_host_size_t cut = stack[count - 1].end_byte;
+    if (cut < window_size / 2) {
+      break;
+    }
+    if (window_size - cut < 2 * max_token_length) {
+      continue;
+    }
+    // An isolated fallback ID can end inside a multibyte character.
+    if (!byte_level && (data[cut] & 0xC0) == 0x80) {
+      continue;
+    }
+    pair_budget = iree_min(pair_budget, (uint32_t)window_size - count);
+    if (iree_tokenizer_bpe_can_cut(model, data, window_size, max_token_length,
+                                   &stack[count - 1], &pair_budget)) {
+      state->emit_end = count;
+      return cut;
+    }
+  }
+  return 0;
 }

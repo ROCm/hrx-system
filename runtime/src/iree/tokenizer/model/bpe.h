@@ -22,8 +22,9 @@
 // Streaming processes complete pre-tokenizer segments independently. An
 // unfinished segment remains caller-owned: merge-priority dependencies can
 // propagate arbitrarily farther than the longest vocabulary token. Computed
-// tokens are retained when output fills. Common words use fixed state storage;
-// large segments use reusable overflow workspace owned by the caller allocator.
+// tokens are retained when output fills. Long segments can reuse fixed
+// storage across proven token boundaries. If a merge needs more workspace,
+// it grows through the caller's allocator.
 
 #ifndef IREE_TOKENIZER_MODEL_BPE_H_
 #define IREE_TOKENIZER_MODEL_BPE_H_

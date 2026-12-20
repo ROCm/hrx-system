@@ -253,6 +253,10 @@ User                    Tokenizer                 Pipeline Stages
   their complete token IDs across resets in about 24 KiB of fixed storage.
   Short single-token words fit in the index. Longer records share a ring.
   Oversized records and requests for byte offsets bypass the cache.
+  A word larger than the backtrack stack can reuse it in overlapping windows.
+  Before publishing a prefix, BPE checks that no possible next token can
+  cause a merge across the boundary. When it cannot prove a boundary, it
+  merges the remaining input explicitly.
   Explicit initial-symbol merging uses a rank-ordered heap with stable
   symbol indices and O(n log n) work per segment. Each merged token covers
   a run of initial symbols. The first and last slots record its length so

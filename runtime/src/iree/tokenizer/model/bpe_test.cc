@@ -232,10 +232,8 @@ TEST_F(BPEModelTest, MultipleSegments) {
 // Streaming Behavior
 //===----------------------------------------------------------------------===//
 
-// Note: has_pending() and finalize() are internally verified by test utils.
-// BPE never buffers, so has_pending() is always false.
-
-TEST_F(BPEModelTest, HasPendingAlwaysFalse) {
+// TestEncode checks finalization after consuming complete words.
+TEST_F(BPEModelTest, FinalizeEmptyState) {
   ScopedVocabBuilder builder;
   builder.AddToken(0, "a");
 
@@ -243,30 +241,6 @@ TEST_F(BPEModelTest, HasPendingAlwaysFalse) {
 
   ScopedModelState state(model());
   EXPECT_FALSE(iree_tokenizer_model_state_has_pending(state.get()));
-
-  // Even after encoding.
-  iree_tokenizer_segment_t segments[] = {{0, 1}};
-  iree_tokenizer_token_id_t tokens[8];
-  iree_host_size_t segments_consumed = 0;
-  iree_host_size_t token_count = 0;
-  const char* text = "a";
-  iree_const_byte_span_t buffer = {reinterpret_cast<const uint8_t*>(text), 1};
-
-  IREE_ASSERT_OK(iree_tokenizer_model_state_encode(
-      state.get(), buffer, iree_tokenizer_make_segment_list(segments, 1),
-      iree_tokenizer_make_token_output(tokens, NULL, NULL, 8),
-      &segments_consumed, &token_count));
-
-  EXPECT_FALSE(iree_tokenizer_model_state_has_pending(state.get()));
-}
-
-TEST_F(BPEModelTest, FinalizeProducesNothing) {
-  ScopedVocabBuilder builder;
-  builder.AddToken(0, "a");
-
-  CreateModel(builder);
-
-  ScopedModelState state(model());
 
   iree_tokenizer_token_id_t tokens[8];
   iree_host_size_t token_count = 0;
@@ -275,7 +249,6 @@ TEST_F(BPEModelTest, FinalizeProducesNothing) {
       state.get(), iree_tokenizer_make_token_output(tokens, NULL, NULL, 8),
       &token_count));
 
-  // BPE never buffers, so finalize produces nothing.
   EXPECT_EQ(token_count, 0u);
 }
 
