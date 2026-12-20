@@ -332,13 +332,13 @@ coissued components: 33
 
 // Keep a record's 26 loaded fields resident across a seven-word stream. The
 // initial scalar pressure requires rematerializing stream offsets and shifts.
-// Their input-free clones must remain use-local while indexed memory consumers
-// are blocked, or rescheduling exceeds the same 32-register bank again.
+// Seven private offsets and one shared shift fit in the 32-register bank
+// as each indexed memory operation consumes and releases its offset.
 // RUN: emit aie2p-leaf @retained_scalar_stream diagnostics=predicted-spills uses=retained0,retained1,retained2,retained3,retained4,retained5,retained6,retained7,retained8,retained9,retained10,retained11,retained12,retained13,retained14,retained15,retained16,retained17,retained18,retained19,retained20,retained21,retained22,retained23,retained24,retained25,value0,value1,value2,value3,value4,value5,value6,scaled0,scaled1,scaled2,scaled3,scaled4,scaled5,scaled6,index0,index1,index2,index3,index4,index5,index6
 
 aie2p.target<core> @target
 
-// REMARK@+1: BACKEND/045 {function_name="retained_scalar_stream", trigger_kind="spill-plan", repaired_value_count="8", cloned_packet_count="14", rewritten_operand_count="14", retained_placement_count="0"}
+// REMARK@+1: BACKEND/045 {function_name="retained_scalar_stream", trigger_kind="spill-plan", repaired_value_count="8", cloned_packet_count="8", rewritten_operand_count="14", retained_placement_count="0"}
 low.func.def target<amd.xdna.aie2p.core>(@target) @retained_scalar_stream(%record_input: reg<aie2p.ep>, %stream_input: reg<aie2p.ep>, %stream_output: reg<aie2p.ep>, %record_output: reg<aie2p.ep>) asm {
   %retained0, %read1 = lda.i32.post %record_input, 4
   %retained1, %read2 = lda.i32.post %read1, 4

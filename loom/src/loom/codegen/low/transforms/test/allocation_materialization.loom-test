@@ -1506,35 +1506,35 @@ low.func.def target<test.low.core>(@target) @dependent_spills_reordered_cfg(%a: 
 ^produce:
   low.br ^derive
 ^derive:
-  %28 = low.reload %dependent_spills_reordered_cfg_spill_storage_0 : low.storage<private> -> reg<test.i32>
-  low.cond_br %28, ^derive, ^finish : reg<test.i32>
-^finish:
   %29 = low.reload %dependent_spills_reordered_cfg_spill_storage_0 : low.storage<private> -> reg<test.i32>
-  %ab = test.add.i32 %a, %29
-  low.spill %ab, %dependent_spills_reordered_cfg_spill_storage_4 : reg<test.i32>, low.storage<private>
+  low.cond_br %29, ^derive, ^finish : reg<test.i32>
+^finish:
   %30 = low.reload %dependent_spills_reordered_cfg_spill_storage_0 : low.storage<private> -> reg<test.i32>
-  %ba = test.add.i32 %30, %a
+  %ab = test.add.i32 %a, %30
+  low.spill %ab, %dependent_spills_reordered_cfg_spill_storage_4 : reg<test.i32>, low.storage<private>
+  %31 = low.reload %dependent_spills_reordered_cfg_spill_storage_0 : low.storage<private> -> reg<test.i32>
+  %ba = test.add.i32 %31, %a
   low.spill %ba, %dependent_spills_reordered_cfg_spill_storage_1 : reg<test.i32>, low.storage<private>
-  %literal_remat$23 = test.const.i32 7
-  %derived_remat$18 = test.rematerialize.i32 %literal_remat$23
-  %36 = low.reload %dependent_spills_reordered_cfg_spill_storage_4 : low.storage<private> -> reg<test.i32>
-  %first = test.add.i32 %36, %derived_remat$18
+  %literal_remat_remat$21 = test.const.i32 7
+  %derived_remat$18 = test.rematerialize.i32 %literal_remat_remat$21
+  %37 = low.reload %dependent_spills_reordered_cfg_spill_storage_4 : low.storage<private> -> reg<test.i32>
+  %first = test.add.i32 %37, %derived_remat$18
   low.spill %first, %dependent_spills_reordered_cfg_spill_storage_2 : reg<test.i32>, low.storage<private>
-  %literal_remat$21 = test.const.i32 7
-  %derived_remat$19 = test.rematerialize.i32 %literal_remat$21
-  %31 = low.reload %dependent_spills_reordered_cfg_spill_storage_1 : low.storage<private> -> reg<test.i32>
-  %second = test.add.i32 %31, %derived_remat$19
+  %literal_remat_remat$24 = test.const.i32 7
+  %derived_remat$19 = test.rematerialize.i32 %literal_remat_remat$24
+  %32 = low.reload %dependent_spills_reordered_cfg_spill_storage_1 : low.storage<private> -> reg<test.i32>
+  %second = test.add.i32 %32, %derived_remat$19
   low.spill %second, %dependent_spills_reordered_cfg_spill_storage_3 : reg<test.i32>, low.storage<private>
-  %literal_remat$22 = test.const.i32 7
-  %derived_remat$17 = test.rematerialize.i32 %literal_remat$22
-  %literal_remat$20 = test.const.i32 7
-  %both = test.add.i32 %literal_remat$20, %derived_remat$17
+  %literal_remat_remat$23 = test.const.i32 7
+  %derived_remat$17 = test.rematerialize.i32 %literal_remat_remat$23
+  %literal_remat_remat$22 = test.const.i32 7
+  %both = test.add.i32 %literal_remat_remat$22, %derived_remat$17
   low.spill %both, %dependent_spills_reordered_cfg_spill_storage_5 : reg<test.i32>, low.storage<private>
-  %32 = low.reload %dependent_spills_reordered_cfg_spill_storage_2 : low.storage<private> -> reg<test.i32>
-  %33 = low.reload %dependent_spills_reordered_cfg_spill_storage_3 : low.storage<private> -> reg<test.i32>
-  %partial = test.add.i32 %32, %33
-  %37 = low.reload %dependent_spills_reordered_cfg_spill_storage_5 : low.storage<private> -> reg<test.i32>
-  %result = test.add.i32 %partial, %37
+  %33 = low.reload %dependent_spills_reordered_cfg_spill_storage_2 : low.storage<private> -> reg<test.i32>
+  %34 = low.reload %dependent_spills_reordered_cfg_spill_storage_3 : low.storage<private> -> reg<test.i32>
+  %partial = test.add.i32 %33, %34
+  %38 = low.reload %dependent_spills_reordered_cfg_spill_storage_5 : low.storage<private> -> reg<test.i32>
+  %result = test.add.i32 %partial, %38
   return %result
 ^fallback:
   return %a

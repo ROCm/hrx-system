@@ -98,15 +98,16 @@ typedef enum loom_low_rematerialization_action_e {
   LOOM_LOW_REMATERIALIZATION_ACTION_NONE = 0,
   LOOM_LOW_REMATERIALIZATION_ACTION_RETAIN_PLACEMENT,
   LOOM_LOW_REMATERIALIZATION_ACTION_CLONE,
+  LOOM_LOW_REMATERIALIZATION_ACTION_CLONE_PER_BLOCK,
 } loom_low_rematerialization_action_t;
 
 // One prepared value repair. Its recipe and captured uses remain valid until
 // application rewrites IR; placement retention leaves the snapshot unchanged.
 typedef struct loom_low_rematerialization_plan_t {
-  // Complete producer recipe to recreate for each user.
+  // Complete producer recipe to recreate at each placement.
   loom_low_rematerialization_recipe_t recipe;
   // Existing uses captured once before deciding whether mutation is required.
-  const loom_use_t* uses;
+  loom_use_t* uses;
   // Number of captured operand uses.
   uint32_t use_count;
   // Repair selected by recipe eligibility and source/scheduled placement.
@@ -794,6 +795,7 @@ static iree_status_t loom_low_rematerialization_prepare_value(
        iree_any_bit_set(facts->value_flags[ordinal],
                         LOOM_LOW_REMATERIALIZATION_VALUE_CLOSED));
   bool shortens_live_range = false;
+  bool crosses_blocks = false;
   for (uint32_t i = 0; i < use_count; ++i) {
     if (!loom_low_rematerialization_use_is_eligible(value_id, defining_op,
                                                     observed_uses[i])) {
@@ -820,6 +822,8 @@ static iree_status_t loom_low_rematerialization_prepare_value(
     shortens_live_range = shortens_live_range ||
                           loom_low_rematerialization_use_shortens_live_range(
                               defining_op, observed_uses[i]);
+    crosses_blocks |= loom_use_user_op(observed_uses[i])->parent_block !=
+                      defining_op->parent_block;
   }
   loom_low_rematerialization_recipe_t recipe = {0};
   IREE_RETURN_IF_ERROR(loom_low_rematerialization_plan_recipe(
@@ -917,6 +921,13 @@ static iree_status_t loom_low_rematerialization_prepare_value(
     IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
         arena, use_count, sizeof(*captured_uses), (void**)&captured_uses));
     memcpy(captured_uses, observed_uses, use_count * sizeof(*captured_uses));
+    // Allocation pressure may come from blocks that never use a live-through
+    // literal. Try one local definition per consuming block before splitting
+    // further. State repair and reload replacement need private placement.
+    if (facts->liveness != NULL && !facts->reconstruct_constants &&
+        crosses_blocks && use_count > 1 && loom_low_const_isa(defining_op)) {
+      action = LOOM_LOW_REMATERIALIZATION_ACTION_CLONE_PER_BLOCK;
+    }
   }
   *out_plan = (loom_low_rematerialization_plan_t){
       .recipe = recipe,
@@ -925,6 +936,31 @@ static iree_status_t loom_low_rematerialization_prepare_value(
       .action = action,
   };
   return iree_ok_status();
+}
+
+static const void* loom_low_rematerialization_use_key(loom_use_t use,
+                                                      bool block_local) {
+  const loom_op_t* op = loom_use_user_op(use);
+  return block_local ? (const void*)op->parent_block : (const void*)op;
+}
+
+static iree_host_size_t loom_low_rematerialization_user_slot(
+    const loom_low_rematerialization_plan_t* plan, uint32_t index,
+    const uint32_t* first_uses, iree_host_size_t mask) {
+  const bool block_local =
+      plan->action == LOOM_LOW_REMATERIALIZATION_ACTION_CLONE_PER_BLOCK;
+  const void* key =
+      loom_low_rematerialization_use_key(plan->uses[index], block_local);
+  const uint32_t hash =
+      loom_structural_hash_finalize(loom_structural_hash_mix_u64(
+          loom_structural_hash_initialize(), (uint64_t)(uintptr_t)key));
+  iree_host_size_t slot = hash & mask;
+  while (first_uses[slot] != 0 &&
+         loom_low_rematerialization_use_key(plan->uses[first_uses[slot] - 1],
+                                            block_local) != key) {
+    slot = (slot + 1) & mask;
+  }
+  return slot;
 }
 
 static iree_status_t loom_low_rematerialization_apply_value(
@@ -978,8 +1014,8 @@ static iree_status_t loom_low_rematerialization_apply_value(
     IREE_RETURN_IF_ERROR(loom_low_rematerialization_reserve_values(
         required_value_count, state->arena, state->required_register_values));
   }
-  // Index users by their first rewritten captured use. That exact operand
-  // retains the clone ID for other occurrences in the same instruction.
+  // The first rewritten operand retains the clone ID for all uses of a
+  // placement. The table holds one-based indices into the captured uses.
   const iree_host_size_t user_capacity =
       iree_host_size_next_power_of_two((iree_host_size_t)use_count * 2);
   const iree_host_size_t user_mask = user_capacity - 1;
@@ -990,29 +1026,43 @@ static iree_status_t loom_low_rematerialization_apply_value(
         arena, user_capacity, sizeof(*user_uses), (void**)&user_uses));
   }
   memset(user_uses, 0, user_capacity * sizeof(*user_uses));
+  if (plan->action == LOOM_LOW_REMATERIALIZATION_ACTION_CLONE_PER_BLOCK) {
+    // SSA use lists have no program order. Put the earliest user of each
+    // block first so a shared literal dominates all of its operands.
+    for (uint32_t i = 0; i < use_count; ++i) {
+      const iree_host_size_t slot =
+          loom_low_rematerialization_user_slot(plan, i, user_uses, user_mask);
+      if (user_uses[slot] == 0) {
+        user_uses[slot] = i + 1;
+      } else {
+        loom_use_t* first = &plan->uses[user_uses[slot] - 1];
+        if (loom_use_user_op(uses[i])->block_ordinal <
+            loom_use_user_op(*first)->block_ordinal) {
+          const loom_use_t previous = *first;
+          *first = uses[i];
+          plan->uses[i] = previous;
+        }
+      }
+    }
+  }
   loom_rewriter_t rewriter = {0};
   loom_low_value_rematerialization_result_t result = {
       .value_id = value_id,
   };
   loom_rewriter_initialize(&rewriter, module, arena);
-  // All recipe producers are cloned in dependency order for every user. Each
-  // mapping is overwritten before its next consumer; external captures remain
-  // identities. One map therefore serves every private copy of this recipe.
+  // Recipe producers are cloned in dependency and consumption order at each
+  // placement. Each mapping is overwritten before the next clone, leaving
+  // external captures as identities.
   loom_ir_remap_t remap;
   iree_status_t status = loom_ir_remap_initialize(
       module, module, arena,
       &(loom_ir_remap_options_t){.allow_unmapped_values = true}, &remap);
   for (uint32_t i = 0; i < use_count && iree_status_is_ok(status); ++i) {
     loom_op_t* user_op = loom_use_user_op(uses[i]);
-    const uint32_t user_hash =
-        loom_structural_hash_finalize(loom_structural_hash_mix_u64(
-            loom_structural_hash_initialize(), (uint64_t)(uintptr_t)user_op));
-    iree_host_size_t user_slot = user_hash & user_mask;
-    while (user_uses[user_slot] != 0 &&
-           loom_use_user_op(uses[user_uses[user_slot] - 1]) != user_op) {
-      user_slot = (user_slot + 1) & user_mask;
-    }
-    const bool first_user_use = user_uses[user_slot] == 0;
+    const iree_host_size_t user_slot =
+        loom_low_rematerialization_user_slot(plan, i, user_uses, user_mask);
+    const bool first_user_use =
+        user_uses[user_slot] == 0 || user_uses[user_slot] == i + 1;
     loom_value_id_t cloned_value_id = LOOM_VALUE_ID_INVALID;
     if (first_user_use) {
       status = loom_low_rematerialization_clone_for_use(
@@ -1020,8 +1070,13 @@ static iree_status_t loom_low_rematerialization_apply_value(
           &cloned_value_id);
     } else {
       const loom_use_t first_use = uses[user_uses[user_slot] - 1];
+      const loom_op_t* first_user = loom_use_user_op(first_use);
       cloned_value_id =
-          loom_op_operands(user_op)[loom_use_operand_index(first_use)];
+          loom_op_const_operands(first_user)[loom_use_operand_index(first_use)];
+      if (first_user != user_op) {
+        // A block-local value can still split at individual instructions.
+        iree_bitmap_reset(state->per_user_values, cloned_value_id);
+      }
     }
     if (iree_status_is_ok(status)) {
       status = loom_rewriter_set_operand(
