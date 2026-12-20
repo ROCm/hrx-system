@@ -1930,7 +1930,29 @@ TEST_F(ControllerTest, RejectsUnrepresentableOrConflictingFifos) {
       run +
       "fifo.load 0, 16, 0, 16 {capacity = 1, free_lock = 0, "
       "records = 24, period = 4, tile_stride = 16, binding_stride = 16, ";
+  const auto list = [](uint32_t records, uint32_t field, uint32_t width,
+                       uint32_t scratch = 0) {
+    return "fifo.load.list 0, 0, 0, 16 {capacity = 1, free_lock = 0, "
+           "tile_stride = 16, binding_stride = 0, period = 1, records = " +
+           std::to_string(records) +
+           ", value_column = 0, value_row = 3, value_extent = 512, "
+           "value_step = 1, value_count = 0, value_unit = 0, value_limit = 0, "
+           "value_limit_stride = 0, value_stride = 8, value_offset = " +
+           std::to_string(field) + ", value_width = " + std::to_string(width) +
+           ", value_program = @writer, via_offset = " +
+           std::to_string(scratch) + "}\n";
+  };
   for (const auto& schedule : {
+           run + list(4093, 4, 4),    // No room for all four terminal tasks.
+           run + list(1, 2, 4),       // Unaligned selector.
+           run + list(2, 4, 2),       // No half-word selector.
+           run + list(2, 130996, 8),  // Last displacement overlaps arguments.
+           run + list(4, 4, 4, 3145536),  // Token word lies past column SRAM.
+           // Four packed tasks and four terminals occupy bytes [0,192).
+           // Their completion word conflicts even if no payload overlaps.
+           pair + list(4, 4, 4) + next + replay(192),
+           pair + replay(192) + next + list(4, 4, 4),
+           pair + list(4, 4, 4) + next + list(4, 4, 4, 192),
            run + link,                    // Missing receiving worker.
            pair + next + load(1) + link,  // Overlapping receive credits.
            pair + store + next + link,    // Outgoing engine already occupied.
@@ -2022,6 +2044,9 @@ TEST_F(ControllerTest, RejectsUnrepresentableOrConflictingFifos) {
   return
 }
 aie4.target<core> @core
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @writer() asm {
+  return
+}
 low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @tile() asm {
   %storage = storage {byte_length = 64, byte_alignment = 64} : low.storage<private>
   %scratch = storage_address %storage : low.storage<private> -> reg<aie4.p>

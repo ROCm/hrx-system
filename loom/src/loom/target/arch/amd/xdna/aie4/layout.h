@@ -72,6 +72,8 @@ enum {
   LOOM_AIE4_SHIM_OUTER_AXES = 3,
   // D1.wrap and D2.wrap share the low 24 bits of the shim burst word.
   LOOM_AIE4_SHIM_WRAP_BITS = 12,
+  AIE4_SHIM_BURST = 3u << 24,
+  AIE4_COLUMN_BD_BYTES = 48,
   // Optional count, period repetitions and byte stride of the outer window.
   LOOM_AIE4_WINDOW_FIELDS = 3,
   LOOM_AIE4_SHIM_SENDERS = 4,
@@ -131,6 +133,13 @@ typedef struct loom_aie4_shim_task_t {
   // D1 through D3 steps in words. D0 is implicitly consecutive.
   uint32_t steps[LOOM_AIE4_SHIM_OUTER_AXES];
 } loom_aie4_shim_task_t;
+
+// D0 consumes consecutive words, D1 completes one selected prefix and
+// D2 advances by pitch bytes. A task writer selects whole groups of
+// records per row. With group zero the total word count encodes D1.
+iree_string_view_t loom_aie4_plan_selected_rows(
+    const loom_xdna_dma_facts_t* shim, uint32_t length, uint32_t period,
+    uint64_t rows, uint64_t pitch, uint32_t group, loom_aie4_shim_task_t* task);
 
 // Extends the record's address axes with its period, visits per window,
 // and distinct windows. All steps and the record length are in words.

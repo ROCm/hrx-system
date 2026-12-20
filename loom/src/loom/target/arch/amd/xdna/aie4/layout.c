@@ -6,6 +6,8 @@
 
 #include "loom/target/arch/amd/xdna/aie4/layout.h"
 
+#include "iree/base/internal/math.h"
+
 // Single-application data circuits. Each row in kConnections is a mask of
 // dense master ordinals, indexed by slave. Physical selector IDs include holes
 // for the control and trace ports. See docs/reference/amd/xdna/dma.md.
@@ -59,6 +61,8 @@ static const loom_xdna_stream_port_range_t kPorts[] = {
      LOOM_XDNA_STREAM_PORT_NORTH, 11, 4, 41},
     {LOOM_XDNA_TILE_KIND_COMPUTE, LOOM_XDNA_STREAM_DIRECTION_SLAVE,
      LOOM_XDNA_STREAM_PORT_EAST, 15, 2, 45},
+    {LOOM_XDNA_TILE_KIND_COMPUTE, LOOM_XDNA_STREAM_DIRECTION_SLAVE,
+     LOOM_XDNA_STREAM_PORT_CORE, 17, 1, 47},
 };
 
 static const uint32_t kConnections[] = {
@@ -67,7 +71,7 @@ static const uint32_t kConnections[] = {
     0x1f00,  0xff410, 0xff820, 0xff440, 0xff880, 0x10f00, 0xff10d, 0xff20e,
     0xff4d0, 0xff8e0, 0x1f07,  0x2f0b,  0x10f73, 0x20fb3, 0x3fffd, 0x3ffc7,
     0x3ffcb, 0x3ffc3, 0x3ffc3, 0x3ffd3, 0x3ffe3, 0x3ffc3, 0x3ffc3, 0x3ff7f,
-    0x3ffbf, 0x301ff, 0x302ff, 0x310ff, 0x320ff, 0x1ffff, 0x2ffff};
+    0x3ffbf, 0x301ff, 0x302ff, 0x310ff, 0x320ff, 0x1ffff, 0x2ffff, 0x3fffc};
 static const loom_aie4_switch_port_t kRegisters[] = {
     // Shim master ports.
     {0x8000, 0},
@@ -170,6 +174,7 @@ static const loom_aie4_switch_port_t kRegisters[] = {
     {0xb4154, 21},
     {0xb415c, 23},
     {0xb4160, 24},
+    {0xb4100, 0},
 };
 static const uint8_t kPortStarts[][2] = {{0, 10}, {22, 42}, {60, 78}};
 static const loom_xdna_tile_row_t kRows[] = {
@@ -411,6 +416,54 @@ static bool loom_aie4_split_wrap(const loom_xdna_dma_facts_t* shim,
     }
   }
   return false;
+}
+
+iree_string_view_t loom_aie4_plan_selected_rows(
+    const loom_xdna_dma_facts_t* shim, uint32_t length, uint32_t period,
+    uint64_t rows, uint64_t pitch, uint32_t group,
+    loom_aie4_shim_task_t* task) {
+  const uint32_t unit = 1u << LOOM_AIE4_SHIM_WRAP_BITS;
+  const uint64_t words = (uint64_t)(length / 4) * period;
+  if (rows < 2 || period % rows || !pitch || (pitch & 3u) ||
+      pitch / 4 >= (UINT64_C(1) << shim->step_size_bits)) {
+    return IREE_SV("equal pitched rows fitting the selected shim wraps");
+  }
+  uint32_t chunk;
+  if (!group) {
+    // A controller can load W unchanged into both length and wrap.
+    // D0 walks 4096/R words and D1 repeats W/4096 times per row.
+    if (unit % rows || words >= (uint64_t)unit * unit) {
+      return IREE_SV("equal pitched rows fitting the selected shim wraps");
+    }
+    chunk = (uint32_t)(unit / rows);
+    group = chunk / (uint32_t)iree_math_gcd_u64(chunk, length / 4);
+  } else {
+    // A task writer computes the wrap separately. Take the longest
+    // D0 run that divides every legal prefix, keeping D1 in range.
+    const uint64_t quantum = (uint64_t)(length / 4) * group;
+    if (quantum >= (uint64_t)unit * unit) {
+      return IREE_SV("selected row groups fitting two shim dimensions");
+    }
+    chunk = (uint32_t)quantum;
+    if (chunk >= unit) {
+      uint32_t wraps[2], steps[2];
+      if (!loom_aie4_split_wrap(shim, chunk, 1, 2, wraps, steps)) {
+        return IREE_SV("selected row groups fitting two shim dimensions");
+      }
+      chunk = wraps[0];
+    }
+    if (period / rows / group * (quantum / chunk) >= unit) {
+      return IREE_SV("a selected prefix fitting the second shim wrap");
+    }
+  }
+  const uint64_t minimum = (uint64_t)group * length;
+  if (minimum > words * 4 / rows || (rows - 1) * pitch + minimum > task->span) {
+    return IREE_SV("a binding extent admitting one complete pitched selection");
+  }
+  task->wraps[0] = chunk;
+  task->steps[0] = chunk;
+  task->steps[1] = (uint32_t)(pitch / 4);
+  return iree_string_view_empty();
 }
 
 bool loom_aie4_shim_traversal(const loom_xdna_dma_facts_t* shim, uint32_t words,

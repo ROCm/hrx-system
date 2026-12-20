@@ -9,11 +9,7 @@
 enum {
   // Descriptor bank strides also include the controller's payload padding.
   AIE4_COMPUTE_BD_BYTES = 32,
-  AIE4_COLUMN_BD_BYTES = 48,
   AIE4_COMPUTE_LOCK_BASE = 0xae000,
-  AIE4_MEMORY_LOCK_BASE = 0x10000,
-  AIE4_MEMORY_LOCK_WINDOW = 448,
-  AIE4_LOCK_STRIDE = 16,
 };
 
 // The receive side exchanges free credits for ready credits. The send
@@ -88,10 +84,35 @@ static uint32_t loom_aie4_slot_address(const loom_aie4_endpoint_t* endpoint) {
 }
 
 enum {
-  AIE4_SHIM_BURST = 3u << 24,
   // A dynamic wrap adds a register write and a masked burst write.
   AIE4_WRITE_WRAP_BYTES = 12 + 16,
 };
+
+void loom_aie4_shim_dimensions(uint8_t* bd, const loom_aie4_shim_task_t* shim,
+                               uint32_t next) {
+  iree_unaligned_store_le_u32(
+      bd + 12, AIE4_SHIM_BURST | (shim->wraps[1] << LOOM_AIE4_SHIM_WRAP_BITS) |
+                   shim->wraps[2]);
+  iree_unaligned_store_le_u32(bd + 16, shim->wraps[0] << 19);
+  iree_unaligned_store_le_u32(bd + 20, shim->steps[0] | next);
+  iree_unaligned_store_le_u32(bd + 24, shim->steps[1]);
+  iree_unaligned_store_le_u32(bd + 28, shim->iteration);
+  iree_unaligned_store_le_u32(bd + 32, shim->steps[2] << 10);
+}
+
+void loom_aie4_bind_origin(loom_aie4_controller_t* job, uint32_t offset,
+                           const loom_aie4_transfer_t* transfer,
+                           const loom_xdna_dma_facts_t* shim) {
+  loom_aie4_controller_program_t* program = job->page.program;
+  program->relocations[program->relocation_count++] =
+      (iree_xdna_elf_relocation_record_t){
+          .source_ordinal = transfer->binding,
+          .byte_offset = offset,
+          .kind = IREE_XDNA_ELF_RELOCATION_KIND_SHIM_ADDRESS_57,
+          .addend = (int64_t)transfer->binding_offset,
+          .maximum_value = shim->address_maximum - transfer->shim.span,
+          .alignment = 4};
+}
 
 static void loom_aie4_descriptor(loom_aie4_controller_t* job,
                                  loom_aie4_chain_t* chain,
@@ -134,26 +155,10 @@ static void loom_aie4_descriptor(loom_aie4_controller_t* job,
             transfer->followers ? piece->remaining / 4 : words;
         iree_unaligned_store_le_u32(bd + 8,
                                     piece_words * shim->records_per_issue);
-        iree_unaligned_store_le_u32(
-            bd + 12, AIE4_SHIM_BURST |
-                         (shim->wraps[1] << LOOM_AIE4_SHIM_WRAP_BITS) |
-                         shim->wraps[2]);
-        iree_unaligned_store_le_u32(bd + 16, shim->wraps[0] << 19);
         const uint32_t next =
             i + 1 < count ? (1u << 26) | ((endpoint->slot + i + 1) << 27) : 0;
-        iree_unaligned_store_le_u32(bd + 20, shim->steps[0] | next);
-        iree_unaligned_store_le_u32(bd + 24, shim->steps[1]);
-        iree_unaligned_store_le_u32(bd + 28, shim->iteration);
-        iree_unaligned_store_le_u32(bd + 32, shim->steps[2] << 10);
-        loom_aie4_controller_program_t* program = job->page.program;
-        program->relocations[program->relocation_count++] =
-            (iree_xdna_elf_relocation_record_t){
-                .source_ordinal = piece->binding,
-                .byte_offset = offset,
-                .kind = IREE_XDNA_ELF_RELOCATION_KIND_SHIM_ADDRESS_57,
-                .addend = (int64_t)piece->binding_offset,
-                .maximum_value = tile->dma.address_maximum - shim->span,
-                .alignment = 4};
+        loom_aie4_shim_dimensions(bd, shim, next);
+        loom_aie4_bind_origin(job, offset, piece, &tile->dma);
       }
       break;
     }
@@ -199,8 +204,8 @@ static void loom_aie4_descriptor(loom_aie4_controller_t* job,
   }
 }
 
-static iree_status_t loom_aie4_reserve_shims(loom_aie4_controller_t* job,
-                                             uint32_t shim_count) {
+iree_status_t loom_aie4_reserve_shims(loom_aie4_controller_t* job,
+                                      uint32_t shim_count) {
   loom_aie4_controller_program_t* program = job->page.program;
   return iree_arena_grow_array(
       job->page.arena, program->relocation_count,
@@ -227,8 +232,7 @@ static void loom_aie4_queue_tasks(loom_aie4_controller_t* job,
 
 static void loom_aie4_wait_idle(loom_aie4_controller_t* job,
                                 const loom_aie4_endpoint_t* endpoint) {
-  loom_aie4_masked(&job->page, AIE4_MASK_POLL32,
-                   endpoint->base + endpoint->engine.status, 0x01f8003c, 0);
+  loom_aie4_join_engine(&job->page, endpoint->base, endpoint->engine);
 }
 
 // Read a word count into controller register zero and forward it to
@@ -400,6 +404,11 @@ static uint32_t loom_aie4_finish_bytes(bool cyclic) {
 
 void loom_aie4_add_fifo_endpoint(loom_aie4_fifo_plan_t* plan, uint32_t index,
                                  const loom_aie4_fifo_t* fifo, uint32_t side) {
+  if (fifo->list && side != fifo->ingress) {
+    plan->lists |= UINT64_C(1) << index;
+    plan->finish_bytes += 32;  // Marker and engine idle polls.
+    return;
+  }
   const loom_aie4_endpoint_t* endpoint = &fifo->transfer.endpoints[side];
   plan->endpoints[side] |= UINT64_C(1) << index;
   plan->task_bytes[side] += loom_aie4_task_bytes(endpoint);
@@ -620,9 +629,7 @@ iree_status_t loom_aie4_start_fifos(loom_aie4_controller_t* job,
 
 static void loom_aie4_stop_cyclic(loom_aie4_controller_t* job,
                                   const loom_aie4_endpoint_t* endpoint) {
-  loom_aie4_write(&job->page, endpoint->base + endpoint->engine.control, 2);
-  loom_aie4_write(&job->page, endpoint->base + endpoint->engine.control, 0);
-  loom_aie4_wait_idle(job, endpoint);
+  loom_aie4_stop_engine(&job->page, endpoint->base, endpoint->engine);
 }
 
 // All workers are DONE. An input's final ready credit has been consumed

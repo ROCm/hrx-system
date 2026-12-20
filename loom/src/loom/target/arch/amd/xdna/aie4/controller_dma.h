@@ -84,6 +84,8 @@ typedef struct loom_aie4_fifo_t {
   loom_aie4_transfer_t transfer;
   // Live column circuit, or NULL for a direct or prepacked stream.
   loom_aie4_relay_t* relay;
+  // A device-selected task stream, or NULL for controller-issued DMA.
+  struct loom_aie4_list_t* list;
   // Column read dimensions for a replayed input.
   loom_aie4_panel_t panel;
   // Local ring at either or both ends of the circuit, in DMA direction order.
@@ -107,6 +109,8 @@ typedef struct loom_aie4_fifos_t {
   uint64_t column_masks[2];
   // Members introducing a live column circuit.
   uint64_t relays;
+  // Binding traversals issued through the shim's control port.
+  uint64_t lists;
   // Interleaved outputs still awaiting their second producer.
   uint64_t unpaired;
   // Next free lock in each memory tile.
@@ -158,6 +162,8 @@ typedef struct loom_aie4_fifo_plan_t {
   uint64_t endpoints[2];
   // Memory tile relays with two additional endpoints in this column.
   uint64_t relays;
+  // Local shim engines driven by column DMA instead of direct queue writes.
+  uint64_t lists;
   // Command bytes needed to arm local tasks in each direction.
   uint32_t task_bytes[2];
   // Command bytes for local idle polls and cyclic channel resets.
@@ -165,6 +171,39 @@ typedef struct loom_aie4_fifo_plan_t {
   // Shim address relocations, including the tails of segmented lists.
   uint32_t shims;
 } loom_aie4_fifo_plan_t;
+
+enum {
+  AIE4_MEMORY_LOCK_BASE = 0x10000,
+  AIE4_MEMORY_LOCK_WINDOW = 448,
+  AIE4_LOCK_STRIDE = 16,
+};
+
+// Reserve sites before opening a chain. The origin can be installed in
+// either a prebound descriptor or the argument record of a task writer.
+iree_status_t loom_aie4_reserve_shims(loom_aie4_controller_t* job,
+                                      uint32_t shim_count);
+void loom_aie4_bind_origin(loom_aie4_controller_t* job, uint32_t offset,
+                           const loom_aie4_transfer_t* transfer,
+                           const loom_xdna_dma_facts_t* shim);
+
+// Encodes the address walk shared by prebound tasks and ring slots.
+void loom_aie4_shim_dimensions(uint8_t* bd, const loom_aie4_shim_task_t* shim,
+                               uint32_t next);
+
+// Joins the native engine, including its in-flight transfers.
+static inline void loom_aie4_join_engine(loom_aie4_page_builder_t* page,
+                                         uint32_t base,
+                                         loom_aie4_dma_engine_t engine) {
+  loom_aie4_masked(page, AIE4_MASK_POLL32, base + engine.status, 0x01f8003c, 0);
+}
+
+static inline void loom_aie4_stop_engine(loom_aie4_page_builder_t* page,
+                                         uint32_t base,
+                                         loom_aie4_dma_engine_t engine) {
+  loom_aie4_write(page, base + engine.control, 2);
+  loom_aie4_write(page, base + engine.control, 0);
+  loom_aie4_join_engine(page, base, engine);
+}
 
 // Assigns a newly connected endpoint to its issuing controller.
 void loom_aie4_add_fifo_endpoint(loom_aie4_fifo_plan_t* plan, uint32_t index,

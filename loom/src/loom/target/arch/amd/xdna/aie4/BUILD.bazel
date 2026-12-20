@@ -252,18 +252,28 @@ loom_cc_library(
 loom_cc_library(
     name = "layout",
     srcs = ["layout.c"],
-    hdrs = ["layout.h"],
-    deps = ["//loom/src/loom/target/arch/amd/xdna/array:facts"],
+    hdrs = [
+        "layout.h",
+        "task_list.h",
+    ],
+    deps = [
+        "//loom/src/loom/target/arch/amd/xdna/array:facts",
+        "//runtime/src/iree/base/internal",
+    ],
 )
 
 loom_cc_library(
     name = "pipeline",
     srcs = [
+        "array_body.c",
+        "array_body.h",
         "pipeline.c",
         "schedule.c",
         "schedule.h",
         "stream_group.c",
         "stream_group.h",
+        "task_writer.c",
+        "task_writer.h",
     ],
     hdrs = ["pipeline.h"],
     deps = [
@@ -275,6 +285,7 @@ loom_cc_library(
         "//loom/src/loom/analysis:storage_geometry",
         "//loom/src/loom/codegen/low:builder",
         "//loom/src/loom/error:parameter",
+        "//loom/src/loom/ir",
         "//loom/src/loom/ops:type_registry",
         "//loom/src/loom/ops/buffer",
         "//loom/src/loom/ops/channel",
@@ -364,6 +375,8 @@ loom_cc_library(
         "controller.c",
         "controller_dma.c",
         "controller_dma.h",
+        "controller_list.c",
+        "controller_list.h",
         "controller_page.c",
         "controller_page.h",
         "shim.c",
