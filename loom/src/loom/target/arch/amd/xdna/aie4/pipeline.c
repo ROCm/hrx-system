@@ -1007,6 +1007,7 @@ static iree_status_t loom_aie4_select_strand(
     bool valid = false;
     IREE_RETURN_IF_ERROR(loom_xdna_worker_select_storage(
         pass, module, pipeline->family, &pipeline->inventory, coord,
+        loom_region_entry_block(loom_func_like_body(source->function)),
         invocations->workers[i].invocation, worker, &cursor->captures, &valid));
     if (!valid) {
       return iree_ok_status();
@@ -1197,7 +1198,9 @@ static bool loom_aie4_same_program(const loom_aie4_pipeline_t* pipeline,
   const loom_pipeline_worker_t* b = &source->workers[rhs];
   const loom_aie4_progress_t* left = &pipeline->workers[lhs];
   const loom_aie4_progress_t* right = &pipeline->workers[rhs];
-  if (a->function.op != b->function.op || left->window != right->window) {
+  if (a->function.op != b->function.op || left->window != right->window ||
+      left->captures.count != right->captures.count ||
+      left->captures.binding_count != right->captures.binding_count) {
     return false;
   }
   // Storage selection groups the same formals by their placed address. A
@@ -1206,7 +1209,8 @@ static bool loom_aie4_same_program(const loom_aie4_pipeline_t* pipeline,
     const loom_xdna_worker_capture_t* x = &left->captures.accesses[i];
     const loom_xdna_worker_capture_t* y = &right->captures.accesses[i];
     if (x->argument != y->argument || x->address != y->address ||
-        x->byte_offset != y->byte_offset) {
+        (i >= left->captures.binding_count &&
+         x->byte_offset != y->byte_offset)) {
       return false;
     }
   }
@@ -1400,6 +1404,19 @@ static iree_status_t loom_aie4_select(void* user_data, loom_module_t* module,
       const uint32_t tile =
           loom_xdna_array_physical_tile_index(pipeline->family, run->tile);
       run->tile_offset = schedule->resident_bytes[tile];
+      // The captured addresses live only through this core run. A joined
+      // successor can reuse their storage with different bindings.
+      for (uint16_t j = 0; j < cursor->captures.binding_count; ++j) {
+        loom_xdna_worker_capture_t* slot = &cursor->captures.accesses[j];
+        if (j && slot[-1].binding == slot->binding) {
+          slot->address = slot[-1].address;
+        } else {
+          const uint32_t offset =
+              (uint32_t)iree_host_align(run->tile_offset, 8);
+          slot->address = cursor->window->base + offset;
+          run->tile_offset = offset + 8;
+        }
+      }
       // Core reset preserves program memory. Keep the last placed worker's
       // symbol if its constants, local slots, and FIFO credits still match.
       // External transfers and data initialization belong to the new run.

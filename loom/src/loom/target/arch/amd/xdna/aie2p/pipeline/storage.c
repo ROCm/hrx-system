@@ -6,17 +6,6 @@
 
 #include "loom/target/arch/amd/xdna/aie2p/pipeline/storage.h"
 
-iree_status_t loom_aie2p_native_select_storage_accesses(
-    loom_aie2p_native_context_t* context,
-    const loom_pipeline_invocation_t* invocation,
-    const loom_pipeline_worker_t* source, loom_aie2p_native_worker_t* worker,
-    bool* out_valid) {
-  return loom_xdna_worker_select_storage(context->pass, context->code.module,
-                                         context->family, &context->inventory,
-                                         worker->tile->coordinate, invocation,
-                                         source, &worker->storage, out_valid);
-}
-
 static iree_status_t loom_aie2p_native_address(
     loom_aie2p_worker_builder_t* context, loom_builder_t* builder,
     uint32_t address, loom_value_id_t* out_value) {

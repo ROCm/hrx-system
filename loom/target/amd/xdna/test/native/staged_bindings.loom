@@ -1,0 +1,105 @@
+// Two writable slices can cross at a four-byte displacement. The wide
+// fields are naturally aligned in caller memory. Each short store updates
+// only part of a word and can affect a later wide read.
+kernel.def @staged_fields() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%wide: buffer, %short: buffer) {
+  %wide_start = index.constant 8 : index
+  %short_start = index.constant 4 : offset
+  %words = buffer.view %wide[%wide_start] : buffer -> view<3xi64>
+  %fields = buffer.view %short[%short_start] : buffer -> view<18xi16>
+  %bound = view.load %fields[17] : view<18xi16> -> i16
+  %mask = scalar.constant 3 : i16
+  %active = scalar.andi %bound, %mask : i16
+  %count = index.cast %active : i16 to index
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %fields_per_word = index.constant 4 : index
+  %flip = scalar.constant 281479271743489 : i64
+  %increment = scalar.constant 3 : i16
+  scf.for %i = [%begin to %count step %step] {
+    %old = view.load %words[%i] : view<3xi64> -> i64
+    %changed = scalar.xori %old, %flip : i64
+    view.store %changed, %words[%i] : i64, view<3xi64>
+    %next = index.add %i, %step : index
+    %field = index.mul %next, %fields_per_word : index
+    %before = view.load %fields[%field] : view<18xi16> -> i16
+    %after = scalar.addi %before, %increment : i16
+    view.store %after, %fields[%field] : i16, view<18xi16>
+  }
+  kernel.return
+}
+
+// Apply the bit flip one halfword at a time on the original caller slices.
+func.def @update_fields(%wide: buffer, %short: buffer) {
+  %origin = index.constant 0 : offset
+  %word_halves = buffer.view %wide[%origin] : buffer -> view<16xi16>
+  %fields = buffer.view %short[%origin] : buffer -> view<20xi16>
+  %bound = view.load %fields[19] : view<20xi16> -> i16
+  %mask = scalar.constant 3 : i16
+  %active = scalar.andi %bound, %mask : i16
+  %count = index.cast %active : i16 to index
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %fields_per_word = index.constant 4 : index
+  %short_header = index.constant 2 : index
+  %flip = scalar.constant 1 : i16
+  scf.for %i = [%begin to %count step %step] {
+    %next = index.add %i, %step : index
+    %start = index.mul %next, %fields_per_word : index
+    scf.for %lane = [%begin to %fields_per_word step %step] {
+      %position = index.add %start, %lane : index
+      %old = view.load %word_halves[%position] : view<16xi16> -> i16
+      %changed = scalar.xori %old, %flip : i16
+      view.store %changed, %word_halves[%position] : i16, view<16xi16>
+    }
+    %field = index.add %start, %short_header : index
+    %before = view.load %fields[%field] : view<20xi16> -> i16
+    %increment = scalar.constant 3 : i16
+    %after = scalar.addi %before, %increment : i16
+    view.store %after, %fields[%field] : i16, view<20xi16>
+  }
+  func.return
+}
+
+check.scenario @update_overlapping_fields {
+  // Each short write reaches the next wide field.
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %storage = check.generate.iota offset(2) step(1) : tensor<32xi16>
+    %wide = check.tensor.view %storage offset(8) : tensor<32xi16> -> tensor<16xi16>
+    %short = check.tensor.view %storage offset(12) : tensor<32xi16> -> tensor<20xi16>
+    check.compare<@staged_fields, @update_fields>(%wide, %short) : (tensor<16xi16>, tensor<20xi16>) -> () {
+      check.expect.bitwise actual(%storage) expected(%storage) : tensor<32xi16>
+    }
+  }
+  // The wide fields extend past the end of the short record.
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %storage = check.generate.iota offset(2) step(1) : tensor<32xi16>
+    %wide = check.tensor.view %storage offset(16) : tensor<32xi16> -> tensor<16xi16>
+    %short = check.tensor.view %storage offset(4) : tensor<32xi16> -> tensor<20xi16>
+    check.compare<@staged_fields, @update_fields>(%wide, %short) : (tensor<16xi16>, tensor<20xi16>) -> () {
+      check.expect.bitwise actual(%storage) expected(%storage) : tensor<32xi16>
+    }
+  }
+  // Only the last wide word overlaps. Positioning and restoring the wide
+  // record both move bytes across part of its original slot.
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %storage = check.generate.iota offset(0) step(1) : tensor<36xi16>
+    %wide = check.tensor.view %storage offset(8) : tensor<36xi16> -> tensor<16xi16>
+    %short = check.tensor.view %storage offset(24) : tensor<36xi16> -> tensor<20xi16>
+    check.compare<@staged_fields, @update_fields>(%wide, %short) : (tensor<16xi16>, tensor<20xi16>) -> () {
+      check.expect.bitwise actual(%storage) expected(%storage) : tensor<36xi16>
+    }
+  }
+  // Identical binding origins, with a zero trip count.
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %storage = check.generate.iota offset(1) step(1) : tensor<32xi16>
+    %wide = check.tensor.view %storage offset(8) : tensor<32xi16> -> tensor<16xi16>
+    %short = check.tensor.view %storage offset(8) : tensor<32xi16> -> tensor<20xi16>
+    check.compare<@staged_fields, @update_fields>(%wide, %short) : (tensor<16xi16>, tensor<20xi16>) -> () {
+      check.expect.bitwise actual(%storage) expected(%storage) : tensor<32xi16>
+    }
+  }
+  check.return
+}

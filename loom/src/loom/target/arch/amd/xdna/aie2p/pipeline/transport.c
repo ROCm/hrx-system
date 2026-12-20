@@ -1124,6 +1124,22 @@ static iree_status_t loom_aie2p_native_reserve_transfer_bindings(
     }
     loom_aie2p_native_worker_t* owner =
         &context->workers[context->execution.workers[context->core_engines[i]]];
+    for (uint16_t j = 0;
+         iree_status_is_ok(status) && j < worker->storage.binding_count; ++j) {
+      loom_xdna_worker_capture_t* capture = &worker->storage.accesses[j];
+      const loom_aie2p_native_relocation_t* relocation;
+      status = loom_aie2p_native_reserve_binding(context, owner,
+                                                 capture->binding, &relocation);
+      if (iree_status_is_ok(status)) {
+        capture->address = relocation->load_address;
+        // A binding used only for its address needs a mapping. Preserve
+        // the actual permissions for bindings already used by transfers.
+        if (!context->bindings[capture->binding].access) {
+          context->bindings[capture->binding].access =
+              LOOM_AIE2P_ARRAY_BINDING_ACCESS_READ;
+        }
+      }
+    }
     for (loom_aie2p_native_transfer_t* transfer = worker->transfers;
          iree_status_is_ok(status) && transfer; transfer = transfer->next) {
       if (!transfer->shim_descriptor->address_dynamic &&

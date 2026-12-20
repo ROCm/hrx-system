@@ -2149,6 +2149,35 @@ func.def @extract_wide_integer_literal() -> (i32) {
 
 // RUN: pass canonicalize
 
+// Only the projected lanes of these comparisons are needed. Signedness,
+// unordered operands, and rounding to the declared type still apply.
+func.def @extract_wide_comparisons() -> (i1, i1, i1, i1) {
+  %integers = vector.constanti [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, -1, 17] : vector<2x9xi8>
+  %limit = vector.splati 1 : vector<2x9xi8>
+  %signed = vector.cmpi slt, %integers, %limit : vector<2x9xi8> -> vector<2x9xi1>
+  %unsigned = vector.cmpi ult, %integers, %limit : vector<2x9xi8> -> vector<2x9xi1>
+  %negative = vector.extract %signed[1, 7] : vector<2x9xi1> -> i1
+  %below = vector.extract %unsigned[1, 7] : vector<2x9xi1> -> i1
+  %floats = vector.constantf [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, nan, 1.001953125] : vector<17xbf16>
+  %unit = vector.splatf 1.0 : vector<17xbf16>
+  %equal = vector.cmpf oeq, %unit, %floats : vector<17xbf16> -> vector<17xi1>
+  %unordered = vector.extract %equal[15] : vector<17xi1> -> i1
+  %rounded = vector.extract %equal[16] : vector<17xi1> -> i1
+  func.return %negative, %below, %unordered, %rounded : i1, i1, i1, i1
+}
+// ----
+func.def @extract_wide_comparisons() -> (i1, i1, i1, i1) {
+  %negative = scalar.constant true : i1
+  %below = scalar.constant false : i1
+  %unordered = scalar.constant false : i1
+  %rounded = scalar.constant true : i1
+  func.return %negative, %below, %unordered, %rounded : i1, i1, i1, i1
+}
+
+// ====
+
+// RUN: pass canonicalize
+
 // Partial extraction slices the row-major literal without scalar expansion.
 func.def @extract_floating_literal_slice() -> (vector<2xf16>) {
   %value = vector.constantf [1.0, 2.0, 3.0, 4.0] : vector<2x2xf16>

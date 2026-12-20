@@ -32,6 +32,11 @@ point after all required programs are installed. The group joins before the
 next instruction. Within an invocation, each tile retains its program until
 a run replaces it. Every invocation installs its first program on each tile.
 
+Between program.run and its FIFOs, program.address specifies an eight-byte
+slot in the core's reserved SRAM. After any DMA task writer finishes, each
+run initializes the slot with the original binding address, low word first.
+No bytes of the binding are read or written.
+
 column.begin through column.end declares independent column sequences. Within
 the region, each controller finishes its own transfers and workers in order.
 A column may start its next group while another column is still running.
@@ -328,6 +333,7 @@ AIE4_ARRAY_DESCRIPTOR_SET = DescriptorSet(
         _operation("fifo.drain.indexed", _RECORD, _SELECTED),
         _operation("column.begin", ()),
         _operation("column.end", ()),
+        _operation("program.address", ("binding", "tile_offset")),
     ),
     requires_explicit_asm_surface=True,
 )

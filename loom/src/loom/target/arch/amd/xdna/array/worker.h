@@ -14,34 +14,40 @@
 extern "C" {
 #endif
 
-// One buffer or view formal bound to a pipeline-owned local allocation.
+// One worker formal supplied from the core's local address space.
 typedef struct loom_xdna_worker_capture_t {
   // Worker entry argument whose uses consume this address.
   loom_value_id_t argument;
-  // Allocation base load address as seen by this worker.
+  // Core load address, or zero until the controller places an address slot.
   uint32_t address;
-  // View displacement from the allocation base, or zero for buffer captures.
-  uint32_t byte_offset;
+  union {
+    // View displacement from the allocation base, or zero for buffer captures.
+    uint32_t byte_offset;
+    // Invocation binding whose original address occupies this local slot.
+    uint32_t binding;
+  };
 } loom_xdna_worker_capture_t;
 
 typedef struct loom_xdna_worker_storage_t {
-  // Pass-owned captures grouped by their allocation's load address.
+  // Address captures grouped by binding, then local captures grouped by base.
   loom_xdna_worker_capture_t* accesses;
   // Number of captures requiring a core address.
-  iree_host_size_t count;
+  uint16_t count;
+  // Leading native binding addresses, placed by the controller.
+  uint16_t binding_count;
 } loom_xdna_worker_storage_t;
 
 // Diagnoses an authored worker requirement that the realization cannot meet.
 iree_status_t loom_xdna_worker_reject(loom_pass_t* pass, const loom_op_t* op,
                                       iree_string_view_t requirement);
 
-// Resolve each pipeline-owned storage argument through the assigned core's
-// load windows. The allocation and view offset remain separate.
+// Resolves resident storage through the assigned core's load windows and
+// identifies full-width captures of invocation binding addresses from |entry|.
 iree_status_t loom_xdna_worker_select_storage(
     loom_pass_t* pass, const loom_module_t* module,
     const loom_xdna_array_family_t* family,
     const loom_pipeline_realization_inventory_t* inventory,
-    loom_xdna_tile_coordinate_t tile,
+    loom_xdna_tile_coordinate_t tile, const loom_block_t* entry,
     const loom_pipeline_invocation_t* invocation,
     const loom_pipeline_worker_t* source, loom_xdna_worker_storage_t* storage,
     bool* out_valid);

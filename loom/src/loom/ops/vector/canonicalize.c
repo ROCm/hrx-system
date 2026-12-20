@@ -845,7 +845,41 @@ static iree_status_t loom_vector_canonicalize_iota(loom_op_t* op,
   return iree_ok_status();
 }
 
-static iree_status_t loom_vector_canonicalize_extract_from_iota(
+// A wide mask need not have per-lane facts for a single selected comparison
+// to be known. Read each dense literal at that coordinate or reuse a uniform
+// operand's element facts. Use the same proof as a scalar comparison.
+static bool loom_vector_compare_lane(const loom_rewriter_t* rewriter,
+                                     const loom_op_t* op, iree_host_size_t lane,
+                                     bool* out_result) {
+  const loom_value_id_t* operands = loom_op_const_operands(op);
+  const loom_scalar_type_t element = loom_type_element_type(
+      loom_module_value_type(rewriter->module, operands[0]));
+  loom_value_facts_t facts[2];
+  for (size_t i = 0; i < IREE_ARRAYSIZE(facts); ++i) {
+    const loom_op_t* producer =
+        loom_rewriter_value_defining_op(rewriter, operands[i]);
+    if (producer && (loom_vector_constanti_isa(producer) ||
+                     loom_vector_constantf_isa(producer))) {
+      facts[i] = loom_vector_dense_literal_lane(producer, element, lane);
+    } else {
+      loom_value_fact_uniform_element_t uniform;
+      if (!loom_value_facts_query_uniform_element(
+              &rewriter->fact_table->context,
+              loom_rewriter_value_facts(rewriter, operands[i]), &uniform)) {
+        return false;
+      }
+      facts[i] = uniform.element;
+    }
+  }
+  return loom_vector_cmpi_isa(op) ? loom_scalar_cmpi_result_from_facts(
+                                        element, loom_vector_cmpi_predicate(op),
+                                        &facts[0], &facts[1], out_result)
+                                  : loom_scalar_cmpf_result_from_facts(
+                                        element, loom_vector_cmpf_predicate(op),
+                                        &facts[0], &facts[1], out_result);
+}
+
+static iree_status_t loom_vector_canonicalize_scalar_projection(
     loom_op_t* op, loom_rewriter_t* rewriter, loom_op_t* source_def_op,
     loom_type_t source_type, loom_type_t result_type, bool* out_changed) {
   *out_changed = false;
@@ -857,16 +891,19 @@ static iree_status_t loom_vector_canonicalize_extract_from_iota(
   if (static_indices.count != loom_type_rank(source_type)) {
     return iree_ok_status();
   }
-  for (uint16_t i = 0; i < static_indices.count; ++i) {
-    if (static_indices.i64_array[i] < 0 ||
-        static_indices.i64_array[i] == INT64_MIN) {
-      return iree_ok_status();
-    }
-  }
-
   iree_host_size_t lane = 0;
   if (!loom_vector_static_ordinal_from_indices(
           source_type, static_indices.i64_array, &lane)) {
+    return iree_ok_status();
+  }
+
+  if (!loom_vector_iota_isa(source_def_op)) {
+    bool value;
+    if (loom_vector_compare_lane(rewriter, source_def_op, lane, &value)) {
+      IREE_RETURN_IF_ERROR(loom_vector_replace_single_result_with_scalar_i64(
+          op, rewriter, value, result_type));
+      *out_changed = true;
+    }
     return iree_ok_status();
   }
 
@@ -963,8 +1000,10 @@ static iree_status_t loom_vector_canonicalize_extract(loom_op_t* op,
     *out_changed = true;
     return iree_ok_status();
   }
-  if (loom_vector_iota_isa(source_def_op)) {
-    return loom_vector_canonicalize_extract_from_iota(
+  if (loom_vector_iota_isa(source_def_op) ||
+      loom_vector_cmpi_isa(source_def_op) ||
+      loom_vector_cmpf_isa(source_def_op)) {
+    return loom_vector_canonicalize_scalar_projection(
         op, rewriter, source_def_op, source_type, result_type, out_changed);
   }
   if (loom_vector_load_isa(source_def_op) &&

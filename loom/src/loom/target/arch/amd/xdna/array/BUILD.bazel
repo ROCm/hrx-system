@@ -108,7 +108,11 @@ loom_cc_test(
 
 loom_cc_library(
     name = "kernel_realization",
-    srcs = ["kernel_realization.c"],
+    srcs = [
+        "kernel_binding.c",
+        "kernel_binding.h",
+        "kernel_realization.c",
+    ],
     hdrs = ["kernel_realization.h"],
     visibility = ["//visibility:public"],
     deps = [
@@ -126,6 +130,8 @@ loom_cc_library(
         "//loom/src/loom/ops/index",
         "//loom/src/loom/ops/kernel",
         "//loom/src/loom/ops/pipeline",
+        "//loom/src/loom/ops/scalar",
+        "//loom/src/loom/ops/scf",
         "//loom/src/loom/ops/vector",
         "//loom/src/loom/ops/view",
         "//loom/src/loom/pass:types",
@@ -238,6 +244,8 @@ loom_cc_library(
         "//loom/src/loom/ops/index",
         "//loom/src/loom/ops/low",
         "//loom/src/loom/ops/scf",
+        "//loom/src/loom/ops/vector",
+        "//loom/src/loom/ops/view",
         "//loom/src/loom/target/arch/amd/xdna:error_defs",
         "//loom/src/loom/transforms/pipeline:realization",
         "//loom/src/loom/util:adaptive_sort",

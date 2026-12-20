@@ -1738,6 +1738,11 @@ TEST_F(ControllerTest, RejectsInvalidTransfersAndCoreReferences) {
            "program.run 0, 0, 2",
            "program.run @invalid, 0, 1",
            "program.run @invalid, 0, 2",
+           "program.address 0, 0",
+           "program.run @tile, 0, 2 {storage_bytes = 16}\nprogram.address 1, 0",
+           "program.run @tile, 0, 2 {storage_bytes = 16}\nprogram.address 0, 4",
+           "program.run @tile, 0, 2 {storage_bytes = 16}\nprogram.address 0, "
+           "16",
            "program.group 0",
            "program.group 4294967295",
            "program.group 2\nprogram.run @tile, 0, 2",
@@ -1852,6 +1857,64 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @tile() asm 
   }
 }
 
+std::string LoadTaskList(uint32_t records, uint32_t field, uint32_t width,
+                         uint32_t scratch = 0) {
+  return "fifo.load.list 0, 0, 0, 16 {capacity = 1, free_lock = 0, "
+         "tile_stride = 16, binding_stride = 0, period = 1, records = " +
+         std::to_string(records) +
+         ", value_column = 0, value_row = 3, value_extent = 512, "
+         "value_step = 1, value_count = 0, value_unit = 0, value_limit = 0, "
+         "value_limit_stride = 0, value_stride = 8, value_offset = " +
+         std::to_string(field) + ", value_width = " + std::to_string(width) +
+         ", value_program = @writer, via_offset = " + std::to_string(scratch) +
+         "}\n";
+}
+
+// The task writer borrows the last bytes of a selector core's SRAM.
+// Both runs of the consumer need those bytes, even when its code is resident.
+TEST_F(ControllerTest, RestoresBindingAddressesAfterTaskWriterAndOnReuse) {
+  const uint32_t capacity =
+      loom_xdna_array_tile_facts(&loom_aie4_partitions[2], {0, 3})
+          ->memory.local_capacity;
+  const std::string run =
+      "program.run @tile, 0, 3 {storage_bytes = " + std::to_string(capacity) +
+      "}\n";
+  const std::string slot = ", " + std::to_string(capacity - 8) + "\n";
+  const std::string source =
+      std::string(kTarget) + "@read() asm {\n" + run + "program.address 1" +
+      slot + LoadTaskList(4, 4, 4) + run + "program.address 2" + slot + R"(
+  return
+}
+aie4.target<core> @core
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @writer() asm {
+  return
+}
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @tile() asm {
+  return
+}
+)";
+  ModulePtr module;
+  IREE_ASSERT_OK(ParseModule(iree_make_cstring_view(source.c_str()), &module));
+  bool emitted = false;
+  IREE_ASSERT_OK(
+      Compile(module.get(), {}, nullptr, iree_allocator_system(), &emitted));
+  ASSERT_TRUE(emitted);
+  const auto target = iree_hal_amd_xdna_image_target_aie4(3, 6);
+  IREE_ASSERT_OK(iree_hal_amd_xdna_image_allocate(
+      artifact_.contents, &target, iree_allocator_system(), &image_));
+  const auto* tables = iree_hal_amd_xdna_image_tables(image_);
+  const auto& entry = tables->entries[0];
+  ASSERT_EQ(entry.dynamic_relocation_count, 3u);
+  const auto* fields = &tables->relocations[entry.first_dynamic_relocation];
+  EXPECT_EQ(fields[0].kind, IREE_XDNA_ELF_RELOCATION_KIND_SHIM_ADDRESS_57);
+  EXPECT_EQ(fields[0].source_ordinal, 0u);
+  for (uint32_t i : {1u, 2u}) {
+    EXPECT_EQ(fields[i].kind,
+              IREE_XDNA_ELF_RELOCATION_KIND_CONTROLLER_ADDRESS_64);
+    EXPECT_EQ(fields[i].source_ordinal, i);
+  }
+}
+
 TEST_F(ControllerTest, RejectsUnrepresentableOrConflictingFifos) {
   const std::string run = "program.run @tile, 0, 2\n";
   const auto load = [](uint32_t free_lock, uint32_t slots = 2,
@@ -1930,29 +1993,17 @@ TEST_F(ControllerTest, RejectsUnrepresentableOrConflictingFifos) {
       run +
       "fifo.load 0, 16, 0, 16 {capacity = 1, free_lock = 0, "
       "records = 24, period = 4, tile_stride = 16, binding_stride = 16, ";
-  const auto list = [](uint32_t records, uint32_t field, uint32_t width,
-                       uint32_t scratch = 0) {
-    return "fifo.load.list 0, 0, 0, 16 {capacity = 1, free_lock = 0, "
-           "tile_stride = 16, binding_stride = 0, period = 1, records = " +
-           std::to_string(records) +
-           ", value_column = 0, value_row = 3, value_extent = 512, "
-           "value_step = 1, value_count = 0, value_unit = 0, value_limit = 0, "
-           "value_limit_stride = 0, value_stride = 8, value_offset = " +
-           std::to_string(field) + ", value_width = " + std::to_string(width) +
-           ", value_program = @writer, via_offset = " +
-           std::to_string(scratch) + "}\n";
-  };
   for (const auto& schedule : {
-           run + list(4093, 4, 4),    // No room for all four terminal tasks.
-           run + list(1, 2, 4),       // Unaligned selector.
-           run + list(2, 4, 2),       // No half-word selector.
-           run + list(2, 130996, 8),  // Last displacement overlaps arguments.
-           run + list(4, 4, 4, 3145536),  // Token word lies past column SRAM.
+           run + LoadTaskList(4093, 4, 4),    // Four terminal tasks must fit.
+           run + LoadTaskList(1, 2, 4),       // Unaligned selector.
+           run + LoadTaskList(2, 4, 2),       // No half-word selector.
+           run + LoadTaskList(2, 130996, 8),  // Selector overlaps arguments.
+           run + LoadTaskList(4, 4, 4, 3145536),  // Token past column SRAM.
            // Four packed tasks and four terminals occupy bytes [0,192).
            // Their completion word conflicts even if no payload overlaps.
-           pair + list(4, 4, 4) + next + replay(192),
-           pair + replay(192) + next + list(4, 4, 4),
-           pair + list(4, 4, 4) + next + list(4, 4, 4, 192),
+           pair + LoadTaskList(4, 4, 4) + next + replay(192),
+           pair + replay(192) + next + LoadTaskList(4, 4, 4),
+           pair + LoadTaskList(4, 4, 4) + next + LoadTaskList(4, 4, 4, 192),
            run + link,                    // Missing receiving worker.
            pair + next + load(1) + link,  // Overlapping receive credits.
            pair + store + next + link,    // Outgoing engine already occupied.

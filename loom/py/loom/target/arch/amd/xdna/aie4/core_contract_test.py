@@ -148,6 +148,38 @@ def test_static_predicate_views_cover_every_live_window() -> None:
         assert joins[size] == (1 << size) - 2, size
 
 
+def test_predicate_lanes_cover_static_and_dynamic_indices() -> None:
+    for operation, field in (
+        (vector.vector_extract, "source"),
+        (vector.vector_insert, "dest"),
+    ):
+        coverage = {size: set() for size in range(1, 129)}
+        for rule in AIE4_CORE_CONTRACT_FRAGMENT.cases:
+            if rule.source_op is not operation:
+                continue
+            shapes = [g.type_pattern for g in rule.guards if g.field == field]
+            if not shapes or "i1" not in shapes[0].elements:
+                continue
+            first, last = shapes[0].count_range
+            (indices,) = (
+                g for g in rule.guards if g.kind is GuardKind.OPERAND_SEGMENT_COUNT
+            )
+            for size in range(first, last + 1):
+                if indices.count:
+                    lanes = {None}
+                else:
+                    (slot,) = (
+                        g
+                        for g in rule.guards
+                        if g.kind is GuardKind.I64_ARRAY_ELEMENT_RANGE
+                    )
+                    lanes = set(range(slot.minimum, min(size, slot.maximum + 1)))
+                assert coverage[size].isdisjoint(lanes)
+                coverage[size].update(lanes)
+        for size, lanes in coverage.items():
+            assert lanes == {None, *range(size)}
+
+
 def _conversion_shapes(operation) -> set[tuple[str, str, int]]:
     coverage = set()
     for rule in AIE4_CORE_CONTRACT_FRAGMENT.cases:

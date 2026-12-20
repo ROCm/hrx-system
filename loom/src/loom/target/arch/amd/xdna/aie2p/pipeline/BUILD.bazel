@@ -520,6 +520,7 @@ loom_cc_test(
         "//loom/src/loom/ops/index",
         "//loom/src/loom/pass:types",
         "//loom/src/loom/target/arch/amd/xdna/array:invocation",
+        "//loom/src/loom/target/arch/amd/xdna/array:worker",
         "//loom/src/loom/util:fact_table_api",
         "//runtime/src/iree/testing:gtest",
         "//runtime/src/iree/testing:gtest_main",

@@ -15,6 +15,7 @@
 #include "loom/ops/type_registry.h"
 #include "loom/pass/types.h"
 #include "loom/target/arch/amd/xdna/array/invocation.h"
+#include "loom/target/arch/amd/xdna/array/worker.h"
 #include "loom/util/fact_extensions.h"
 
 namespace {
@@ -190,8 +191,10 @@ class NativeStorageTest : public ::testing::Test {
 
   void Select() {
     bool valid = false;
-    IREE_ASSERT_OK(loom_aie2p_native_select_storage_accesses(
-        &context_, &invocation_, &source_, &worker_, &valid));
+    IREE_ASSERT_OK(loom_xdna_worker_select_storage(
+        &pass_, module_, context_.family, &context_.inventory,
+        consumer_.coordinate, /*entry=*/nullptr, &invocation_, &source_,
+        &worker_.storage, &valid));
     ASSERT_TRUE(valid);
     ASSERT_EQ(worker_.storage.count, 4u);
   }

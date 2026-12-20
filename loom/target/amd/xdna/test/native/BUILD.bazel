@@ -89,6 +89,7 @@ _VM_REFERENCE_COMPATIBLE_WITH = loom_config_compatible_with([
         "packed_float_remainder",
         "scalar_conversion",
         "segmented_streams",
+        "staged_bindings",
         "strided_records",
         "vector_lanes",
         "vector_slices",

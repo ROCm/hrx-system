@@ -31,7 +31,8 @@ func.def @tiled_channel_load_f32(%input: buffer, %row: index, %lane: index) -> (
   func.return %result : f32
 }
 
-func.def @tiled_channel_observations(%integer_input: buffer, %float_input: buffer, %output: buffer) {
+func.def @tiled_channel_observations(%integer_buffer: buffer, %float_buffer: buffer, %output_buffer: buffer) {
+  %integer_input, %float_input, %output = buffer.assume.noalias %integer_buffer, %float_buffer, %output_buffer : buffer, buffer, buffer
   %begin = index.constant 0 : index
   %end = index.constant 256 : index
   %step = index.constant 1 : index

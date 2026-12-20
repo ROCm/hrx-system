@@ -60,3 +60,70 @@ check.scenario @reload_addresses {
   }
   check.return
 }
+
+// The worker observes two caller addresses without fetching either payload.
+// Both representations of the second address share a single relocated slot.
+pipeline.def<kernel> public retain @adjacent_words() run(%left: buffer, %right: buffer, %output_arg: buffer) {
+  %output = buffer.assume.alignment %output_arg {minimum_alignment = 4} : buffer
+  %left_address = buffer.to_address %left : i64
+  %right_address = buffer.to_address %right : i64
+  %right_words = buffer.to_address %right : vector<2xi32>
+  %memory = pipeline.memory<workgroup>[0, 2] : pool
+  %origin = index.constant 0 : offset
+  %bytes = index.constant 4 : offset
+  %capacity = index.constant 1 : index
+  %storage = buffer.alloca<workgroup> pool(%memory) align(4) %bytes : buffer
+  %slots = buffer.view %storage[%origin] : buffer -> view<1x1xi32>
+  %results = channel.bind<fifo> %slots, %capacity : view<1x1xi32>, index -> channel<tile<1xi32>>
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+    %packed = vector.bitcast %right_words : vector<2xi32> to vector<1xi64>
+    %address = vector.extract %packed[0] : vector<1xi64> -> i64
+    %same = scalar.cmpi eq, %address, %right_address : i64
+    %word_bytes = scalar.constant 4 : i64
+    %next = scalar.addi %left_address, %word_bytes : i64
+    %adjacent = scalar.cmpi eq, %next, %right_address : i64
+    %match = scalar.andi %same, %adjacent : i1
+    %value = scalar.extui %match : i1 to i32
+    %writer, %slot = channel.reserve %results : channel<tile<1xi32>> -> (write<tile<1xi32>>, view<1xi32>)
+    view.store %value, %slot[0] : i32, view<1xi32>
+    channel.publish %writer : write<tile<1xi32>>
+  }
+  pipeline.strand workers([0, 3], [1, 1], [1, 1]) {
+    %destination = buffer.view %output[%origin] : buffer -> view<1xi32>
+    %reader, %slot = channel.acquire %results : channel<tile<1xi32>> -> (read<tile<1xi32>>, view<1xi32>)
+    %store = kernel.async.copy %slot to %destination {cache_scope = workgroup, cache_temporal = regular, direction = workgroup_to_global} : view<1xi32> to view<1xi32> -> kernel.async.token
+    %stored = kernel.async.group %store : kernel.async.token -> kernel.async.group
+    kernel.async.wait %stored {newer_groups = 0} : kernel.async.group
+    channel.release %reader : read<tile<1xi32>>
+  }
+}
+
+func.def @adjacent_reference(%left: buffer, %right: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %word = index.constant 4 : offset
+  %adjacent = buffer.compare.address eq, %left[%word], %right[%origin]
+  %value = scalar.extui %adjacent : i1 to i32
+  %destination = buffer.view %output[%origin] : buffer -> view<1xi32>
+  view.store %value, %destination[0] : i32, view<1xi32>
+  func.return
+}
+
+check.scenario @rebind_worker_addresses {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %storage = check.generate.fill value(0) : tensor<3xi32>
+    %first = check.tensor.view %storage offset(0) : tensor<3xi32> -> tensor<2xi32>
+    %second = check.tensor.view %storage offset(4) : tensor<3xi32> -> tensor<2xi32>
+    %result = check.generate.fill value(-1) : tensor<1xi32>
+    check.compare<@adjacent_words, @adjacent_reference>(%first, %second, %result) : (tensor<2xi32>, tensor<2xi32>, tensor<1xi32>) -> () {
+      check.expect.bitwise actual(%result) expected(%result) : tensor<1xi32>
+    }
+  }
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %storage = check.generate.fill value(0) : tensor<2xi32>
+    %result = check.generate.fill value(-1) : tensor<1xi32>
+    check.compare<@adjacent_words, @adjacent_reference>(%storage, %storage, %result) : (tensor<2xi32>, tensor<2xi32>, tensor<1xi32>) -> () {
+      check.expect.bitwise actual(%result) expected(%result) : tensor<1xi32>
+    }
+  }
+  check.return
+}

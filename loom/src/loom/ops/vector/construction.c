@@ -162,6 +162,16 @@ static bool loom_vector_is_dense_constructor(const loom_op_t* op) {
          loom_vector_constantf_isa(op);
 }
 
+loom_value_facts_t loom_vector_dense_literal_lane(const loom_op_t* literal,
+                                                  loom_scalar_type_t element,
+                                                  iree_host_size_t lane) {
+  return loom_vector_constanti_isa(literal)
+             ? loom_value_facts_exact_i64(
+                   loom_vector_constanti_values(literal).i64_array[lane])
+             : loom_value_facts_exact_float(
+                   element, loom_vector_constantf_values(literal).values[lane]);
+}
+
 // A leading extraction and a contiguous slice select a single row-major
 // interval in the original constructor. Project the operands directly so
 // the complete aggregate never needs a register of its own.
@@ -208,13 +218,7 @@ static iree_status_t loom_vector_project_constructor(
           loom_vector_from_elements_elements(source_def_op).values[offset];
     } else {
       const loom_value_facts_t facts =
-          loom_vector_constanti_isa(source_def_op)
-              ? loom_value_facts_exact_i64(
-                    loom_vector_constanti_values(source_def_op)
-                        .i64_array[offset])
-              : loom_value_facts_exact_float(
-                    element,
-                    loom_vector_constantf_values(source_def_op).values[offset]);
+          loom_vector_dense_literal_lane(source_def_op, element, offset);
       IREE_RETURN_IF_ERROR(loom_rewriter_build_constant(
           rewriter, facts, lane_type, op->location, &replacement));
     }
