@@ -62,6 +62,11 @@ class MemoryTestEnvironment : public ::testing::Environment {
         status = loom_runtime_device_group_create_pool(
             group, {IREE_SV("pool"), 1}, &pool_options, &pool);
       }
+      if (iree_status_is_ok(status)) {
+        const loom_runtime_pool_options_t fixed_options = {};
+        status = loom_runtime_device_group_create_pool(
+            group, {IREE_SV("fixed"), 1}, &fixed_options, &fixed);
+      }
     }
     iree_hal_driver_release(driver);
     loom_runtime_host_release(host);
@@ -80,6 +85,8 @@ class MemoryTestEnvironment : public ::testing::Environment {
   loom_runtime::testing::NativeAllocator native;
   // One native device shared by all cases; pools and reservations are per case.
   loom_runtime_device_group_t* group = nullptr;
+  // Fixed storage registered alongside the shared elastic pool.
+  loom_runtime_pool_t* fixed = nullptr;
 };
 
 extern MemoryTestEnvironment* const memory_test_environment;
