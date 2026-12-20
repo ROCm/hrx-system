@@ -531,6 +531,15 @@ static bool loom_aie2p_native_select_autonomous_transfer(
   uint32_t bytes = (uint32_t)request->transferred_byte_count;
   uint32_t step = (uint32_t)external_stride;
   uint32_t count = (uint32_t)transport->repetitions;
+  const uint32_t local_count = channel->replay.record_count
+                                   ? count / channel->replay.record_count
+                                   : count;
+  // Fully queued tasks still acquire each live FIFO credit. A longer
+  // sequence needs a reader that can issue refills before it returns.
+  if (ingress && local_count > loom_xdna_dma_queued_repetitions(local_dma) &&
+      !loom_aie2p_native_cursor_has_bounded_owner(realization, peer)) {
+    return false;
+  }
   uint32_t period = (uint32_t)phase->period;
   const loom_pipeline_transport_window_t* window = phase->window;
   if (window) {
@@ -555,10 +564,7 @@ static bool loom_aie2p_native_select_autonomous_transfer(
           &worker->repetition.shim_repetitions)) {
     return false;
   }
-  worker->repetition.count = (uint32_t)transport->repetitions;
-  if (channel->replay.record_count) {
-    worker->repetition.count /= channel->replay.record_count;
-  }
+  worker->repetition.count = local_count;
   worker->repetition.external_byte_offset = (uint32_t)begin;
   return true;
 }
@@ -729,8 +735,9 @@ static iree_status_t loom_aie2p_native_select(
         loom_aie2p_native_cursor_bind(
             cursor, channel->source->capacity, (uint32_t)i,
             source->completion.actions[j].maximum_admissions,
-            loom_cfg_execution_count_is_exact(&source->execution_counts,
-                                              op->parent_block->region_index),
+            loom_cfg_execution_count_on_return(
+                &source->execution_counts, op->parent_block->region_index) !=
+                UINT64_MAX,
             imported);
       }
     }

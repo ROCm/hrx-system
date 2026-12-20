@@ -230,3 +230,55 @@ pipeline.def<kernel> public retain target(@array) @split_link() run() {
     channel.release %read : read<tile<1xi32>>
   }
 }
+
+// ====
+
+// RUN: emit source-low @short_link target=amd.xdna.aie4:1x6 output=none
+
+// The link and sender exchange 2^32-1 records. A receiver that asks for
+// one more record would block. Saturating to 32 bits hides the mismatch.
+pipeline.def<kernel> public @short_link() run() {
+  %first = pipeline.memory<workgroup>[0, 2] : pool
+  %second = pipeline.memory<workgroup>[0, 3] : pool
+  %origin = index.constant 0 : offset
+  %word = index.constant 4 : offset
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %rows = index.constant 65535 : index
+  %columns = index.constant 65537 : index
+  %side = index.constant 65536 : index
+  %a = buffer.alloca<workgroup> pool(%first) align(4) %word : buffer
+  %b = buffer.alloca<workgroup> pool(%second) align(4) %word : buffer
+  %out = buffer.view %a[%origin] : buffer -> view<1x1xi32>
+  %in = buffer.view %b[%origin] : buffer -> view<1x1xi32>
+  %sender = channel.bind<fifo> %out, %step : view<1x1xi32>, index -> channel<tile<1xi32>>
+  %receiver = channel.bind<fifo> %in, %step : view<1x1xi32>, index -> channel<tile<1xi32>>
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+    scf.for %row = [%begin to %rows step %step] {
+      scf.for %column = [%begin to %columns step %step] {
+        %write, %to = channel.reserve %sender : channel<tile<1xi32>> -> (write<tile<1xi32>>, view<1xi32>)
+        %value = index.cast %column : index to i32
+        view.store %value, %to[0] : i32, view<1xi32>
+        channel.publish %write : write<tile<1xi32>>
+      }
+    }
+  }
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+    scf.for %row = [%begin to %rows step %step] {
+      scf.for %column = [%begin to %columns step %step] {
+        %read, %from = channel.acquire %sender : channel<tile<1xi32>> -> (read<tile<1xi32>>, view<1xi32>)
+        %write, %to = channel.reserve %receiver : channel<tile<1xi32>> -> (write<tile<1xi32>>, view<1xi32>)
+        channel.copy %read -> %write : read<tile<1xi32>>, write<tile<1xi32>>
+      }
+    }
+  }
+  pipeline.strand workers([0, 3], [1, 1], [1, 1]) {
+    scf.for %row = [%begin to %side step %step] {
+      scf.for %column = [%begin to %side step %step] {
+        // ERROR@+1: XDNA/051 {requirement="the same exact number of DMA records and core admissions"}
+        %read, %from = channel.acquire %receiver : channel<tile<1xi32>> -> (read<tile<1xi32>>, view<1xi32>)
+        channel.release %read : read<tile<1xi32>>
+      }
+    }
+  }
+}

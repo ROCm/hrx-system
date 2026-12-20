@@ -59,7 +59,7 @@ void loom_aie2p_native_finish_cursor_owners(
 
 void loom_aie2p_native_cursor_bind(loom_aie2p_native_cursor_t* cursor,
                                    uint64_t capacity, uint32_t worker,
-                                   uint32_t maximum_admissions, bool site_exact,
+                                   uint64_t maximum_admissions, bool site_exact,
                                    bool imported) {
   const bool shared = cursor->shared || (cursor->worker != UINT32_MAX &&
                                          cursor->worker != worker);
@@ -71,8 +71,8 @@ void loom_aie2p_native_cursor_bind(loom_aie2p_native_cursor_t* cursor,
   *cursor = (loom_aie2p_native_cursor_t){
       .single_site = cursor->worker == UINT32_MAX,
       .worker = worker,
-      .maximum_admissions = maximum_admissions,
-      .exact_admissions = site_exact && maximum_admissions != UINT32_MAX,
+      .maximum_admissions = (uint32_t)iree_min(maximum_admissions, UINT32_MAX),
+      .exact_admissions = site_exact && maximum_admissions < UINT32_MAX,
       .shared = shared,
       .advances =
           capacity > 1 && (maximum_admissions > 1 || shared || imported),

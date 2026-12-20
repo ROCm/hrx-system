@@ -27,18 +27,27 @@ void loom_aie2p_native_finish_cursor_owners(
 
 // Accumulates core admission bounds and ownership for one read/write cursor.
 // Imported channels preserve their position beyond the current worker call.
-// site_exact describes this admission site's execution count; every site must
+// site_exact describes this site's count on worker return. Every site must
 // be exact before the endpoint's unsaturated bound can prove completion.
 void loom_aie2p_native_cursor_bind(loom_aie2p_native_cursor_t* cursor,
                                    uint64_t capacity, uint32_t worker,
-                                   uint32_t maximum_admissions, bool site_exact,
+                                   uint64_t maximum_admissions, bool site_exact,
                                    bool imported);
 
-// Whether one worker admits exactly count records through this cursor.
+// Whether one completed worker admits exactly count records on this cursor.
 // Shared cursors retain only a representative worker's bound, so that bound
 // cannot prove completion of the whole endpoint.
 bool loom_aie2p_native_cursor_has_exact_admissions(
     const loom_aie2p_native_cursor_t* cursor, uint64_t count);
+
+// An owner with exact admissions on return can signal progress during
+// execution only if no unbounded loop can delay the next credit indefinitely.
+static inline bool loom_aie2p_native_cursor_has_bounded_owner(
+    const loom_pipeline_realization_t* realization,
+    const loom_aie2p_native_cursor_t* cursor) {
+  return realization->workers[cursor->worker].execution_counts.path !=
+         LOOM_CFG_EXECUTION_PATH_UNBOUNDED;
+}
 
 // Returns the common capture when one admission site at either endpoint
 // belongs to the same construction and executes once for each record.

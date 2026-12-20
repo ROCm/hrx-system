@@ -428,13 +428,13 @@ typedef struct loom_pipeline_worker_t {
   // Structural block order, with loop bodies before their continuations.
   // Conditional alternatives retain structural order, not a promise of visits;
   // execution_counts qualifies which sites have an exact dynamic frequency.
-  // NULL when cyclic control has no bounded loop structure.
+  // NULL for cyclic control without a reducible channel execution model.
   const uint16_t* block_order;
   // Per-block bounds for channel completion, even when part of the CFG is
   // unbounded. NULL when the body has no channel actions.
   const uint64_t* block_execution_bounds;
-  // Retained block multiplicity, including exact reconverged blocks when a
-  // conditional path prevents the complete single-path proof above.
+  // Retained block multiplicity, including visits on return at reconvergence
+  // when an unknown trip count prevents a whole-worker progress proof.
   loom_cfg_execution_counts_t execution_counts;
   // Loop trip bounds retained with execution_counts. A header with an exact
   // positive execution count has an exact trip count. NULL when block counts

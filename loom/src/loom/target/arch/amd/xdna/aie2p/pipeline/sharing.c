@@ -104,6 +104,7 @@ static bool loom_aie2p_native_select_grant_reader(
       reader->worker != UINT32_MAX &&
       loom_aie2p_native_cursor_has_exact_admissions(
           reader, distribution->repetitions) &&
+      loom_aie2p_native_cursor_has_bounded_owner(realization, reader) &&
       realization->invocations.workers[reader->worker].invocation ==
           distribution->invocation &&
       context->workers[reader->worker].execution ==

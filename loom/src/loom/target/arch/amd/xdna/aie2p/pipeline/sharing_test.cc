@@ -69,6 +69,8 @@ class Aie2pSharingTest
     distribution_.receivers = &receiver_;
     distribution_.receiver_count = 1;
     worker_.refills = &refill_;
+    sources_[1].execution_counts.path = LOOM_CFG_EXECUTION_PATH_FIXED;
+    realization_.workers = sources_;
     realization_.invocations.worker_count = 1;
     IREE_ASSERT_OK(loom_xdna_array_route_builder_initialize(
         context_.family, 8, &arena_, &context_.routing));
@@ -137,6 +139,8 @@ class Aie2pSharingTest
   loom_aie2p_native_refill_t refill_ = {};
   // Selected transport and control owner.
   loom_aie2p_native_worker_t worker_ = {};
+  // Source execution bounds for the issuer and optional core receiver.
+  loom_pipeline_worker_t sources_[2] = {};
   // Bound worker inventory consumed by preparation.
   loom_pipeline_realization_t realization_ = {};
 };
@@ -205,6 +209,12 @@ TEST_P(Aie2pSharingTest, ResidentReceiverRequiresExactSameInvocationReturns) {
   reader.maximum_admissions = 1;
   Prepare(false);
   reader.maximum_admissions = 2;
+
+  // Two reads on return cannot promise the next grant while the receiver
+  // is in an unbounded loop.
+  sources_[1].execution_counts.path = LOOM_CFG_EXECUTION_PATH_UNBOUNDED;
+  Prepare(false);
+  sources_[1].execution_counts.path = LOOM_CFG_EXECUTION_PATH_VARIABLE_TRIPS;
 
   // A child may execute a different number of times from this distribution.
   // Only the distribution's own finite receiver can issue its continuation.

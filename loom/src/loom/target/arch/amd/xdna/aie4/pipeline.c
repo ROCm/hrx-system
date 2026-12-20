@@ -845,9 +845,11 @@ static iree_status_t loom_aie4_select_strand(
           IREE_SV("one core endpoint opposite each AIE4 DMA stream"));
     }
     static_actions |= !stream;
+    // Static credits retire at core DONE. The core executes its own loops,
+    // so only the visits per completed invocation determine slot assignment.
     if (core && !stream &&
-        (!loom_cfg_execution_count_is_exact(&worker->execution_counts, block) ||
-         worker->execution_counts.values[block] != 1)) {
+        loom_cfg_execution_count_on_return(&worker->execution_counts, block) !=
+            1) {
       return loom_xdna_worker_reject(
           pass, action->op,
           IREE_SV("one execution of each FIFO action per core invocation"));

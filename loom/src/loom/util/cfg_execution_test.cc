@@ -56,6 +56,32 @@ class CfgExecutionTest : public ::testing::Test {
     return result;
   }
 
+  void ExpectVisitsOnReturn(
+      const std::vector<std::vector<uint16_t>>& successors,
+      const std::vector<uint64_t>& expected) {
+    testing::CfgGraph fixture(successors);
+    loom_cfg_dominance_t dominance;
+    IREE_ASSERT_OK(
+        loom_cfg_dominance_build(fixture.get(), &arena_, &dominance));
+    loom_cfg_loop_nest_t loops;
+    IREE_ASSERT_OK(
+        loom_cfg_loop_nest_build(fixture.get(), &dominance, &arena_, &loops));
+    loom_cfg_control_t control;
+    IREE_ASSERT_OK(loom_cfg_control_build(fixture.get(), &arena_, &control));
+    std::vector<uint64_t> trips(loops.loop_count, UINT64_MAX);
+    std::vector<uint64_t> storage(successors.size());
+    loom_cfg_execution_counts_t counts;
+    IREE_ASSERT_OK(loom_cfg_execution_counts_calculate(
+        &loops, trips.data(), nullptr, &control, &arena_, storage.data(),
+        &counts));
+    ASSERT_EQ(expected.size(), successors.size());
+    for (uint16_t i = 0; i < expected.size(); ++i) {
+      SCOPED_TRACE(i);
+      EXPECT_EQ(loom_cfg_execution_count_on_return(&counts, i), expected[i]);
+      EXPECT_FALSE(loom_cfg_execution_count_is_exact(&counts, i));
+    }
+  }
+
   iree_arena_block_pool_t pool_;
   iree_arena_allocator_t arena_;
 };
@@ -161,11 +187,52 @@ TEST_F(CfgExecutionTest, FiniteVariableLoopPreservesSiblingCounts) {
     EXPECT_EQ(counts.values[i], bounds[i]);
   }
 
-  // An unproven exit cannot promise the later reads will run.
+  // Neither an uncounted clear nor overflow in its outer-loop multiplier
+  // proves progress. A returning worker still drains eight records twice.
+  for (uint64_t bound : {UINT64_MAX, UINT64_MAX / 2 + 1}) {
+    trips[clear] = bound;
+    IREE_ASSERT_OK(loom_cfg_execution_counts_calculate(
+        &loops, trips, nullptr, &control, &arena_, storage, &counts));
+    EXPECT_EQ(counts.path, LOOM_CFG_EXECUTION_PATH_UNBOUNDED);
+    EXPECT_FALSE(loom_cfg_execution_count_is_exact(&counts, 5));
+    EXPECT_EQ(loom_cfg_execution_count_on_return(&counts, 3), UINT64_MAX);
+    EXPECT_EQ(loom_cfg_execution_count_on_return(&counts, 5), 16u);
+    EXPECT_EQ(loom_cfg_execution_count_on_return(&counts, 6), UINT64_MAX);
+    EXPECT_EQ(loom_cfg_execution_count_on_return(&counts, 7), 16u);
+  }
+
+  // A finite variable drain cannot promise eight reads even on return.
   trips[clear] = UINT64_MAX;
+  variable_trips[clear] = false;
+  variable_trips[drain] = true;
   IREE_ASSERT_OK(loom_cfg_execution_counts_calculate(
-      &loops, trips, nullptr, &control, &arena_, storage, &counts));
-  EXPECT_FALSE(loom_cfg_execution_count_is_exact(&counts, 5));
+      &loops, trips, variable_trips, &control, &arena_, storage, &counts));
+  EXPECT_EQ(loom_cfg_execution_count_on_return(&counts, 5), UINT64_MAX);
+  EXPECT_EQ(loom_cfg_execution_count_on_return(&counts, 8), 2u);
+}
+
+TEST_F(CfgExecutionTest, DistinctLoopExitsReconverge) {
+  // The header can leave through 3 and the latch through 4. Both reach 5.
+  ExpectVisitsOnReturn({{1}, {2, 3}, {1, 4}, {5}, {5}, {}},
+                       {1, UINT64_MAX, UINT64_MAX, UINT64_MAX, UINT64_MAX, 1});
+}
+
+TEST_F(CfgExecutionTest, LoopBypassKeepsTheLocalExitConditional) {
+  ExpectVisitsOnReturn({{1, 4}, {2, 3}, {1}, {4}, {}, {4}},
+                       {1, UINT64_MAX, UINT64_MAX, UINT64_MAX, 1, 0});
+}
+
+TEST_F(CfgExecutionTest, ClosedCycleKeepsTheOtherArmConditional) {
+  // Block 2 has one predecessor and no direct control dependence. It can
+  // only reach the closed cycle, so it cannot promise a FIFO visit either.
+  ExpectVisitsOnReturn({{1, 4}, {2}, {3}, {3}, {}},
+                       {1, UINT64_MAX, UINT64_MAX, UINT64_MAX, UINT64_MAX});
+  ExpectVisitsOnReturn({{1}, {1}}, {UINT64_MAX, UINT64_MAX});
+}
+
+TEST_F(CfgExecutionTest, IrreducibleLoopHasNoExecutionModel) {
+  ExpectVisitsOnReturn({{1, 2}, {2, 3}, {1, 3}, {}},
+                       {UINT64_MAX, UINT64_MAX, UINT64_MAX, UINT64_MAX});
 }
 
 TEST_F(CfgExecutionTest, MultiwayLoopHeaderDoesNotCertifyBothBodyPaths) {
@@ -215,6 +282,25 @@ TEST_F(CfgExecutionTest, SinglePathLoopRetainsWholeTransportProof) {
       &loops, trips, variable_trips, nullptr, &arena_, storage, &counts));
   EXPECT_EQ(counts.path, LOOM_CFG_EXECUTION_PATH_VARIABLE_TRIPS);
   EXPECT_EQ(counts.values, nullptr);
+
+  const uint64_t unknown_trips[] = {UINT64_MAX};
+  IREE_ASSERT_OK(loom_cfg_execution_counts_calculate(
+      &loops, unknown_trips, nullptr, nullptr, &arena_, storage, &counts));
+  EXPECT_EQ(counts.values, nullptr);
+
+  // Structured exits need no bitmap. The existing bounds distinguish the
+  // header and body from the one-time entry and continuation.
+  loom_cfg_control_t control;
+  IREE_ASSERT_OK(loom_cfg_control_build(fixture.get(), &arena_, &control));
+  IREE_ASSERT_OK(loom_cfg_execution_counts_calculate(
+      &loops, unknown_trips, nullptr, &control, &arena_, storage, &counts));
+  EXPECT_EQ(counts.path, LOOM_CFG_EXECUTION_PATH_UNBOUNDED);
+  EXPECT_EQ(counts.unmodeled_blocks.bit_count, 0u);
+  EXPECT_EQ(loom_cfg_execution_count_on_return(&counts, 0), 1u);
+  EXPECT_EQ(loom_cfg_execution_count_on_return(&counts, 1), UINT64_MAX);
+  EXPECT_EQ(loom_cfg_execution_count_on_return(&counts, 2), UINT64_MAX);
+  EXPECT_EQ(loom_cfg_execution_count_on_return(&counts, 3), 1u);
+  EXPECT_FALSE(loom_cfg_execution_count_is_exact(&counts, 3));
 }
 
 TEST_F(CfgExecutionTest, UnavailableControlKeepsReachableBlocksConservative) {

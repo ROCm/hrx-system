@@ -753,9 +753,17 @@ static iree_status_t loom_check_test_pipeline_transport_execute(
                 : iree_string_view_empty();
         IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
             &request->result->actual_output,
-            "  %.*s %%%.*s: maximum_admissions=%u\n", (int)name.size, name.data,
-            (int)channel.size, channel.data,
-            workers[i].completion.actions[j].maximum_admissions));
+            "  %.*s %%%.*s: maximum_admissions=", (int)name.size, name.data,
+            (int)channel.size, channel.data));
+        const uint64_t bound =
+            workers[i].completion.actions[j].maximum_admissions;
+        if (bound == UINT64_MAX) {
+          IREE_RETURN_IF_ERROR(iree_string_builder_append_cstring(
+              &request->result->actual_output, "unknown\n"));
+        } else {
+          IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
+              &request->result->actual_output, "%" PRIu64 "\n", bound));
+        }
       }
     }
   }

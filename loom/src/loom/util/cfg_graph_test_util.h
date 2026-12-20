@@ -15,7 +15,7 @@
 
 namespace loom::testing {
 
-// Adjacency, DFS, SCC and entry-reachability fixture for graph-only analyses.
+// Adjacency, SCC and reachability fixture for graph-only analyses.
 // Authored IR and extraction contracts are exercised by loom-check fixtures.
 class CfgGraph {
  public:
@@ -113,6 +113,23 @@ class CfgGraph {
         block.component = component_count - block.component - 1;
       }
     }
+    std::vector<uint16_t> returning;
+    for (uint16_t block : reverse_postorder_) {
+      if (successors[block].empty()) {
+        blocks_[block].can_reach_exit = true;
+        returning.push_back(block);
+      }
+    }
+    for (size_t i = 0; i < returning.size(); ++i) {
+      for (uint32_t edge : incoming[returning[i]]) {
+        uint16_t predecessor = edges_[edge].source_block_index;
+        if (blocks_[predecessor].reachable &&
+            !blocks_[predecessor].can_reach_exit) {
+          blocks_[predecessor].can_reach_exit = true;
+          returning.push_back(predecessor);
+        }
+      }
+    }
     graph_.blocks = blocks_.data();
     graph_.block_count = blocks_.size();
     graph_.edges = edges_.data();
@@ -133,7 +150,7 @@ class CfgGraph {
   const loom_cfg_graph_t* get() const { return &graph_; }
 
  private:
-  // Per-block adjacency and entry reachability.
+  // Per-block adjacency and reachability.
   std::vector<loom_cfg_block_info_t> blocks_;
   // Stable edge identities and source/target ordinals.
   std::vector<loom_cfg_edge_info_t> edges_;

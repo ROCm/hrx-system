@@ -8,6 +8,7 @@
 
 #include <string.h>
 
+#include "iree/base/internal/math.h"
 #include "loom/analysis/view_regions.h"
 #include "loom/ir/types.h"
 #include "loom/ops/channel/ops.h"
@@ -19,7 +20,7 @@ typedef struct loom_channel_completion_endpoint_t {
   // True for the producer's publication frontier; false for reclamation.
   bool producer;
   // Upper bound on admissions over reachable execution paths.
-  uint32_t maximum_admissions;
+  uint64_t maximum_admissions;
 } loom_channel_completion_endpoint_t;
 
 typedef struct loom_channel_completion_record_t {
@@ -197,8 +198,7 @@ static iree_status_t loom_channel_completion_transfer_payload_records(
 static iree_status_t loom_channel_completion_analyze_payload_records(
     const loom_channel_plan_t* plan, const loom_cfg_graph_t* graph,
     const loom_view_region_table_t* view_regions,
-    const uint32_t* action_endpoints,
-    const loom_channel_completion_endpoint_t* endpoints,
+    const loom_channel_completion_action_t* actions,
     loom_channel_payload_record_t* payload_records,
     iree_arena_allocator_t* arena) {
   // Each direct producer establishes the initial payload/owned-record pair.
@@ -227,7 +227,7 @@ static iree_status_t loom_channel_completion_analyze_payload_records(
       payload_records[ordinal] = (loom_channel_payload_record_t){
           .value_id = record,
           .maximum_admissions =
-              endpoints[action_endpoints[i]].maximum_admissions,
+              (uint32_t)iree_min(actions[i].maximum_admissions, UINT32_MAX),
       };
     }
   }
@@ -271,13 +271,16 @@ static iree_status_t loom_channel_completion_analyze_payload_records(
 
 static bool loom_channel_completion_apply(
     const loom_channel_plan_action_t* action, uint32_t endpoint,
-    const loom_channel_completion_endpoint_t* endpoints,
+    loom_channel_completion_endpoint_t* endpoints, uint64_t visits,
     loom_channel_completion_state_t* state,
     loom_channel_completion_action_t* result,
     loom_channel_completion_t* completion) {
   const loom_op_t* op = action->op;
   if (action->kind == LOOM_CHANNEL_PLAN_ACTION_KIND_RESERVE ||
       action->kind == LOOM_CHANNEL_PLAN_ACTION_KIND_ACQUIRE) {
+    // The worklist applies each reachable block once, even on a backedge.
+    uint64_t* bound = &endpoints[endpoint].maximum_admissions;
+    *bound = iree_math_saturating_add_u64(*bound, visits);
     for (iree_host_size_t i = 0; i < state->count; ++i) {
       result->held_slots += state->records[i].endpoint == endpoint;
       if (state->records[i].value == LOOM_VALUE_ID_INVALID &&
@@ -330,30 +333,22 @@ static bool loom_channel_completion_apply(
   return true;
 }
 
-iree_status_t loom_channel_completion_analyze(
+static iree_status_t loom_channel_completion_analyze_actions(
     const loom_channel_plan_t* plan, const loom_cfg_graph_t* graph,
-    const loom_view_region_table_t* view_regions,
     const uint64_t* block_execution_bounds, iree_arena_allocator_t* arena,
+    loom_channel_completion_action_t* actions,
     loom_channel_completion_t* out_completion) {
-  *out_completion = (loom_channel_completion_t){
-      .value_domain = plan->value_domain,
-  };
-  if (!plan->action_count) {
-    return iree_ok_status();
-  }
-  IREE_ASSERT(!view_regions ||
-              view_regions->value_domain == plan->value_domain);
-  loom_channel_completion_action_t* actions = NULL;
   uint32_t* action_endpoints = NULL;
   loom_channel_completion_endpoint_t* endpoints = NULL;
-  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
-      arena, plan->action_count, sizeof(*actions), (void**)&actions));
-  memset(actions, 0, plan->action_count * sizeof(*actions));
   IREE_RETURN_IF_ERROR(iree_arena_allocate_array(arena, plan->action_count,
                                                  sizeof(*action_endpoints),
                                                  (void**)&action_endpoints));
+  // Each protocol has at most two directions. Several membership classes
+  // may name the same protocol, so still group by identity below.
+  const iree_host_size_t endpoint_capacity = (iree_host_size_t)iree_min(
+      plan->action_count, (uint64_t)plan->channel_count * 2);
   IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
-      arena, plan->action_count, sizeof(*endpoints), (void**)&endpoints));
+      arena, endpoint_capacity, sizeof(*endpoints), (void**)&endpoints));
   uint32_t endpoint_count = 0;
   iree_host_size_t record_capacity = 0;
   for (iree_host_size_t i = 0; i < plan->action_count; ++i) {
@@ -407,28 +402,6 @@ iree_status_t loom_channel_completion_analyze(
   IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
       arena, graph->block_count, sizeof(*worklist), (void**)&worklist));
   memset(blocks, 0, graph->block_count * sizeof(*blocks));
-  for (iree_host_size_t b = 0; b < graph->block_count; ++b) {
-    for (iree_host_size_t action_index = plan->block_action_starts[b];
-         action_index < plan->block_action_starts[b + 1]; ++action_index) {
-      if (graph->blocks[b].reachable &&
-          (plan->actions[action_index].kind ==
-               LOOM_CHANNEL_PLAN_ACTION_KIND_RESERVE ||
-           plan->actions[action_index].kind ==
-               LOOM_CHANNEL_PLAN_ACTION_KIND_ACQUIRE)) {
-        uint32_t* bound =
-            &endpoints[action_endpoints[action_index]].maximum_admissions;
-        if (block_execution_bounds) {
-          const uint64_t count = block_execution_bounds[b];
-          *bound = count >= UINT32_MAX - *bound ? UINT32_MAX
-                                                : *bound + (uint32_t)count;
-        } else if (graph->blocks[b].component_is_cyclic) {
-          *bound = UINT32_MAX;
-        } else if (*bound != UINT32_MAX) {
-          ++*bound;
-        }
-      }
-    }
-  }
   iree_host_size_t read_position = 0, write_position = 1;
   worklist[0] = 0;
   blocks[0].reached = true;
@@ -441,11 +414,15 @@ iree_status_t loom_channel_completion_analyze(
       memcpy(current_records, block->input.records,
              current.count * sizeof(*current_records));
     }
+    const uint64_t visits =
+        block_execution_bounds
+            ? block_execution_bounds[index]
+            : (graph->blocks[index].component_is_cyclic ? UINT64_MAX : 1);
     for (iree_host_size_t i = plan->block_action_starts[index];
          i < plan->block_action_starts[index + 1]; ++i) {
       if (!loom_channel_completion_apply(&plan->actions[i], action_endpoints[i],
-                                         endpoints, &current, &actions[i],
-                                         out_completion)) {
+                                         endpoints, visits, &current,
+                                         &actions[i], out_completion)) {
         return iree_ok_status();
       }
     }
@@ -517,6 +494,35 @@ iree_status_t loom_channel_completion_analyze(
     actions[i].maximum_admissions =
         endpoints[action_endpoints[i]].maximum_admissions;
   }
+  return iree_ok_status();
+}
+
+iree_status_t loom_channel_completion_analyze(
+    const loom_channel_plan_t* plan, const loom_cfg_graph_t* graph,
+    const loom_view_region_table_t* view_regions,
+    const uint64_t* block_execution_bounds, iree_arena_allocator_t* arena,
+    loom_channel_completion_t* out_completion) {
+  *out_completion = (loom_channel_completion_t){
+      .value_domain = plan->value_domain,
+  };
+  if (!plan->action_count) {
+    return iree_ok_status();
+  }
+  IREE_ASSERT(!view_regions ||
+              view_regions->value_domain == plan->value_domain);
+  loom_channel_completion_action_t* actions = NULL;
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+      arena, plan->action_count, sizeof(*actions), (void**)&actions));
+  memset(actions, 0, plan->action_count * sizeof(*actions));
+  // Payload analysis needs only the action results. Reclaim endpoint
+  // membership and incoming FIFO snapshots before allocating view facts.
+  const iree_arena_checkpoint_t checkpoint = iree_arena_checkpoint_save(arena);
+  iree_status_t status = loom_channel_completion_analyze_actions(
+      plan, graph, block_execution_bounds, arena, actions, out_completion);
+  iree_arena_checkpoint_restore(&checkpoint);
+  if (!iree_status_is_ok(status) || out_completion->requirement) {
+    return status;
+  }
   if (view_regions) {
     loom_channel_payload_record_t* payload_records = NULL;
     IREE_RETURN_IF_ERROR(iree_arena_allocate_array(arena, plan->value_count,
@@ -528,8 +534,7 @@ iree_status_t loom_channel_completion_analyze(
       };
     }
     IREE_RETURN_IF_ERROR(loom_channel_completion_analyze_payload_records(
-        plan, graph, view_regions, action_endpoints, endpoints, payload_records,
-        arena));
+        plan, graph, view_regions, actions, payload_records, arena));
     out_completion->payload_records = payload_records;
     out_completion->payload_record_count = plan->value_count;
   }

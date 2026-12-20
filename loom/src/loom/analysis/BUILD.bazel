@@ -924,6 +924,7 @@ loom_cc_library(
         "//loom/src/loom/util:cfg_dataflow",
         "//loom/src/loom/util:cfg_graph",
         "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal",
         "//runtime/src/iree/base/internal:arena",
     ],
 )

@@ -8,8 +8,6 @@
 
 #include <string.h>
 
-#define LOOM_CFG_POSTDOMINANCE_CAN_REACH_EXIT 1u
-
 // Lengauer-Tarjan construction state; none of this survives the build.
 typedef struct loom_cfg_postdominance_node_t {
   // One-based reverse-CFG depth-first-search number, or zero when unvisited.
@@ -32,12 +30,10 @@ typedef struct loom_cfg_postdominance_node_t {
   uint32_t scratch;
   // Resolved tree depth.
   uint32_t postdominator_depth;
-  // Exit reachability from LOOM_CFG_POSTDOMINANCE_CAN_REACH_EXIT.
-  uint32_t flags;
 } loom_cfg_postdominance_node_t;
 
 typedef struct loom_cfg_postdominance_region_t {
-  // Immutable graph supplying adjacency and entry reachability.
+  // Immutable graph supplying adjacency and reachability from entry to exits.
   const loom_cfg_graph_t* graph;
   // Scratch node state, including the synthetic exit.
   loom_cfg_postdominance_node_t* nodes;
@@ -47,45 +43,8 @@ typedef struct loom_cfg_postdominance_region_t {
 
 static bool loom_cfg_postdominance_block_is_synthetic_exit(
     const loom_cfg_postdominance_region_t* summary, uint32_t block_index) {
-  const loom_cfg_postdominance_node_t* node = &summary->nodes[block_index];
-  const loom_cfg_block_index_span_t successors =
-      loom_cfg_graph_successors(summary->graph, (uint16_t)block_index);
-  return successors.count == 0 ||
-         !iree_any_bit_set(node->flags, LOOM_CFG_POSTDOMINANCE_CAN_REACH_EXIT);
-}
-
-static void loom_cfg_postdominance_mark_exit_reachability(
-    loom_cfg_postdominance_region_t* summary, uint32_t* stack) {
-  iree_host_size_t stack_count = 0;
-  for (uint32_t block_index = 0; block_index < summary->exit_node;
-       ++block_index) {
-    if (!loom_cfg_graph_block_is_reachable(summary->graph,
-                                           (uint16_t)block_index) ||
-        loom_cfg_graph_successors(summary->graph, (uint16_t)block_index)
-                .count != 0) {
-      continue;
-    }
-    summary->nodes[block_index].flags |= LOOM_CFG_POSTDOMINANCE_CAN_REACH_EXIT;
-    stack[stack_count++] = block_index;
-  }
-  while (stack_count > 0) {
-    const uint32_t block_index = stack[--stack_count];
-    const loom_cfg_block_index_span_t predecessors =
-        loom_cfg_graph_predecessors(summary->graph, (uint16_t)block_index);
-    for (iree_host_size_t i = 0; i < predecessors.count; ++i) {
-      const uint32_t predecessor_index = predecessors.values[i];
-      loom_cfg_postdominance_node_t* predecessor =
-          &summary->nodes[predecessor_index];
-      if (!loom_cfg_graph_block_is_reachable(summary->graph,
-                                             (uint16_t)predecessor_index) ||
-          iree_any_bit_set(predecessor->flags,
-                           LOOM_CFG_POSTDOMINANCE_CAN_REACH_EXIT)) {
-        continue;
-      }
-      predecessor->flags |= LOOM_CFG_POSTDOMINANCE_CAN_REACH_EXIT;
-      stack[stack_count++] = predecessor_index;
-    }
-  }
+  const loom_cfg_block_info_t* block = &summary->graph->blocks[block_index];
+  return !block->successor_count || !block->can_reach_exit;
 }
 
 static bool loom_cfg_postdominance_next_reverse_successor(
@@ -300,7 +259,6 @@ iree_status_t loom_cfg_postdominance_build(
     for (iree_host_size_t i = 0; i < node_count; ++i) {
       summary.nodes[i].immediate_postdominator = LOOM_CFG_POSTDOMINATOR_INVALID;
     }
-    loom_cfg_postdominance_mark_exit_reachability(&summary, stack);
     const uint32_t dfs_count = loom_cfg_postdominance_build_reverse_dfs(
         &summary, vertex_by_dfs, stack);
     loom_cfg_postdominance_compute_postdominators(&summary, dfs_count,

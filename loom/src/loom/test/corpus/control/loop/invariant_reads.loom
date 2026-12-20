@@ -76,5 +76,21 @@ check.scenario @descriptor_values {
       check.expect.bitwise actual(%output) expected(%expected) : tensor<1xi32>
     }
   }
+  // The result overwrites the divisor. The selected pair is (5, 6).
+  // Seven residues sum to 13, plus seven biases and the initial 11.
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %begin = check.generate.fill value(0) : tensor<1xi32>
+    %end = check.generate.fill value(19) : tensor<1xi32>
+    %step = check.generate.fill value(3) : tensor<1xi32>
+    %slot = check.generate.fill value(0) : tensor<1xi32>
+    %table = check.generate.iota offset(5) step(1) : tensor<4xi32>
+    %output = check.tensor.view %table offset(0) : tensor<4xi32> -> tensor<1xi32>
+    %tail = check.tensor.view %table offset(4) : tensor<4xi32> -> tensor<3xi32>
+    %expected = check.generate.fill value(66) : tensor<1xi32>
+    check.compare<@descriptor_sum>(%begin, %end, %step, %slot, %table, %output) : (tensor<1xi32>, tensor<1xi32>, tensor<1xi32>, tensor<1xi32>, tensor<4xi32>, tensor<1xi32>) -> () {
+      check.expect.bitwise actual(%output) expected(%expected) : tensor<1xi32>
+      check.expect.bitwise actual(%tail) expected(%tail) : tensor<3xi32>
+    }
+  }
   check.return
 }

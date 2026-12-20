@@ -41,6 +41,7 @@ loom_corpus_test(
     ],
     profile_sources = {
         _PORTABLE_PROFILE.name: [
+            "control/loop/invariant_reads.loom",
             "function/call/errors.loom",
             "function/rodata.loom",
             "memory/address/strided_walk.loom",
@@ -87,7 +88,6 @@ loom_corpus_test(
         ],
         XDNA_HARDWARE_PROFILE.name: [
             "control/branch/convergence.loom",
-            "control/loop/invariant_reads.loom",
             "control/loop/memory_effects.loom",
             "memory/address/origins.loom",
             "memory/address/tiled_channel.loom",

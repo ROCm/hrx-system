@@ -53,10 +53,10 @@ pipeline.def public @test() run(%storage_argument: buffer, %choose: i1, %limit: 
 worker 0: transport=unproven execution_counts=unknown batches=0 streams=0
   channel.reserve %output: maximum_admissions=16
   channel.publish %output: maximum_admissions=16
-  channel.acquire %input: maximum_admissions=4294967295
-  channel.release %input: maximum_admissions=4294967295
-  channel.acquire %input: maximum_admissions=4294967295
-  channel.release %input: maximum_admissions=4294967295
+  channel.acquire %input: maximum_admissions=unknown
+  channel.release %input: maximum_admissions=unknown
+  channel.acquire %input: maximum_admissions=unknown
+  channel.release %input: maximum_admissions=unknown
 
 // ====
 // RUN: emit pipeline-transport @test admissions
