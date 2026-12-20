@@ -189,7 +189,7 @@ iree_host_size_t iree_tokenizer_bpe_find_split(
     if (left < 0 || right < 0) {
       // A missing atom might disappear, fuse with an unknown, or merge
       // under another spelling. Only isolated byte IDs guarantee a break.
-      if (model->isolated_byte_fallback) {
+      if (model->missing_atom == IREE_TOKENIZER_BPE_MISSING_ISOLATED_BYTES) {
         return split;
       }
       continue;
@@ -244,23 +244,33 @@ bool iree_tokenizer_bpe_backtrack_encode(
   while (position < segment_size) {
     bool accepted = false;
     if (candidate.token_id < 0) {
-      if (!model->isolated_byte_fallback) {
+      if (model->missing_atom == IREE_TOKENIZER_BPE_MISSING_DROP && !count) {
+        // At the start of a proven window there is no left symbol to merge
+        // across the gap. Keep the byte origin of the first surviving ID.
+        position += iree_any_bit_set(model->flags,
+                                     IREE_TOKENIZER_BPE_FLAG_BYTE_LEVEL_INPUT)
+                        ? 1
+                        : iree_tokenizer_bpe_character_length(
+                              segment_data + position, segment_size - position);
+      } else if (model->missing_atom ==
+                 IREE_TOKENIZER_BPE_MISSING_ISOLATED_BYTES) {
+        // Each byte is already a final token. Freeze the stack through this
+        // character so neither neighbor is compared with the merge history
+        // of the literal spelling "<0xHH>".
+        iree_host_size_t end =
+            position + iree_tokenizer_bpe_character_length(
+                           segment_data + position, segment_size - position);
+        for (; position < end; ++position) {
+          stack[count++] = (iree_tokenizer_bpe_backtrack_entry_t){
+              .token_id = model->byte_fallback_token[segment_data[position]],
+              .start_byte = (uint16_t)position,
+              .end_byte = (uint16_t)(position + 1),
+          };
+        }
+        committed = count;
+      } else {
         return false;
       }
-      // No literal seed. Each byte is already a final token. Freeze the
-      // stack through this character so neither neighbor is compared with
-      // the merge history of the literal spelling "<0xHH>".
-      iree_host_size_t end =
-          position + iree_tokenizer_bpe_character_length(
-                         segment_data + position, segment_size - position);
-      for (; position < end; ++position) {
-        stack[count++] = (iree_tokenizer_bpe_backtrack_entry_t){
-            .token_id = model->byte_fallback_token[segment_data[position]],
-            .start_byte = (uint16_t)position,
-            .end_byte = (uint16_t)(position + 1),
-        };
-      }
-      committed = count;
       accepted = true;
     }
     const int32_t previous =
@@ -407,12 +417,24 @@ iree_host_size_t iree_tokenizer_bpe_backtrack_window(
   if (!interior) {
     return window_size;
   }
+  if (!state->emit_end) {
+    // Every atom disappeared. Leave the final atom of an open view with
+    // the producer so it can deliver a nonempty end of segment.
+    if (window_size == size) {
+      --window_size;
+      if (!byte_level) {
+        window_size -= iree_unicode_utf8_incomplete_tail_length(
+            (const char*)data, window_size);
+      }
+    }
+    return window_size;
+  }
 
   // Each prefix of the stack is canonical in isolation. It composes with
   // the true remainder if their adjacent merge histories are compatible.
-  // Backtracking covered the window with literal atoms or isolated fallback.
-  // ByteLevel only expands spellings. Looking ahead by the maximum spelling
-  // length therefore covers every possible next token.
+  // From the first symbol onward the stack covers literal atoms or isolated
+  // fallback. ByteLevel only expands spellings. Looking ahead by the maximum
+  // spelling length therefore covers every possible next token.
   iree_tokenizer_bpe_backtrack_entry_t* stack =
       iree_tokenizer_bpe_state_backtrack_stack(state, model);
   // Leave at least two spellings to resolve competing first tokens. Work

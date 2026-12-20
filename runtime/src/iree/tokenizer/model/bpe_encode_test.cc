@@ -63,6 +63,57 @@ TEST(BPEEncodeTest, PartialSpanRemainsWithCallerUntilComplete) {
   EXPECT_EQ(tokens[0], 2);
 }
 
+TEST(BPEEncodeTest, OnlyLeadingMissingAtomsRetireWithoutSymbols) {
+  testing::ScopedVocabBuilder builder;
+  for (const char* spelling : {"a", "b", "ab"}) {
+    builder.AddToken(spelling);
+  }
+  builder.AddMerge(0, 1);
+  testing::ScopedVocab vocab(builder.Build());
+  const std::string text = "xxxxxxxxéa?b";
+  for (auto flags : {IREE_TOKENIZER_BPE_FLAG_NONE,
+                     IREE_TOKENIZER_BPE_FLAG_BYTE_LEVEL_INPUT}) {
+    SCOPED_TRACE(flags);
+    iree_tokenizer_model_t* raw_model = nullptr;
+    IREE_ASSERT_OK(iree_tokenizer_bpe_model_allocate(
+        vocab.get(), flags, iree_allocator_system(), &raw_model));
+    testing::ScopedModel model(raw_model);
+    testing::ScopedModelState state(model.get(), iree_allocator_null());
+
+    // The open prefix ends in é. Leave one atom for a nonempty ending.
+    iree_tokenizer_segment_t segment = {0, 10};
+    auto segments = iree_tokenizer_make_segment_list(&segment, 1);
+    segments.last_is_partial = true;
+    int32_t id;
+    iree_tokenizer_offset_t offset;
+    auto output = iree_tokenizer_make_token_output(&id, &offset, nullptr, 1);
+    size_t consumed = 0, written = 0;
+    IREE_ASSERT_OK(iree_tokenizer_model_state_encode(
+        state.get(), iree_make_const_byte_span(text.data(), segment.end),
+        segments, output, &consumed, &written));
+    EXPECT_EQ(consumed, 0u);
+    EXPECT_EQ(written, 0u);
+    const size_t start = state.get()->input_position;
+    ASSERT_EQ(start,
+              flags == IREE_TOKENIZER_BPE_FLAG_BYTE_LEVEL_INPUT ? 9u : 8u);
+
+    // Discard the released prefix. The interior '?' also disappears, so
+    // 'a' and 'b' must merge, with the span covering the original gap.
+    segment = {start, text.size()};
+    segments.buffer_offset = start;
+    segments.last_is_partial = false;
+    IREE_ASSERT_OK(iree_tokenizer_model_state_encode(
+        state.get(),
+        iree_make_const_byte_span(text.data() + start, text.size() - start),
+        segments, output, &consumed, &written));
+    EXPECT_EQ(consumed, 1u);
+    ASSERT_EQ(written, 1u);
+    EXPECT_EQ(id, 2);
+    EXPECT_EQ(offset.start, 10u);
+    EXPECT_EQ(offset.end, text.size());
+  }
+}
+
 TEST(BPEEncodeTest, LaterPriorityChainChangesTheFirstToken) {
   testing::ScopedVocabBuilder builder;
   std::string input = "abcdefghijklmnopqrstuvwx";

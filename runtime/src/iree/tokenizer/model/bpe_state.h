@@ -109,6 +109,17 @@ typedef struct iree_tokenizer_bpe_backtrack_tables_t {
 // BPE Model Structure
 //===----------------------------------------------------------------------===//
 
+// How the backtracker can account for an input atom with no literal ID.
+enum iree_tokenizer_bpe_missing_atom_e {
+  // An unknown or fallback symbol may fuse or participate in a merge.
+  IREE_TOKENIZER_BPE_MISSING_EXPLICIT,
+  // Each byte maps to an ID that cannot merge with either neighbor.
+  IREE_TOKENIZER_BPE_MISSING_ISOLATED_BYTES,
+  // No replacement ID exists. The adjacent symbols become neighbors.
+  IREE_TOKENIZER_BPE_MISSING_DROP,
+};
+typedef uint8_t iree_tokenizer_bpe_missing_atom_t;
+
 typedef struct iree_tokenizer_bpe_model_t {
   // Shared model interface, at offset zero.
   iree_tokenizer_model_t base;
@@ -126,9 +137,8 @@ typedef struct iree_tokenizer_bpe_model_t {
   // Configuration flags (see iree_tokenizer_bpe_flag_bits_t).
   iree_tokenizer_bpe_flags_t flags;
 
-  // In character mode every missing atom expands to non-merging byte IDs,
-  // one per input byte, when there is no end-of-word suffix.
-  bool isolated_byte_fallback;
+  // Missing-atom behavior before any end-of-word suffix is applied.
+  iree_tokenizer_bpe_missing_atom_t missing_atom;
 
   // Bits required for a vocabulary ID (1..31). Sizes both the immutable
   // merge partner sets and the per-encoder boundary cache entries.
