@@ -1643,6 +1643,12 @@ static iree_status_t iree_tokenizer_encode_state_pump(
     if (bytes_consumed > 0 || segments_produced > 0) {
       *out_made_progress = true;
     }
+    // Drain full batches while their segments still borrow the window.
+    // Refilling between batches would repeatedly search for added tokens
+    // over the small amount of space freed by the previous batch.
+    if (segments_produced == IREE_TOKENIZER_SEGMENT_BATCH_SIZE) {
+      return iree_ok_status();
+    }
   }
 
   char joined[IREE_TOKENIZER_MATCH_LOOKAHEAD];

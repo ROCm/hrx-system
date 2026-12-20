@@ -145,33 +145,31 @@ static inline void iree_tokenizer_bpe_emit(
 static void iree_tokenizer_bpe_emit_results(
     iree_tokenizer_bpe_state_t* state, const iree_tokenizer_bpe_model_t* model,
     iree_tokenizer_token_output_t* output) {
+  uint32_t index = state->emit_index;
   if (state->phase == IREE_TOKENIZER_BPE_PHASE_BACKTRACK_EMIT) {
+    // Each stack entry produces one ID. Bound the whole copy by the caller's
+    // output capacity and publish the resume position once.
     const iree_tokenizer_bpe_backtrack_entry_t* stack =
         iree_tokenizer_bpe_state_backtrack_stack(state, model);
-    while (state->emit_index < state->emit_end) {
-      if (!output->capacity) {
-        return;
-      }
-      const iree_tokenizer_bpe_backtrack_entry_t entry =
-          stack[state->emit_index++];
+    const uint32_t end =
+        index + (uint32_t)iree_min(state->emit_end - index, output->capacity);
+    for (; index < end; ++index) {
+      const iree_tokenizer_bpe_backtrack_entry_t entry = stack[index];
       iree_tokenizer_bpe_emit(output, entry.token_id,
                               state->base.input_position, entry.start_byte,
                               entry.end_byte);
     }
   } else {
-    while (state->emit_index < state->emit_end) {
-      if (!output->capacity) {
-        return;
-      }
-      const iree_tokenizer_bpe_symbol_t* symbol =
-          &state->symbols[state->emit_index];
+    while (index < state->emit_end && output->capacity) {
+      const iree_tokenizer_bpe_symbol_t* symbol = &state->symbols[index];
       iree_tokenizer_bpe_emit(output, symbol->token_id,
                               state->base.input_position, symbol->start_byte,
                               symbol->end_byte);
-      state->emit_index += symbol->run_length;
+      index += symbol->run_length;
     }
   }
-  if (!state->prefix_length) {
+  state->emit_index = index;
+  if (!state->prefix_length && index == state->emit_end) {
     state->phase = IREE_TOKENIZER_BPE_PHASE_SEGMENT_START;
   }
 }
