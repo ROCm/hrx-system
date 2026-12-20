@@ -212,7 +212,7 @@ _FP8_DECODE_PLAN_DESCRIPTOR_ROWS = (
     _Fp8DecodePlanDescriptorRow(
         "amdgpu.v_cvt_pk_u16_u32",
         "pack_u16_descriptor",
-        "LOOM_AMDGPU_FP8_DECODE_PLAN_FLAG_HAS_PACK_U16",
+        "LOOM_AMDGPU_FP8_DECODE_PLAN_FLAG_NONE",
     ),
     _Fp8DecodePlanDescriptorRow(
         "amdgpu.v_perm_b32",
@@ -227,7 +227,7 @@ _FP8_DECODE_PLAN_DESCRIPTOR_ROWS = (
     _Fp8DecodePlanDescriptorRow(
         "amdgpu.v_add3_u32.src2_lit",
         "add3_src2_literal_descriptor",
-        "LOOM_AMDGPU_FP8_DECODE_PLAN_FLAG_HAS_ADD3_SRC2_LITERAL",
+        "LOOM_AMDGPU_FP8_DECODE_PLAN_FLAG_NONE",
     ),
     _Fp8DecodePlanDescriptorRow(
         "amdgpu.v_lshl_add_u32.shift_imm",

@@ -1974,6 +1974,7 @@ def test_full_width_conversion_results_are_rematerializable() -> None:
         "amdgpu.v_cvt_pk_f16_bf8",
         "amdgpu.v_cvt_pk_u16_u32",
         "amdgpu.v_cvt_pk_bf16_f32",
+        "amdgpu.v_cvt_pk_f16_f32",
     )
     rematerializable_result = Constraint(
         ConstraintKind.REMATERIALIZABLE,
@@ -2191,12 +2192,24 @@ def test_rdna_explicit_high_half_conversion_preserves_op_sel() -> None:
         assert high_descriptor.fixed_encoding_fields == ((op_sel_field, 1),)
 
 
-def test_f16_pair_pack_is_available_on_all_targets() -> None:
+def test_f16_pair_rounding_and_pack_coverage() -> None:
+    native_targets = {
+        "cdna4",
+        "gfx12_5_generic",
+        "rdna4_gfx125x",
+        "rdna4_gfx1250_a0",
+        "rdna4_gfx1251",
+    }
     for target, builder in _AMDGPU_CORE_DESCRIPTOR_SET_BUILDERS.items():
         descriptors = {
             descriptor.descriptor_key: descriptor
             for descriptor in builder.overlay_rows()
         }
+        assert "amdgpu.v_cvt_f16_f32" in descriptors, target
+        for element in ("f16", "bf16"):
+            assert (f"amdgpu.v_cvt_pk_{element}_f32" in descriptors) == (
+                target in native_targets
+            ), target
         descriptor = descriptors.get("amdgpu.v_pack_b32_f16")
         assert descriptor is not None, target
         assert descriptor.encoding_name == "ENC_VOP3"

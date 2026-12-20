@@ -846,7 +846,7 @@ loom_amdgpu_emit_fragment_repack_narrow_source_registers_to_bf16(
     const loom_amdgpu_float16_pack_descriptors_t* bf16_pack_descriptors,
     loom_type_t vgpr_type, loom_value_id_t* inout_source_registers) {
   for (uint16_t i = 0; i < plan->source_register_count; ++i) {
-    IREE_RETURN_IF_ERROR(loom_amdgpu_emit_f32_to_bf16_lane_with_descriptors(
+    IREE_RETURN_IF_ERROR(loom_amdgpu_emit_f32_to_bf16_lane(
         context, source_op, bf16_pack_descriptors, inout_source_registers[i],
         plan->source_numeric_flags, vgpr_type, &inout_source_registers[i]));
   }
@@ -1020,9 +1020,7 @@ static bool loom_amdgpu_fragment_repack_must_pre_narrow_source_registers(
     case LOOM_AMDGPU_FRAGMENT_REPACK_PACKED_PAIR_DPP_PACK_BF16:
       return false;
     default:
-      return !iree_any_bit_set(
-          bf16_pack_descriptors->flags,
-          LOOM_AMDGPU_FLOAT16_PACK_DESCRIPTOR_FLAG_HAS_NATIVE_BF16);
+      return bf16_pack_descriptors->round_bf16_pair.descriptor == NULL;
   }
 }
 
@@ -1067,11 +1065,6 @@ static iree_status_t loom_amdgpu_emit_fragment_repack_packed_source_registers(
 
   IREE_ASSERT_EQ(plan->packed_pair.kind,
                  LOOM_AMDGPU_FRAGMENT_REPACK_PACKED_PAIR_EXCHANGE_THEN_PACK);
-  const loom_low_lower_resolved_descriptor_t* pack_u16_descriptor =
-      iree_any_bit_set(bf16_pack_descriptors->flags,
-                       LOOM_AMDGPU_FLOAT16_PACK_DESCRIPTOR_FLAG_HAS_PACK_U16)
-          ? &bf16_pack_descriptors->pack_u16_descriptor
-          : NULL;
   loom_value_id_t
       paired_source_registers[LOOM_AMDGPU_MAX_SCALARIZED_32BIT_LANES] = {
           LOOM_VALUE_ID_INVALID};
@@ -1084,15 +1077,14 @@ static iree_status_t loom_amdgpu_emit_fragment_repack_packed_source_registers(
   for (uint16_t i = 0; i < plan->source_register_count; ++i) {
     if (pre_narrow_source_registers) {
       IREE_RETURN_IF_ERROR(loom_amdgpu_emit_packed_u16_lane_pair(
-          context, source_op, pack_u16_descriptor, source_registers[i],
-          paired_source_registers[i], vgpr_type,
+          context, source_op, &bf16_pack_descriptors->pack_u16,
+          source_registers[i], paired_source_registers[i], vgpr_type,
           &out_packed_source_registers[i]));
     } else {
-      IREE_RETURN_IF_ERROR(
-          loom_amdgpu_emit_f32_pair_to_packed_bf16_with_descriptors(
-              context, source_op, bf16_pack_descriptors, source_registers[i],
-              paired_source_registers[i], plan->source_numeric_flags, vgpr_type,
-              &out_packed_source_registers[i]));
+      IREE_RETURN_IF_ERROR(loom_amdgpu_emit_f32_pair_to_packed_bf16(
+          context, source_op, bf16_pack_descriptors, source_registers[i],
+          paired_source_registers[i], plan->source_numeric_flags, vgpr_type,
+          &out_packed_source_registers[i]));
     }
   }
   return iree_ok_status();
@@ -1614,12 +1606,6 @@ loom_amdgpu_emit_fragment_repack_result_to_lhs_bf16_bpermute(
         context, source_op, plan->cross_half_lane_mask,
         &gather.cross_half_mask));
   }
-  const loom_low_lower_resolved_descriptor_t* pack_u16_descriptor =
-      iree_any_bit_set(bf16_pack_descriptors->flags,
-                       LOOM_AMDGPU_FLOAT16_PACK_DESCRIPTOR_FLAG_HAS_PACK_U16)
-          ? &bf16_pack_descriptors->pack_u16_descriptor
-          : NULL;
-
   const bool use_packed_source_pairs =
       loom_amdgpu_fragment_repack_uses_packed_source_pairs(plan);
   const uint32_t packed_pair_source_lane_byte_offset =
@@ -1739,14 +1725,13 @@ loom_amdgpu_emit_fragment_repack_result_to_lhs_bf16_bpermute(
     }
     if (pre_narrow_source_registers) {
       IREE_RETURN_IF_ERROR(loom_amdgpu_emit_packed_u16_lane_pair(
-          context, source_op, pack_u16_descriptor, elements[0], elements[1],
-          vgpr_type, &result_registers[register_index]));
+          context, source_op, &bf16_pack_descriptors->pack_u16, elements[0],
+          elements[1], vgpr_type, &result_registers[register_index]));
     } else {
-      IREE_RETURN_IF_ERROR(
-          loom_amdgpu_emit_f32_pair_to_packed_bf16_with_descriptors(
-              context, source_op, bf16_pack_descriptors, elements[0],
-              elements[1], plan->source_numeric_flags, vgpr_type,
-              &result_registers[register_index]));
+      IREE_RETURN_IF_ERROR(loom_amdgpu_emit_f32_pair_to_packed_bf16(
+          context, source_op, bf16_pack_descriptors, elements[0], elements[1],
+          plan->source_numeric_flags, vgpr_type,
+          &result_registers[register_index]));
     }
   }
 

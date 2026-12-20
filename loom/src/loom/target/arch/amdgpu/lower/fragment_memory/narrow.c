@@ -100,11 +100,11 @@ static iree_status_t loom_amdgpu_emit_fragment_memory_f32_to_16bit_lane(
   }
   switch (payload_form) {
     case LOOM_AMDGPU_FRAGMENT_MEMORY_PAYLOAD_FORM_STORE_NARROW_F32_TO_BF16:
-      return loom_amdgpu_emit_f32_to_bf16_lane_with_descriptors(
+      return loom_amdgpu_emit_f32_to_bf16_lane(
           context, source_op, float16_pack_descriptors, source_register,
           round_numeric_flags, vgpr_type, out_lane);
     case LOOM_AMDGPU_FRAGMENT_MEMORY_PAYLOAD_FORM_STORE_NARROW_F32_TO_F16:
-      return loom_amdgpu_emit_f32_to_f16_lane_with_descriptors(
+      return loom_amdgpu_emit_f32_to_f16_lane(
           context, source_op, float16_pack_descriptors, source_register,
           vgpr_type, out_lane);
     default:
@@ -155,11 +155,11 @@ static iree_status_t loom_amdgpu_emit_fragment_memory_f32_pair_to_packed_16bit(
   }
   switch (payload_form) {
     case LOOM_AMDGPU_FRAGMENT_MEMORY_PAYLOAD_FORM_STORE_NARROW_F32_TO_BF16:
-      return loom_amdgpu_emit_f32_pair_to_packed_bf16_with_descriptors(
+      return loom_amdgpu_emit_f32_pair_to_packed_bf16(
           context, source_op, float16_pack_descriptors, low_source_register,
           high_source_register, round_numeric_flags, vgpr_type, out_packed);
     case LOOM_AMDGPU_FRAGMENT_MEMORY_PAYLOAD_FORM_STORE_NARROW_F32_TO_F16:
-      return loom_amdgpu_emit_f32_pair_to_packed_f16_with_descriptors(
+      return loom_amdgpu_emit_f32_pair_to_packed_f16(
           context, source_op, float16_pack_descriptors, low_source_register,
           high_source_register, vgpr_type, out_packed);
     default:
@@ -416,7 +416,7 @@ loom_amdgpu_emit_fragment_memory_native_fp8_to_packed_bf16_register(
       context, source_op, converted_pair, 1, vgpr_type, &high_lane));
   IREE_RETURN_IF_ERROR(loom_amdgpu_emit_fragment_memory_scale_f32_pair(
       context, source_op, low_scale, vgpr_type, &low_lane, &high_lane));
-  return loom_amdgpu_emit_f32_pair_to_packed_bf16_with_descriptors(
+  return loom_amdgpu_emit_f32_pair_to_packed_bf16(
       context, source_op, bf16_pack_descriptors, low_lane, high_lane,
       /*source_flags=*/0, vgpr_type, out_low_packet);
 }
@@ -436,7 +436,7 @@ loom_amdgpu_emit_fragment_memory_scale_packed_bf16_register(
       context, source_op, low_packed, 1, vgpr_type, &high_lane));
   IREE_RETURN_IF_ERROR(loom_amdgpu_emit_fragment_memory_scale_f32_pair(
       context, source_op, low_scale, vgpr_type, &low_lane, &high_lane));
-  return loom_amdgpu_emit_f32_pair_to_packed_bf16_with_descriptors(
+  return loom_amdgpu_emit_f32_pair_to_packed_bf16(
       context, source_op, bf16_pack_descriptors, low_lane, high_lane,
       /*source_flags=*/0, vgpr_type, out_low_packed);
 }
@@ -579,14 +579,9 @@ loom_amdgpu_emit_fragment_memory_full_fp8_to_packed_bf16_register(
         &low_elements[element_index]));
   }
 
-  const loom_low_lower_resolved_descriptor_t* pack_u16_descriptor =
-      iree_any_bit_set(decode_plan->flags,
-                       LOOM_AMDGPU_FP8_DECODE_PLAN_FLAG_HAS_PACK_U16)
-          ? &decode_plan->pack_u16_descriptor
-          : NULL;
   return loom_amdgpu_emit_packed_u16_lane_pair(
-      context, source_op, pack_u16_descriptor, low_elements[0], low_elements[1],
-      vgpr_type, out_low_packet);
+      context, source_op, &decode_plan->pack_u16_descriptor, low_elements[0],
+      low_elements[1], vgpr_type, out_low_packet);
 }
 
 static iree_status_t loom_amdgpu_fragment_memory_prepare_fp8_pair_sources(
@@ -774,26 +769,14 @@ iree_status_t loom_amdgpu_emit_fragment_memory_fp8_to_packed_16bit_load_packet(
   const bool scale_after_decode =
       has_fp8_load_scale && !use_scalef32_descriptor && !use_native_f32_pair;
   if (use_native_f32_pair || scale_after_decode) {
-    bf16_pack_descriptors = (loom_amdgpu_float16_pack_descriptors_t){
-        .flags =
-            (decode_kind ==
-                     LOOM_AMDGPU_FP8_DECODE_ACTION_KIND_NATIVE_F32_PAIR_BF16_PACK
-                 ? LOOM_AMDGPU_FLOAT16_PACK_DESCRIPTOR_FLAG_HAS_NATIVE_BF16
-                 : LOOM_AMDGPU_FLOAT16_PACK_DESCRIPTOR_FLAG_NONE) |
-            (iree_any_bit_set(decode_plan->flags,
-                              LOOM_AMDGPU_FP8_DECODE_PLAN_FLAG_HAS_PACK_U16)
-                 ? LOOM_AMDGPU_FLOAT16_PACK_DESCRIPTOR_FLAG_HAS_PACK_U16
-                 : LOOM_AMDGPU_FLOAT16_PACK_DESCRIPTOR_FLAG_NONE) |
-            (iree_any_bit_set(
-                 decode_plan->flags,
-                 LOOM_AMDGPU_FP8_DECODE_PLAN_FLAG_HAS_ADD3_SRC2_LITERAL)
-                 ? LOOM_AMDGPU_FLOAT16_PACK_DESCRIPTOR_FLAG_HAS_ADD3_SRC2_LITERAL
-                 : LOOM_AMDGPU_FLOAT16_PACK_DESCRIPTOR_FLAG_NONE),
-        .native_bf16_descriptor = decode_plan->native_bf16_pack_descriptor,
-        .pack_u16_descriptor = decode_plan->pack_u16_descriptor,
-        .add3_src2_literal_descriptor =
-            decode_plan->add3_src2_literal_descriptor,
-    };
+    if (decode_kind ==
+        LOOM_AMDGPU_FP8_DECODE_ACTION_KIND_NATIVE_F32_PAIR_BF16_PACK) {
+      bf16_pack_descriptors.round_bf16_pair =
+          decode_plan->native_bf16_pack_descriptor;
+    }
+    bf16_pack_descriptors.pack_u16 = decode_plan->pack_u16_descriptor;
+    bf16_pack_descriptors.add3_literal =
+        decode_plan->add3_src2_literal_descriptor;
   }
   loom_value_id_t low_conversion_scale = LOOM_VALUE_ID_INVALID;
   if (has_fp8_load_scale) {

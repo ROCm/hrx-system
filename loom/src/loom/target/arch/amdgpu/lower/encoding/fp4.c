@@ -532,11 +532,7 @@ static bool loom_amdgpu_fp4_scaled_descriptors_available(
   }
   if (shape->result_element_type == LOOM_SCALAR_TYPE_F16) {
     return loom_amdgpu_descriptor_set_has_ref(
-               descriptor_set, LOOM_AMDGPU_DESCRIPTOR_REF_V_CVT_F16_F32) &&
-           loom_amdgpu_descriptor_set_can_emit_packed_u16_lane_pair(
-               descriptor_set) &&
-           loom_amdgpu_descriptor_set_has_ref(
-               descriptor_set, LOOM_AMDGPU_DESCRIPTOR_REF_V_PK_MUL_F16);
+        descriptor_set, LOOM_AMDGPU_DESCRIPTOR_REF_V_PK_MUL_F16);
   }
   IREE_ASSERT_EQ(shape->result_element_type, LOOM_SCALAR_TYPE_BF16);
   const loom_amdgpu_descriptor_ref_t required_refs[] = {
@@ -1064,7 +1060,7 @@ static iree_status_t loom_amdgpu_emit_fp4_e4m3fn_packed_scale(
         LOOM_AMDGPU_FP8_DECODE_VALUE_FLAG_NOT_INF, vector_type, scalar_type,
         state->mask_type, &f32_scale));
   }
-  return loom_amdgpu_emit_f32_pair_to_packed_f16_with_descriptors(
+  return loom_amdgpu_emit_f32_pair_to_packed_f16(
       context, source_op, state->float16_pack_descriptors, f32_scale, f32_scale,
       vector_type, out_packed_scale);
 }

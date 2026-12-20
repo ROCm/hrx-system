@@ -481,14 +481,14 @@ static iree_status_t loom_amdgpu_vector_fp8_pack_f32_lanes(
                                      LOOM_AMDGPU_DESCRIPTOR_REF_V_MOV_B32, 0,
                                      state->result_lane_type, &high_lane));
     }
-    return loom_amdgpu_emit_f32_pair_to_packed_bf16_with_descriptors(
+    return loom_amdgpu_emit_f32_pair_to_packed_bf16(
         state->context, state->source_op, state->float16_pack_descriptors,
         low_f32_lanes[0], high_lane, /*source_flags=*/0,
         state->result_lane_type, out_low_packed);
   }
 
   IREE_ASSERT_EQ(state->plan->result_element_type, LOOM_SCALAR_TYPE_F16);
-  return loom_amdgpu_emit_f32_pair_to_packed_f16_with_descriptors(
+  return loom_amdgpu_emit_f32_pair_to_packed_f16(
       state->context, state->source_op, state->float16_pack_descriptors,
       low_f32_lanes[0], high_lane, state->result_lane_type, out_low_packed);
 }
@@ -929,14 +929,10 @@ static iree_status_t loom_amdgpu_vector_fp8_emit_full_action(
           LOOM_AMDGPU_DESCRIPTOR_REF_V_MOV_B32, 0, state->result_lane_type,
           &low_bf16_lanes[1]));
     }
-    const loom_low_lower_resolved_descriptor_t* pack_u16_descriptor =
-        iree_any_bit_set(state->decode_plan->flags,
-                         LOOM_AMDGPU_FP8_DECODE_PLAN_FLAG_HAS_PACK_U16)
-            ? &state->decode_plan->pack_u16_descriptor
-            : NULL;
     return loom_amdgpu_emit_packed_u16_lane_pair(
-        state->context, state->source_op, pack_u16_descriptor,
-        low_bf16_lanes[0], low_bf16_lanes[1], state->result_lane_type,
+        state->context, state->source_op,
+        &state->decode_plan->pack_u16_descriptor, low_bf16_lanes[0],
+        low_bf16_lanes[1], state->result_lane_type,
         &out_low_registers[register_index]);
   }
 

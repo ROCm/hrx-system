@@ -312,6 +312,8 @@ enum loom_amdgpu_f16_pack_kind_e {
   LOOM_AMDGPU_F16_PACK_KIND_ROUND = 1,
   // Use packed round-toward-zero conversion after proving every lane exact.
   LOOM_AMDGPU_F16_PACK_KIND_EXACT_NATIVE = 2,
+  // Round full pairs to nearest-even in a single conversion.
+  LOOM_AMDGPU_F16_PACK_KIND_NATIVE = 3,
 };
 
 typedef uint8_t loom_amdgpu_vector_scale_materialization_kind_t;

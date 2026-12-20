@@ -6815,20 +6815,23 @@ def _v_cvt_pk_u16_u32_dpp16_overlay() -> AmdgpuDescriptorOverlay:
     )
 
 
-def _v_cvt_pk_bf16_f32_overlay() -> AmdgpuDescriptorOverlay:
-    return AmdgpuDescriptorOverlay(
-        descriptor_key="amdgpu.v_cvt_pk_bf16_f32",
-        instruction_name="V_CVT_PK_BF16_F32",
-        mnemonic="v_cvt_pk_bf16_f32",
-        encoding_name="ENC_VOP3",
-        semantic_tag="convert.float.f32.bf16x2",
-        schedule_class=_SCHEDULE_VALU,
-        operands=(
-            AmdgpuOperandOverlay("VDST", _vgpr_result()),
-            AmdgpuOperandOverlay("SRC0", _sgpr_vgpr_operand("low")),
-            AmdgpuOperandOverlay("SRC1", _sgpr_vgpr_operand("high")),
-        ),
-        flags=(DescriptorFlag.DEAD_REMOVABLE,),
+def _v_cvt_pk_float16_f32_overlays() -> tuple[AmdgpuDescriptorOverlay, ...]:
+    return tuple(
+        AmdgpuDescriptorOverlay(
+            descriptor_key=f"amdgpu.v_cvt_pk_{element}_f32",
+            instruction_name=f"V_CVT_PK_{element.upper()}_F32",
+            mnemonic=f"v_cvt_pk_{element}_f32",
+            encoding_name="ENC_VOP3",
+            semantic_tag=f"convert.float.f32.{element}x2",
+            schedule_class=_SCHEDULE_VALU,
+            operands=(
+                AmdgpuOperandOverlay("VDST", _vgpr_result()),
+                AmdgpuOperandOverlay("SRC0", _sgpr_vgpr_operand("low")),
+                AmdgpuOperandOverlay("SRC1", _sgpr_vgpr_operand("high")),
+            ),
+            flags=(DescriptorFlag.DEAD_REMOVABLE,),
+        )
+        for element in ("bf16", "f16")
     )
 
 
@@ -8421,7 +8424,7 @@ __all__ = (
     "_v_cvt_f32_u32_overlay",
     "_v_cvt_i32_f32_overlay",
     "_v_cvt_pk_bf16_f32_dpp16_overlay",
-    "_v_cvt_pk_bf16_f32_overlay",
+    "_v_cvt_pk_float16_f32_overlays",
     "_v_cvt_pk_rtz_f16_f32_overlay",
     "_v_cvt_pkrtz_f16_f32_overlay",
     "_v_cvt_f16_packed8_byte_overlays",

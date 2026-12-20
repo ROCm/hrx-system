@@ -381,7 +381,7 @@ def _cdna_core_overlays(
         ),
         *(_v_cvt_scalef32_pk_packed8_overlays() if (isa_generation >= 4) else ()),
         _v_cvt_pk_u16_u32_overlay(),
-        *((_v_cvt_pk_bf16_f32_overlay(),) if (isa_generation >= 4) else ()),
+        *(_v_cvt_pk_float16_f32_overlays() if isa_generation >= 4 else ()),
         _v_cvt_f64_f32_overlay(),
         _v_cvt_f32_f64_overlay(),
         _v_cvt_f32_i32_overlay(),
@@ -2361,7 +2361,7 @@ def _gfx125x_core_overlays() -> tuple[AmdgpuDescriptorOverlay, ...]:
             op_sel_field="OPSEL",
         ),
         *_v_cvt_scale_pk8_overlays(),
-        _v_cvt_pk_bf16_f32_overlay(),
+        *_v_cvt_pk_float16_f32_overlays(),
         _v_cvt_pk_bf16_f32_dpp16_overlay(),
         *_v_pk_with_op_sel_hi_field(
             _v_pk_operand_overlays(
@@ -2689,6 +2689,16 @@ _GFX125X_SUPPLEMENTAL_INSTRUCTIONS = (
                 "SRC0",
                 "FMT_NUM_PK2_F16",
             ),
+        ),
+    ),
+    _gfx125x_supplemental_instruction(
+        name="V_CVT_PK_F16_F32",
+        encoding_name="ENC_VOP3",
+        opcode=0x36F,
+        operands=(
+            _gfx125x_supplemental_vop3_result("FMT_NUM_PK2_F16"),
+            _gfx125x_supplemental_vop3_source(2, "SRC0", "FMT_NUM_F32"),
+            _gfx125x_supplemental_vop3_source(3, "SRC1", "FMT_NUM_F32"),
         ),
     ),
     _gfx125x_supplemental_instruction(
