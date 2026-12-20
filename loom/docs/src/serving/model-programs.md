@@ -586,9 +586,22 @@ ID buffer, its exact full position count, and the same validated media spans
 it would return with enough room for all IDs.
 
 The source owns framing and validation in both calls. A text-only policy can
-use `input.encode(text, flags, -1)` to measure without retaining IDs. A model
-that checks projected image markers against token IDs can obtain the IDs it
-needs for that check. Authored errors propagate to the client on either call.
+use `input.encode(text, flags, -1)` to measure without retaining IDs.
+
+For media represented by repeated raw added tokens, use
+`input.encode_marked(text, flags, capacity, markers)`. It returns the same
+IDs and count as `input.encode` and updates a writable table of
+little-endian `u32` triples. Each `(tag, byte_offset, byte_length)` selects a
+nonempty range in the framed text. Ranges are ordered and disjoint. After
+encoding, `(tag, token_offset, token_count)` locates the corresponding
+whole tokens. For example, an image policy can use the projection index as
+the tag and check the returned count against the number of image features.
+Identical text outside the selected range receives no projection.
+
+A range has count zero if it crosses an ordinary token, mixes raw token IDs
+or widths, or falls partly or wholly outside the emitted prefix. Capacity
+`-1` resolves the ranges during measurement without keeping the IDs.
+Authored errors propagate to the client on either call.
 
 Cold image preparation selects stages and parameter domains for default geometry.
 Warm source receives the requested height and width alongside prompt, seed, and

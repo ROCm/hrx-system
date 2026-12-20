@@ -427,7 +427,10 @@ each spelling before or after normalization as requested. Each index covers
 every possible first byte and shares common prefixes in a compressed radix
 tree. An open input window can borrow a viable spelling from the index while
 waiting for enough bytes to choose the longest match. Each matching spelling
-can contain up to 255 bytes after any normalization.
+can contain up to 255 bytes after any normalization. If the winning entry has
+no longer extension, word constraint, or whitespace stripping, adjacent copies
+can share one match decision. The encoder checks their bytes in place and
+emits as many IDs as fit in the current output.
 
 The **[tiktoken loader](format/tiktoken/tiktoken.h)** reads the BPE vocabulary
 format used by GPT-4, GPT-4o, GPT-3, and Codex models. A `.tiktoken` file
@@ -488,6 +491,14 @@ from the transform buffer. Initialize the offset array before requesting
 spans. In the ByteLevel example `x<|endoftext|>y`, the model sees `x`
 and `y` at `[0, 1)` and `[1, 2)`. The correct IDs alone cannot tell a
 caller where to highlight those tokens in the source.
+
+To locate **raw added tokens** such as media placeholders, install
+`iree_tokenizer_encode_state_observe_raw_tokens` before feeding the stream.
+The callback reports the original spelling's byte offset and the position
+of its emitted ID. Adjacent copies can arrive together. In the example
+above, the callback locates `<|endoftext|>` at byte 1 even when a feed ends
+inside its spelling. It needs no offset array and leaves tokenization
+unchanged.
 
 ### Regex Engine
 

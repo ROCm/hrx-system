@@ -58,8 +58,8 @@ typedef struct iree_tokenizer_special_tokens_t {
   uint16_t bucket_count;
   // Byte to search for with memchr in a single-root table.
   uint8_t first_byte;
-  // Whether a match can affect text before the start of its spelling.
-  bool has_lstrip;
+  // Union of the matching policies in this table.
+  iree_tokenizer_special_token_flags_t combined_flags;
 
   // Single allocation for the tree and token data. NULL for an empty table.
   void* slab;
@@ -183,6 +183,9 @@ typedef struct iree_tokenizer_special_token_match_t {
   uint32_t index;
   // Whether the longest spelling at offset is fully determined.
   bool complete;
+  // True if another exact copy of this spelling always consumes its own
+  // bytes and selects this same entry, regardless of surrounding text.
+  bool repeatable;
 } iree_tokenizer_special_token_match_t;
 
 // Borrows one spelling for the lifetime of the immutable collection.

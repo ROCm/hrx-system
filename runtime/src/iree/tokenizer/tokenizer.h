@@ -501,6 +501,13 @@ iree_status_t iree_tokenizer_decode_batch(
 iree_status_t iree_tokenizer_encode_state_calculate_size(
     const iree_tokenizer_t* tokenizer, iree_host_size_t* out_size);
 
+// Whether the transform buffer can be sized for the largest gap between
+// expected raw tokens. Raw matches bypass the buffer. Use the entire text
+// when either matching stage needs surrounding word or whitespace context.
+// The size is a hint only. An unmatched range can still require growth.
+bool iree_tokenizer_can_size_by_raw_token_gaps(
+    const iree_tokenizer_t* tokenizer, iree_tokenizer_encode_flags_t flags);
+
 // Calculates the recommended transform buffer size for encoding text.
 // The returned size is guaranteed to be:
 //   - A power of two
@@ -589,6 +596,36 @@ void iree_tokenizer_encode_state_deinitialize(
 // The transform_buffer and offset_runs remain as set during initialization.
 iree_status_t iree_tokenizer_encode_state_reset(
     iree_tokenizer_encode_state_t* state, iree_tokenizer_encode_flags_t flags);
+
+// Consecutive copies of one added token recognized in the original input.
+typedef struct iree_tokenizer_raw_token_run_t {
+  // Start of the first spelling in input bytes, excluding stripped whitespace.
+  uint64_t byte_offset;
+  // Position of the first ID in the output, including any framing tokens.
+  uint64_t token_offset;
+  // Number of IDs emitted, each at the next consecutive spelling.
+  iree_host_size_t count;
+  // Bytes per spelling.
+  uint32_t byte_length;
+  // Vocabulary ID shared by the entire run.
+  iree_tokenizer_token_id_t id;
+} iree_tokenizer_raw_token_run_t;
+
+// Synchronous notification of emitted IDs. |run| is borrowed for the call.
+typedef void (*iree_tokenizer_raw_token_callback_fn_t)(
+    void* user_data, const iree_tokenizer_raw_token_run_t* run);
+
+// Observes pre-normalization matches in output order. Install after
+// initializing or resetting |state| and before feeding input. Both feed and
+// finalize may call |callback|. A run may be split across calls. Normalized,
+// model, and template tokens advance the output position without generating
+// notifications. This is independent of TRACK_OFFSETS and needs no per-token
+// offset storage. Reset clears the callback. |user_data| must remain valid
+// until then or until deinitialization. The callback must not reenter or modify
+// the encoder.
+void iree_tokenizer_encode_state_observe_raw_tokens(
+    iree_tokenizer_encode_state_t* state,
+    iree_tokenizer_raw_token_callback_fn_t callback, void* user_data);
 
 // Returns true if the encode state retains work that may produce more tokens.
 // Finalize must be called at least once after all input is accepted, then

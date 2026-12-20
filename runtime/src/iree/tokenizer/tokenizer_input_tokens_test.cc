@@ -122,6 +122,70 @@ TEST_F(TokenizerInputTokensTest, AcceptedMatchWaitsForOutputCredit) {
   }
 }
 
+TEST_F(TokenizerInputTokensTest, OnlyUnambiguousLiteralRunsRepeat) {
+  // The second "ab" and the second normalized "bc" have longer matches.
+  std::string text = "ababé中BCBC中";
+  std::vector<int32_t> expected = {14, 15, 19, 20};
+  for (int i = 0; i < 19; ++i) {
+    text += "<N>";
+  }
+  expected.insert(expected.end(), 19, 12);
+  for (int i = 0; i < 23; ++i) {
+    text += "é🙂";
+  }
+  expected.insert(expected.end(), 23, 16);
+  text += "é<R>";
+  expected.insert(expected.end(), {7, 10});
+
+  std::vector<int32_t> ids(expected.size());
+  iree_host_size_t count = 0;
+  IREE_ASSERT_OK(iree_tokenizer_encode(
+      tokenizer_, iree_make_string_view(text.data(), text.size()),
+      IREE_TOKENIZER_ENCODE_FLAG_NONE,
+      iree_tokenizer_make_token_output(ids.data(), nullptr, nullptr,
+                                       ids.size()),
+      iree_allocator_system(), &count));
+  EXPECT_EQ(count, expected.size());
+  EXPECT_EQ(ids, expected);
+}
+
+TEST_F(TokenizerInputTokensTest, RawPositionsSurviveDeferredMatches) {
+  using Positions = std::vector<std::pair<uint64_t, uint64_t>>;
+  Positions positions;
+  iree_tokenizer_encode_state_observe_raw_tokens(
+      state_,
+      [](void* user_data, const iree_tokenizer_raw_token_run_t* run) {
+        auto& positions = *static_cast<Positions*>(user_data);
+        for (size_t i = 0; i < run->count; ++i) {
+          positions.emplace_back(run->byte_offset + i * run->byte_length,
+                                 run->token_offset + i);
+        }
+      },
+      &positions);
+
+  // "abé" is still a possible longer spelling. The next feed resolves
+  // "ab" and recovers the retained "é" as part of the next token.
+  std::vector<int32_t> tokens;
+  for (const char* part : {"É<N>abé", "🙂é🙂ab"}) {
+    auto text = iree_make_cstring_view(part);
+    while (text.size) {
+      int32_t ids[2];
+      iree_host_size_t consumed = 0, count = 0;
+      IREE_ASSERT_OK(iree_tokenizer_encode_state_feed(
+          state_, text,
+          iree_tokenizer_make_token_output(ids, nullptr, nullptr, 2), &consumed,
+          &count));
+      ASSERT_TRUE(consumed || count);
+      text = iree_string_view_remove_prefix(text, consumed);
+      tokens.insert(tokens.end(), ids, ids + count);
+    }
+  }
+  // The final "ab" only resolves at the end of input.
+  Finalize(&tokens);
+  EXPECT_EQ(tokens, (std::vector<int32_t>{7, 12, 14, 16, 16, 14}));
+  EXPECT_EQ(positions, (Positions{{5, 2}, {7, 3}, {13, 4}, {19, 5}}));
+}
+
 TEST_F(TokenizerInputTokensTest,
        PartitionedMatchesPreserveOrderUnderShortCredit) {
   struct TestCase {
