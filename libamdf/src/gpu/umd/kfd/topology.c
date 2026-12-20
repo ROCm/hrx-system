@@ -581,21 +581,22 @@ static amdf_status_t amdf_gpu_kfd_read_memory_peers(
   for (uint32_t i = 0; amdf_status_is_ok(status) && i < link_count; ++i) {
     amdf_gpu_kfd_link_t link = {0};
     status = amdf_gpu_kfd_read_link(node, node_ordinal, "p2p_links", i, &link);
-    if (!amdf_status_is_ok(status) || link.type != HSA_IOLINK_TYPE_PCIEXPRESS ||
+    if (amdf_status_is_ok(status) && link.type == HSA_IOLINK_TYPE_PCIEXPRESS &&
         (link.flags &
-         (HSA_IOLINK_FLAGS_ENABLED | HSA_IOLINK_FLAGS_NO_PEER_TO_PEER_DMA)) !=
+         (HSA_IOLINK_FLAGS_ENABLED | HSA_IOLINK_FLAGS_NO_PEER_TO_PEER_DMA)) ==
             HSA_IOLINK_FLAGS_ENABLED) {
-      continue;
+      char path[64];
+      snprintf(path, sizeof(path), "%u/gpu_id", link.destination);
+      uint32_t gpu_id = 0;
+      status = amdf_gpu_kfd_read_number(nodes, path, &gpu_id);
+      if (amdf_status_is_ok(status) && gpu_id != 0) {
+        topology->memory_peers.gpu_ids[topology->memory_peers.count++] = gpu_id;
+      }
     }
-    char path[64];
-    snprintf(path, sizeof(path), "%u/gpu_id", link.destination);
-    uint32_t gpu_id = 0;
-    status = amdf_gpu_kfd_read_number(nodes, path, &gpu_id);
+    // KFD can enforce the backing GPU's device cgroup restriction on either
+    // the consumer's P2P link properties or the destination's gpu_id.
     if (status == amdf_linux_error(EPERM)) {
-      // Backing outside the process's device cgroup is not a peer route.
       status = AMDF_STATUS_OK;
-    } else if (amdf_status_is_ok(status) && gpu_id != 0) {
-      topology->memory_peers.gpu_ids[topology->memory_peers.count++] = gpu_id;
     }
   }
   return status;
