@@ -704,26 +704,40 @@ static void loom_low_emission_frame_publish(
 }
 
 // The original order requires memory spills. Prefer eliminating them.
-// Repeated definitions can introduce live ranges that force further spills.
-// Compare the larger cost in each order to retain the memory preference
-// whenever transfers dominate both.
+// Otherwise start with the order that needs less traffic and check what
+// it costs to recreate the definitions displaced by that choice.
 static bool loom_low_emission_frame_reduces_spill_cost(
     const loom_low_allocation_table_t* baseline,
     const loom_low_allocation_table_t* candidate) {
   if (candidate->spill_traffic_bytes == 0) {
     return true;
   }
-  const uint64_t baseline_cost = iree_max(baseline->spill_traffic_bytes,
-                                          baseline->spill_reconstruction_bytes);
-  const uint64_t candidate_cost = iree_max(
-      candidate->spill_traffic_bytes, candidate->spill_reconstruction_bytes);
-  if (candidate_cost != baseline_cost) {
-    return candidate_cost < baseline_cost;
+  const bool prefer_candidate =
+      candidate->spill_traffic_bytes != baseline->spill_traffic_bytes
+          ? candidate->spill_traffic_bytes < baseline->spill_traffic_bytes
+          : candidate->spill_plan_count < baseline->spill_plan_count;
+  const loom_low_allocation_table_t* preferred =
+      prefer_candidate ? candidate : baseline;
+  const loom_low_allocation_table_t* other =
+      prefer_candidate ? baseline : candidate;
+  if (preferred->spill_reconstruction_bytes <=
+      other->spill_reconstruction_bytes) {
+    return prefer_candidate;
   }
-  if (candidate->spill_traffic_bytes != baseline->spill_traffic_bytes) {
-    return candidate->spill_traffic_bytes < baseline->spill_traffic_bytes;
+  // Excess writes alone can outweigh all transfers in the other order.
+  const uint64_t excess =
+      preferred->spill_reconstruction_bytes - other->spill_reconstruction_bytes;
+  if (excess > other->spill_traffic_bytes) {
+    return !prefer_candidate;
   }
-  return candidate->spill_plan_count < baseline->spill_plan_count;
+  // Repair recreates definitions before it places stack transfers. If even
+  // the smaller volume of repeated writes exceeds both transfer estimates,
+  // prefer displacing fewer values since repair changes their live ranges.
+  if (other->spill_reconstruction_bytes > other->spill_traffic_bytes &&
+      preferred->spill_plan_count > other->spill_plan_count) {
+    return !prefer_candidate;
+  }
+  return prefer_candidate;
 }
 
 // Replaces the accepted frame and its arena storage with the winning trial.
