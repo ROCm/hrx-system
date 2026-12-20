@@ -17,8 +17,11 @@
 extern "C" {
 #endif
 
+struct loom_low_schedule_table_t;
+
 // Collects placement constraints, normalizes fixed locations and chooses
 // transport sources before publishing the single endpoint-indexed table.
+// |schedule| supplies selected instruction pairs and block orders when present.
 // Fixed location facts belong to |target_constraints|. Complete assignments and
 // their conflict index are published by finalize_fixed_values after
 // unit-lifetime refinement. |arena| owns the placement table;
@@ -32,7 +35,7 @@ iree_status_t loom_low_allocation_placement_build(
     const loom_liveness_analysis_t* liveness,
     const loom_low_allocation_fixed_value_t* fixed_values,
     iree_host_size_t fixed_value_count,
-    loom_low_placement_pair_use_list_t pair_uses,
+    const struct loom_low_schedule_table_t* schedule,
     loom_low_placement_instruction_preferences_t instruction_preferences,
     iree_arena_allocator_t* arena, iree_arena_allocator_t* preference_arena,
     loom_low_placement_table_t* out_table,

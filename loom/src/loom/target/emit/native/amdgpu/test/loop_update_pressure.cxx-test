@@ -1,0 +1,57 @@
+// RUN: with-checks emit amdgpu-kernel-assembly input=source
+
+// Updating 128 independent rows carries 512 words through a 256-VGPR bank.
+// Keeping each word live until the branch forces spills of intermediate
+// values. Enough pending stores of row offsets can then exhaust the SGPRs.
+// Only the final stores are predicated. Packing each update leaves 67 rows
+// in scratch and avoids spilling the offsets.
+#include <loomcxx/kernel.h>
+#include <loomcxx/target/amdgpu.h>
+
+using Float4 = float __attribute__((ext_vector_type(4)));
+constexpr loom::amdgpu::target device{.kind = "gfx942"};
+
+template <typename, unsigned... Row>
+struct Reductions {
+  static constexpr unsigned rows = sizeof...(Row);
+
+  template <unsigned>
+  using Accumulator = Float4;
+
+  [[loom::inline]] static void sum(unsigned active, unsigned steps,
+                                   const Float4* input, Float4* output,
+                                   Accumulator<Row>... sums) {
+    const unsigned lane = loom::kernel::workitem::id.x;
+    const unsigned group = loom::kernel::workgroup::id.x;
+    for (unsigned column = 0; column < steps; ++column) {
+      ((sums += input[((Row * 9 + column) * 16 + group % 16) * 64 + lane]),
+       ...);
+    }
+    (store(Row, group, lane, active, output, sums), ...);
+  }
+
+  [[loom::inline]] static void store(unsigned row, unsigned group,
+                                     unsigned lane, unsigned active,
+                                     Float4* output, Float4 sum) {
+    if (row < active) {
+      output[(group * rows + row) * 64 + lane] = sum;
+    }
+  }
+
+  [[loom::inline]] static void run(unsigned active, unsigned steps,
+                                   const Float4* input, Float4* output) {
+    sum(active, steps, input, output, Accumulator<Row>{}...);
+  }
+};
+
+[[loom::kernel, loom::target(device), loom::workgroup_size(64, 1, 1),
+  loom::workgroup_count(1024, 1, 1)]]
+void reduce(unsigned active, unsigned steps, const Float4* input,
+            Float4* output) {
+  __make_integer_seq<Reductions, unsigned, 128>::run(active, steps, input,
+                                                     output);
+}
+
+// ----
+CHECK: .amdhsa_private_segment_fixed_size 1072
+CHECK: .amdhsa_next_free_sgpr 12

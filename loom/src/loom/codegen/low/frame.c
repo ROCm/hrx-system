@@ -361,12 +361,41 @@ static iree_status_t loom_low_emission_frame_rename_fixed_inputs(
   return status;
 }
 
-// Use the allocation's still-acquired value domain. A local spill can nominate
-// only its defining block, and only if scheduling moved that definition.
+typedef struct loom_low_source_order_trial_t {
+  // Block indices are stable across spill insertion. The latches must outlive
+  // the trial frame so later repair can schedule the lowered stores in place.
+  iree_arena_allocator_t* arena;
+  // Blocks eligible to change order in the trial.
+  iree_bitmap_t blocks;
+  // Unique latches eligible to carry whole updates through spill repair.
+  iree_bitmap_t latches;
+} loom_low_source_order_trial_t;
+
+// A part already saved at the concat does not live through the backedge.
+static bool loom_low_emission_frame_spills_backedge_part(
+    const loom_low_placement_table_t* placement, loom_value_ordinal_t ordinal) {
+  const loom_low_placement_relation_range_t uses =
+      loom_low_placement_relation_range_for_source_value_ordinal(placement,
+                                                                 ordinal);
+  if (uses.count != 1) {
+    return false;
+  }
+  const uint32_t index =
+      placement->relation_indices_by_source_ordinal[uses.start];
+  const loom_low_placement_relation_flags_t flags =
+      placement->relations[index].flags;
+  return iree_any_bit_set(flags,
+                          LOOM_LOW_PLACEMENT_RELATION_FLAG_BACKEDGE_PART) &&
+         !iree_any_bit_set(flags,
+                           LOOM_LOW_PLACEMENT_RELATION_FLAG_CAPTURED_PART);
+}
+
+// A moved definition can nominate a fitting block. A spilled part of a
+// decomposed loop update can also nominate its latch for whole transport.
 static iree_status_t loom_low_emission_frame_find_source_order_blocks(
     const loom_local_value_domain_t* value_domain,
-    const loom_low_emission_frame_t* frame, iree_arena_allocator_t* arena,
-    iree_bitmap_t* out_blocks) {
+    const loom_low_emission_frame_t* frame,
+    loom_low_source_order_trial_t* trial) {
   if (frame->schedule.scopes.scope_count != 0) {
     return iree_ok_status();
   }
@@ -390,16 +419,32 @@ static iree_status_t loom_low_emission_frame_find_source_order_blocks(
     const loom_low_schedule_node_t* producer = &frame->schedule.nodes[index];
     const loom_low_schedule_block_t* block =
         &frame->schedule.blocks[producer->block_index];
-    if (!block->source_registers_fit ||
-        index - block->node_start == producer->scheduled_ordinal) {
+    if (trial->latches.words &&
+        iree_bitmap_test(trial->latches, producer->block_index)) {
       continue;
     }
-    if (out_blocks->words == NULL) {
+    // A loop payload may exceed the bank in every order. Packing each
+    // update near its producers lets it spill as a unit, retiring temporary
+    // registers before the next update even when the payload cannot fit.
+    if (loom_low_emission_frame_spills_backedge_part(
+            &frame->allocation.placement, ordinal)) {
+      if (!trial->latches.words) {
+        status = loom_low_emission_frame_reserve_bitmap(
+            frame->schedule.block_count, trial->arena, &trial->latches);
+      }
+      if (iree_status_is_ok(status)) {
+        iree_bitmap_set(trial->latches, producer->block_index);
+      }
+    } else if (!block->source_registers_fit ||
+               index - block->node_start == producer->scheduled_ordinal) {
+      continue;
+    }
+    if (iree_status_is_ok(status) && !trial->blocks.words) {
       status = loom_low_emission_frame_reserve_bitmap(
-          frame->schedule.block_count, arena, out_blocks);
+          frame->schedule.block_count, trial->arena, &trial->blocks);
     }
     if (iree_status_is_ok(status)) {
-      iree_bitmap_set(*out_blocks, producer->block_index);
+      iree_bitmap_set(trial->blocks, producer->block_index);
     }
   }
   return status;
@@ -414,9 +459,9 @@ static iree_status_t loom_low_emission_frame_build_impl(
     iree_bitmap_t required_register_values,
     iree_bitmap_t expanded_execution_values,
     iree_bitmap_t per_user_placement_values, iree_arena_allocator_t* arena,
-    loom_low_planning_statistics_t* statistics, bool* out_locations_replayed,
-    iree_bitmap_t* out_source_order_blocks,
-    loom_low_emission_frame_t* out_frame) {
+    loom_low_planning_statistics_t* statistics,
+    loom_low_source_order_trial_t* source_order_trial,
+    bool* out_locations_replayed, loom_low_emission_frame_t* out_frame) {
   *out_frame = (loom_low_emission_frame_t){
       .module = module,
       .function_op = low_func_op,
@@ -473,6 +518,7 @@ static iree_status_t loom_low_emission_frame_build_impl(
   loom_low_schedule_options_t schedule_options = {
       .storage_transport = storage_transport,
       .retained_blocks = retained_blocks,
+      .ordered_latches = options->ordered_latches,
       .memory_accesses = options->memory_accesses,
       .loop_execution = options->loop_execution,
       .residency = out_frame->residency,
@@ -493,12 +539,11 @@ static iree_status_t loom_low_emission_frame_build_impl(
       .strategy = options->schedule_strategy,
       .emitter = options->emitter,
   };
-  if (options->storage_lease_provider != NULL ||
-      out_source_order_blocks != NULL) {
+  if (options->storage_lease_provider != NULL || source_order_trial != NULL) {
     schedule_options.flags |=
         LOOM_LOW_SCHEDULE_FLAG_RETAIN_VALUE_PRODUCER_NODES;
   }
-  if (out_source_order_blocks != NULL) {
+  if (source_order_trial != NULL) {
     schedule_options.flags |= LOOM_LOW_SCHEDULE_FLAG_RETAIN_SOURCE_REGISTER_FIT;
   }
   if (iree_status_is_ok(status) && model.context.body->block_count > 1 &&
@@ -568,12 +613,11 @@ static iree_status_t loom_low_emission_frame_build_impl(
   }
   if (iree_status_is_ok(status)) {
     out_frame->target = out_frame->schedule.target;
-    if (out_source_order_blocks != NULL &&
+    if (source_order_trial != NULL &&
         out_frame->allocation.spill_plan_count != 0 &&
         out_frame->allocation.error_count == 0) {
       status = loom_low_emission_frame_find_source_order_blocks(
-          &model.context.value_domain, out_frame, arena,
-          out_source_order_blocks);
+          &model.context.value_domain, out_frame, source_order_trial);
     }
   }
   loom_low_function_model_deinitialize(&model);
@@ -836,7 +880,7 @@ static iree_status_t loom_low_emission_frame_try_guarded_motion(
         module, low_func_op, options, &retained_blocks, &frame->allocation,
         loom_low_placement_pair_use_list_empty(), required_register_values,
         expanded_execution_values, per_user_placement_values, scratch_arena,
-        statistics, &locations_replayed, NULL, &trial);
+        statistics, NULL, &locations_replayed, &trial);
   }
   bool rejected = !iree_status_is_ok(status);
   if (!rejected) {
@@ -1042,6 +1086,15 @@ static iree_status_t loom_low_emission_frame_apply_materialization_summary(
   return iree_ok_status();
 }
 
+// Keep spill traffic near its users before trying to minimize peak pressure.
+// Spills can interfere with either end of a failed assignment. Within the
+// budget, ordering can also resolve fragmented aliases.
+static bool loom_low_emission_frame_prefers_source_order(
+    const loom_low_allocation_failure_t* failure) {
+  return failure->is_spill_traffic || failure->blocked_by_spill_traffic ||
+         failure->peak_live_units <= failure->budget_units;
+}
+
 // Changing the ready order can retire an interfering assignment sooner.
 // Spill helpers and source-ordered repairs have their own placement policy.
 static bool loom_low_emission_frame_can_reorder_blockers(
@@ -1150,16 +1203,15 @@ static iree_status_t loom_low_emission_frame_build_spill_free_impl(
     }
     iree_arena_reset(scratch_arena);
     loom_low_emission_frame_t frame = {0};
-    iree_bitmap_t source_order_blocks = {0};
+    loom_low_source_order_trial_t source_order = {.arena = repair_arena};
     IREE_RETURN_IF_ERROR(loom_low_emission_frame_build_impl(
         module, low_func_op, frame_options, NULL, NULL,
         loom_low_placement_pair_use_list_empty(), required_register_values,
         expanded_execution_values, rematerialization.per_user_values, arena,
-        statistics, NULL,
-        schedule_policy == LOOM_LOW_SPILL_SCHEDULE_FITTING_BLOCKS
-            ? &source_order_blocks
-            : NULL,
-        &frame));
+        statistics,
+        schedule_policy == LOOM_LOW_SPILL_SCHEDULE_LOCAL_SPILLS ? &source_order
+                                                                : NULL,
+        NULL, &frame));
     if (value_repair_iteration_limit == 0) {
       // All orders share one repair budget until a spill batch introduces
       // new storage and state. Bound rewrites by the value population at
@@ -1175,15 +1227,14 @@ static iree_status_t loom_low_emission_frame_build_spill_free_impl(
         !iree_any_bit_set(frame_options->schedule_flags,
                           LOOM_LOW_SCHEDULE_FLAG_PREFER_SOURCE_ORDER);
     // Above budget, pressure is the next order after rematerialization.
-    // Try it while producers are still shared. Private setups and conflicts
-    // within budget have other repairs ahead of this order.
+    // Try it while producers are still shared unless source order comes first.
     const bool compare_pressure =
         schedule_policy == LOOM_LOW_SPILL_SCHEDULE_COMPARE_TRAFFIC &&
         initial_frame && frame.allocation.error_count != 0 &&
         loom_low_emission_frame_can_reorder_blockers(
             frame_options, &frame.allocation.failure) &&
-        frame.allocation.failure.peak_live_units >
-            frame.allocation.failure.budget_units &&
+        !loom_low_emission_frame_prefers_source_order(
+            &frame.allocation.failure) &&
         rematerialization.per_user_values.bit_count == 0;
     // Register-first banks can fail several allocations before spilling is
     // enabled. Neither those failures nor a replay-only plan price memory
@@ -1192,13 +1243,14 @@ static iree_status_t loom_low_emission_frame_build_spill_free_impl(
         compare_traffic) {
       schedule_policy = LOOM_LOW_SPILL_SCHEDULE_NONE;
     }
-    if (source_order_blocks.words != NULL || compare_traffic ||
+    if (source_order.blocks.words != NULL || compare_traffic ||
         compare_pressure) {
       const loom_low_schedule_retained_blocks_t retained = {
           .schedule = &frame.schedule,
-          .changed_blocks = source_order_blocks,
+          .changed_blocks = source_order.blocks,
       };
       loom_low_emission_frame_options_t trial_options = *frame_options;
+      trial_options.ordered_latches = source_order.latches;
       if (compare_pressure) {
         trial_options.schedule_strategy = LOOM_LOW_SCHEDULE_STRATEGY_PRESSURE;
       } else {
@@ -1213,18 +1265,23 @@ static iree_status_t loom_low_emission_frame_build_spill_free_impl(
       loom_low_emission_frame_t trial = {0};
       IREE_RETURN_IF_ERROR(loom_low_emission_frame_build_impl(
           module, low_func_op, &trial_options,
-          source_order_blocks.words ? &retained : NULL, NULL,
+          source_order.blocks.words ? &retained : NULL, NULL,
           loom_low_placement_pair_use_list_empty(), required_register_values,
           expanded_execution_values, rematerialization.per_user_values,
           scratch_arena, statistics, NULL, NULL, &trial));
       loom_low_emission_frame_record_memory_high_water(
           frame_checkpoint, repair_arena, scratch_arena, statistics);
+      // Carrying more loop state than the bank can hold requires some spills
+      // in either order. Compare their cost even if neither frame fits.
+      const bool price_spills =
+          compare_traffic || (source_order.latches.words &&
+                              frame.allocation.spill_traffic_bytes != 0);
       const bool improved =
           trial.schedule.error_count == 0 &&
           trial.allocation.error_count == 0 &&
           (trial.allocation.spill_plan_count == 0 ||
-           (compare_traffic && loom_low_emission_frame_reduces_spill_cost(
-                                   &frame.allocation, &trial.allocation)));
+           (price_spills && loom_low_emission_frame_reduces_spill_cost(
+                                &frame.allocation, &trial.allocation)));
       if (compare_pressure && !improved) {
         // Repair the original failure first. If nothing changes, the trial
         // is exactly the frame we'd build next, including its own blockers.
@@ -1243,6 +1300,7 @@ static iree_status_t loom_low_emission_frame_build_spill_free_impl(
       }
       if (improved || compare_pressure) {
         repair_options.schedule_strategy = trial_options.schedule_strategy;
+        repair_options.ordered_latches = trial_options.ordered_latches;
         if (compare_traffic && trial.allocation.spill_plan_count != 0) {
           // Repair the selected order after rematerialization changes the IR.
           repair_options.schedule_flags = trial_options.schedule_flags;
@@ -1330,11 +1388,8 @@ static iree_status_t loom_low_emission_frame_build_spill_free_impl(
           continue;
         }
       }
-      // Fragmented aliases can also prevent placement when class pressure
-      // fits. Source priority still respects dependencies and issue limits.
       if (can_try_source_order &&
-          (failure->is_spill_traffic ||
-           failure->peak_live_units <= failure->budget_units)) {
+          loom_low_emission_frame_prefers_source_order(failure)) {
         repair_options.schedule_strategy =
             LOOM_LOW_SCHEDULE_STRATEGY_SOURCE_PRIORITY;
         loom_low_emission_frame_advance_repair_iteration(statistics);

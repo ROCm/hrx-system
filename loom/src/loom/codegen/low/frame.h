@@ -83,6 +83,8 @@ typedef struct loom_low_emission_frame_options_t {
   loom_low_schedule_diagnostic_flags_t schedule_diagnostic_flags;
   // Schedule retention requested by the final instruction emitter.
   loom_low_schedule_flags_t schedule_flags;
+  // Repair-owned loop latches using source order and whole update payloads.
+  iree_bitmap_t ordered_latches;
   // Allocation retention requested by downstream target planning.
   loom_low_allocation_flags_t allocation_flags;
   // Whether the current function snapshot contains traffic introduced by an
@@ -218,9 +220,10 @@ typedef iree_status_t (*loom_low_emission_frame_validate_fn_t)(
 
 typedef enum loom_low_spill_schedule_policy_e {
   LOOM_LOW_SPILL_SCHEDULE_NONE = 0,
-  // Keep the issue model and change only reordered blocks whose original
-  // register pressure fit their budgets. Accept only a spill-free trial.
-  LOOM_LOW_SPILL_SCHEDULE_FITTING_BLOCKS,
+  // Keep the issue model and try dependency-ready source order for local
+  // spills in blocks that fit or return a loop's sole backedge payload.
+  // Accept a spill-free trial, or a cheaper plan for whole loop updates.
+  LOOM_LOW_SPILL_SCHEDULE_LOCAL_SPILLS,
   // Compare one alternate order before mutating the IR for that allocation.
   // On initial unspillable bank overflow, accept a spill-free pressure order
   // before recreating any producers. Otherwise preserve the original repair.

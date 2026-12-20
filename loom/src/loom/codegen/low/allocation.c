@@ -999,13 +999,10 @@ static iree_status_t loom_low_allocate_function_impl(
         &state.liveness);
   }
   if (iree_status_is_ok(status) && state.target_constraints.error_count == 0) {
-    const loom_low_placement_pair_use_list_t placement_pair_uses =
-        options->schedule != NULL ? options->schedule->placement_pair_uses
-                                  : loom_low_placement_pair_use_list_empty();
     status = loom_low_allocation_placement_build(
         &state.target_constraints, &model->loop_nest, value_domain,
         model->context.storage_origins, &state.liveness, options->fixed_values,
-        options->fixed_value_count, placement_pair_uses,
+        options->fixed_value_count, options->schedule,
         options->instruction_preferences, arena, &decision_arena,
         &state.placement, &state.preferences);
   }

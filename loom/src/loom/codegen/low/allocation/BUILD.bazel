@@ -139,6 +139,7 @@ loom_cc_library(
         "//loom/src/loom/codegen/low:representation_binding",
         "//loom/src/loom/codegen/low:storage_identity",
         "//loom/src/loom/codegen/low:storage_relation",
+        "//loom/src/loom/codegen/low/schedule",
         "//loom/src/loom/ir",
         "//loom/src/loom/ops:op_defs",
         "//loom/src/loom/ops/low",

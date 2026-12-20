@@ -94,6 +94,9 @@ enum loom_low_placement_relation_flag_bits_e {
   // The other incoming edge keeps the loop argument to which the join
   // forwards this replacement. Prefer that argument's exact location.
   LOOM_LOW_PLACEMENT_RELATION_FLAG_LOOP_UPDATE = 1u << 10,
+  // The concat supplies only this block's unique loop backedge. Materializing
+  // it lets the backedge read one tuple and end its parts at the concat.
+  LOOM_LOW_PLACEMENT_RELATION_FLAG_BACKEDGE_PART = 1u << 11,
 };
 
 // Bitset of loom_low_placement_relation_flag_bits_e values.

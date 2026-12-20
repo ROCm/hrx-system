@@ -163,7 +163,12 @@ iree_status_t loom_low_placement_captures_build(
       aggregate = relation->result_ordinal;
       requires_register = iree_any_bit_set(
           relation->flags, LOOM_LOW_PLACEMENT_RELATION_FLAG_MATERIALIZE_PART);
+      const bool packed_update =
+          requires_register &&
+          iree_any_bit_set(relation->flags,
+                           LOOM_LOW_PLACEMENT_RELATION_FLAG_BACKEDGE_PART);
       has_decomposed_edges =
+          !packed_update &&
           loom_low_placement_select_decomposed_edges(placement, aggregate);
       if (has_decomposed_edges && writes.offsets == NULL &&
           placement->storage.write_relation_count != 0) {

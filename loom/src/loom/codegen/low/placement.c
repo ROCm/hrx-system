@@ -76,7 +76,8 @@ bool loom_low_placement_relation_compose(
   out_relation->flags &= ~(LOOM_LOW_PLACEMENT_RELATION_FLAG_IDENTITY_EDGE |
                            LOOM_LOW_PLACEMENT_RELATION_FLAG_DECOMPOSE_SOURCE |
                            LOOM_LOW_PLACEMENT_RELATION_FLAG_SHARED_INPUT |
-                           LOOM_LOW_PLACEMENT_RELATION_FLAG_LOOP_UPDATE);
+                           LOOM_LOW_PLACEMENT_RELATION_FLAG_LOOP_UPDATE |
+                           LOOM_LOW_PLACEMENT_RELATION_FLAG_BACKEDGE_PART);
   out_relation->source_ordinal = source_to_intermediate->source_ordinal;
   out_relation->source_operand_index = LOOM_LOW_PLACEMENT_SOURCE_OPERAND_NONE;
   out_relation->source_unit_offset =

@@ -778,8 +778,8 @@ class AllocationBenchmark {
       IREE_CHECK_OK(loom_low_allocation_placement_build(
           &constraints, &model_.loop_nest, &model_.context.value_domain,
           model_.context.storage_origins, &liveness_, fixed_values_.data(),
-          fixed_values_.size(), loom_low_placement_pair_use_list_empty(), {},
-          &base_arena_, &base_arena_, &placement_, &preferences));
+          fixed_values_.size(), nullptr, {}, &base_arena_, &base_arena_,
+          &placement_, &preferences));
     }
   }
 
@@ -824,8 +824,8 @@ class AllocationBenchmark {
       IREE_CHECK_OK(loom_low_allocation_placement_build(
           &constraints, &model_.loop_nest, &model_.context.value_domain,
           model_.context.storage_origins, &liveness_, fixed_values_.data(),
-          fixed_values_.size(), loom_low_placement_pair_use_list_empty(), {},
-          &arena, &arena, &placement, &preferences));
+          fixed_values_.size(), nullptr, {}, &arena, &arena, &placement,
+          &preferences));
       result.value_count = placement.value_count;
       benchmark::DoNotOptimize(placement.relations);
     } else if (phase_ == Phase::kUnitLiveness) {

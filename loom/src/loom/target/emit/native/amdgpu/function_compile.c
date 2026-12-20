@@ -132,7 +132,7 @@ iree_status_t loom_amdgpu_function_compile(
       .segment_prefix = options->storage_segment_prefix,
   };
   const loom_low_emission_frame_spill_free_options_t spill_free_options = {
-      .schedule_policy = LOOM_LOW_SPILL_SCHEDULE_FITTING_BLOCKS,
+      .schedule_policy = LOOM_LOW_SPILL_SCHEDULE_LOCAL_SPILLS,
       .materialization_options =
           {
               .has_supported_storage_spaces = true,
