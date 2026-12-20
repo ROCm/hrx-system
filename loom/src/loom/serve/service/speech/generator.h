@@ -146,6 +146,11 @@ typedef struct loom_serve_speech_generator_t {
   const iree_tokenizer_t* tokenizer;
   // Optional copied parameter activity, queried only on serialized owner turns.
   loom_runtime_parameter_activity_t (*parameter_activity)(void* self);
+  // Optional owner-side backing for the prepared batch. AVAILABLE allows
+  // submit, DEFERRED owes a pool wake, and CAPACITY allows a smaller batch
+  // to be prepared. Only AVAILABLE can change the live layout.
+  iree_status_t (*try_grow)(void* self,
+                            loom_runtime_memory_admission_t* out_admission);
 } loom_serve_speech_generator_t;
 
 #ifdef __cplusplus

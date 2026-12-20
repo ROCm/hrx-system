@@ -818,7 +818,6 @@ loom_cc_test(
     args = [
         "--model_source=$(rootpath //loom/src/loom/serve/fixture/speech:prepare.loom)",
         "--test_elastic=true",
-        "--gtest_filter=Parameters/SourceSpeechServiceTest.*",
     ],
     data = SPEECH_SOURCES + SPEECH_VARIANT_SOURCES,
     resource_group = GPU_DEVICE_RESOURCE_GROUP,
@@ -843,7 +842,6 @@ loom_cc_test(
         "--test_workers=2",
         "--model_source=$(rootpath //loom/src/loom/serve/fixture/speech:prepare.loom)",
         "--test_elastic=true",
-        "--gtest_filter=Parameters/SourceSpeechServiceTest.*",
     ],
     data = SPEECH_SOURCES + SPEECH_VARIANT_SOURCES,
     resource_group = GPU_DEVICE_RESOURCE_GROUP,
