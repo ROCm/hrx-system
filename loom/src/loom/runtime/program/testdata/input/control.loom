@@ -13,6 +13,40 @@ func.def public @tokens(%text: buffer, %flags: i32, %capacity: i64) -> (buffer, 
   func.return %ids, %count : buffer, i64
 }
 
+// Two slots distinguish one token from a longer, possibly truncated prefix.
+func.def public throws noinline @single_token(%text: buffer) -> (i32) {
+  %flags = scalar.constant 0 : i32
+  %capacity = scalar.constant 2 : i64
+  %ids, %count = func.call @encode(%text, %flags, %capacity) : (buffer, i32, i64) -> (buffer, i64)
+  %expected = scalar.constant 1 : i64
+  %wrong_count = scalar.cmpi ne, %count, %expected : i64
+  scf.if %wrong_count {
+    %cause = error.constant<invalid_argument> "expected one token" : error
+    scf.throw %cause : error
+  }
+  %start = index.constant 0 : offset
+  %tokens = buffer.view %ids[%start] : buffer -> view<2xi32>
+  %token = view.load %tokens[0] : view<2xi32> -> i32
+  func.return %token : i32
+}
+
+func.def public @token_or_default(%text: buffer, %fallback: i32, %attempts: buffer) -> (i32) {
+  %id = scf.try -> (i32) {
+    %token = func.call @single_token(%text) : (buffer) -> (i32)
+    scf.yield %token : i32
+  } catch(%cause: error) {
+    scf.yield %fallback : i32
+  } finally {
+    %start = index.constant 0 : offset
+    %counter = buffer.view %attempts[%start] : buffer -> view<1xi32>
+    %count = view.load %counter[0] : view<1xi32> -> i32
+    %c1 = scalar.constant 1 : i32
+    %next = scalar.addi %count, %c1 : i32
+    view.store %next, %counter[0] : i32, view<1xi32>
+  }
+  func.return %id : i32
+}
+
 func.def public @marked(%text: buffer, %flags: i32, %capacity: i64, %markers: buffer) -> (buffer, i64, buffer) {
   %ids, %count = func.call @encode_marked(%text, %flags, %capacity, %markers) : (buffer, i32, i64, buffer) -> (buffer, i64)
   func.return %ids, %count, %markers : buffer, i64, buffer

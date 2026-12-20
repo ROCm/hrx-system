@@ -20,8 +20,8 @@ const loom_pass_info_t* loom_project_boundary_representations_pass_info(void);
 iree_status_t loom_project_boundary_representations_run(loom_pass_t* pass,
                                                         loom_module_t* module);
 
-// Projects structured loop state before CFG conversion removes LoopLike
-// boundaries.
+// Projects loop state and protected views before CFG conversion removes
+// the structured boundaries.
 const loom_pass_info_t* loom_project_loop_boundary_representations_pass_info(
     void);
 

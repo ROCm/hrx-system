@@ -86,9 +86,13 @@ class InputTest : public ::testing::TestWithParam<bool> {
     IREE_ASSERT_OK(
         loom_runtime_input_module_create(environment, capability_tokenizer,
                                          input_allocator.allocator(), &module));
-    const iree_string_view_t roots[] = {IREE_SVL("tokens"), IREE_SVL("marked"),
-                                        IREE_SVL("find"), IREE_SVL("check"),
-                                        IREE_SVL("text")};
+    const iree_string_view_t roots[] = {IREE_SVL("tokens"),
+                                        IREE_SVL("marked"),
+                                        IREE_SVL("find"),
+                                        IREE_SVL("check"),
+                                        IREE_SVL("text"),
+                                        IREE_SVL("single_token"),
+                                        IREE_SVL("token_or_default")};
     const loom_runtime_sources_t sources = {.base_directory = IREE_SV(".")};
     IREE_ASSERT_OK(loom_runtime_program_allocate(
         target_environment, environment, &sources,
@@ -585,6 +589,59 @@ TEST_P(InputTest, VocabularyLookupDoesNotInventMissingTokens) {
     iree_vm_variant_reset(&argument);
     iree_vm_variant_reset(&result);
   }
+}
+
+TEST_P(InputTest, TokenPolicyCatchesOnlyDeliberateRaises) {
+  // The direct export transfers the cause and leaves the token slot alone.
+  iree_vm_function_t single = {};
+  IREE_ASSERT_OK(iree_vm_process_lookup_function(
+      loom_runtime_program_process(program), IREE_SV("model"),
+      IREE_SV("single_token"), &single));
+  iree_vm_variant_t text = Text(IREE_SV("ab"));
+  iree_vm_variant_t result = iree_vm_variant_from_i32(42);
+  iree_vm_error_t* raised = nullptr;
+  IREE_ASSERT_OK(iree_vm_invoke(loom_runtime_program_invocation(program),
+                                single, {&text, 1}, {&result, 1}, &raised));
+  ASSERT_NE(raised, nullptr);
+  EXPECT_EQ(iree_vm_error_code(raised), IREE_STATUS_INVALID_ARGUMENT);
+  iree_vm_error_release(raised);
+  int32_t id = 0;
+  IREE_ASSERT_OK(iree_vm_i32_from_variant(result, &id));
+  EXPECT_EQ(id, 42);
+
+  // Keep the counter alive while each invocation consumes its arguments.
+  iree_vm_variant_t owner = Words({0}, kReadWrite);
+  iree_vm_buffer_t* attempts = nullptr;
+  IREE_ASSERT_OK(
+      iree_vm_buffer_ptr_from_variant_borrowed(&types, owner, &attempts));
+  iree_const_byte_span_t counter = iree_const_byte_span_empty();
+  IREE_ASSERT_OK(iree_vm_buffer_map_read(attempts, 0, 4, &counter));
+  const auto run = [&](iree_string_view_t input) {
+    iree_vm_variant_t arguments[] = {
+        Text(input), iree_vm_variant_from_i32(-1),
+        iree_vm_buffer_variant_from_ptr_borrowed(&types, attempts)};
+    return Invoke(IREE_SV("token_or_default"),
+                  iree_vm_variant_span_from_array(arguments), {&result, 1});
+  };
+  IREE_ASSERT_OK(run(IREE_SV("ab")));
+  IREE_ASSERT_OK(iree_vm_i32_from_variant(result, &id));
+  EXPECT_EQ(id, -1);
+  EXPECT_EQ(iree_unaligned_load_le_u32(counter.data), 1u);
+
+  // Invalid UTF-8 returns the same code directly from input.encode. It
+  // bypasses both clauses, and the same invocation can process another token.
+  result = iree_vm_variant_from_i32(42);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, run(IREE_SV("\xff")));
+  IREE_ASSERT_OK(iree_vm_i32_from_variant(result, &id));
+  EXPECT_EQ(id, 42);
+  EXPECT_EQ(iree_unaligned_load_le_u32(counter.data), 1u);
+
+  IREE_ASSERT_OK(run(IREE_SV("b")));
+  IREE_ASSERT_OK(iree_vm_i32_from_variant(result, &id));
+  EXPECT_EQ(id, 1);
+  EXPECT_EQ(iree_unaligned_load_le_u32(counter.data), 2u);
+  iree_vm_variant_reset(&result);
+  iree_vm_variant_reset(&owner);
 }
 
 TEST_P(InputTest, InputRejectionLeavesInvocationReusable) {

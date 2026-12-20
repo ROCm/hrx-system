@@ -55,8 +55,8 @@ static const loom_pass_info_t kPassInfo = {
 
 static const loom_pass_info_t kLoopPassInfo = {
     .name = IREE_SVL("project-loop-boundary-representations"),
-    .description =
-        IREE_SVL("Project physical representations across structured loops."),
+    .description = IREE_SVL(
+        "Project loop state and protected views before CFG conversion."),
     .kind = LOOM_PASS_MODULE,
     .statistic_layout = &loom_boundary_projection_statistics_layout,
 };
@@ -141,14 +141,19 @@ iree_status_t loom_project_boundary_representations_run(loom_pass_t* pass,
 
 iree_status_t loom_project_loop_boundary_representations_run(
     loom_pass_t* pass, loom_module_t* module) {
+  // An early return and a normal yield can carry different views through
+  // one finally. Project their storage and coordinates while both structured
+  // exits are present. Otherwise leave views intact for resumed inlining.
   const loom_boundary_projection_rule_t* rules[] = {
       loom_loop_predicate_boundary_projection_rule(),
       loom_loop_layout_boundary_projection_rule(),
+      loom_view_boundary_projection_rule(),
   };
   return loom_project_boundary_representations_run_rules(
       pass, module,
       (loom_boundary_projection_rule_list_t){
           .values = rules,
-          .count = IREE_ARRAYSIZE(rules),
+          .count = module->may_have_ordered_regions ? IREE_ARRAYSIZE(rules)
+                                                    : IREE_ARRAYSIZE(rules) - 1,
       });
 }

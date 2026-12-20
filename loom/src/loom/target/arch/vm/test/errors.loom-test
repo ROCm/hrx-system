@@ -2,6 +2,9 @@
 
 vm.target<core> @vm
 
+// Unused declarations have no selected target and contribute no signature.
+func.decl import("catalog") throws @unused()
+
 // A code-only observation of a literal needs no diagnostic storage.
 func.def public target(@vm) @literal_code() -> (i32) {
   %cause = error.constant<out_of_range> "no last row" : error
@@ -115,8 +118,176 @@ vm.module core(0.0) {
 vm.target<core> @vm
 
 func.def public throws target(@vm) @reject(%reason: error) {
-  // ERROR@+1: LOWERING/076 {op_name="scf.throw", phase_name="project-errors"}
   scf.throw %reason : error
+}
+
+// ----
+vm.module core(0.0) {
+  section strings alignment(8) {
+    string @string0 = "reject"
+    string @string1 = "vm"
+    string @string2 = "error"
+  }
+
+  section ref_types alignment(8) {
+    namespace @ref_group0 name(@string1) {
+      ref_type @ref_type0 name(@string2)
+    }
+  }
+
+  section signatures alignment(8) {
+    signature @signature0 (ref(@ref_type0)) -> (raised(@ref_type0))
+  }
+
+  section callable_types alignment(8) {
+    callable @callable0 flags([]) depth(0) : @signature0
+  }
+
+  section exports alignment(8) {
+    export @export0 name(@string0) : @callable0 = @function0
+  }
+
+  section functions alignment(8) {
+    func @function0 : @callable0 flags([]) frame(local_bytes = 0, value_registers = 0, ref_registers = 1, function_registers = 0, local_refs = 0, local_functions = 0, call_values = 0) {
+    ^bb0:
+      control.block
+      %r0 = error.require %r0
+      control.return
+    }
+  }
+
+}
+
+// ====
+
+// RUN: emit source-low output=low
+
+vm.target<core> @vm
+
+// Only the catalog supplies a recoverable cause. The native encoder keeps
+// the same two ordinary results inside and outside a protected region.
+func.decl import("input") @encode(%text: buffer, %flags: i32, %capacity: i64) -> (buffer, i64)
+
+func.decl import("catalog") throws @lookup(%length: i64) -> (i32)
+
+func.def public target(@vm) @lookup_or_default(%text: buffer, %flags: i32, %capacity: i64, %fallback: i32) -> (i32) {
+  %result = scf.try -> (i32) {
+    %tokens, %length = func.call @encode(%text, %flags, %capacity) : (buffer, i32, i64) -> (buffer, i64)
+    %value = func.call @lookup(%length) : (i64) -> (i32)
+    scf.yield %value : i32
+  } catch(%cause: error) {
+    scf.yield %fallback : i32
+  }
+  func.return %result : i32
+}
+
+// ----
+low.func.decl import(native, "encode", module = "input") target<vm.core> @encode(%text: reg<vm.ref : buffer>, %flags: reg<vm.value : i32>, %capacity: reg<vm.value : i64>) -> (reg<vm.ref : buffer>, reg<vm.value : i64>)
+
+low.func.decl import(native, "lookup", module = "catalog") target<vm.core> @lookup(%length: reg<vm.value : i64>) -> (reg<vm.value : i32>, reg<vm.ref : error> {role = raised})
+
+low.func.def public target<vm.core>(@vm) abi(vm_function) @lookup_or_default(%text: reg<vm.ref : buffer>, %flags: reg<vm.value : i32>, %capacity: reg<vm.value : i64>, %fallback: reg<vm.value : i32>) -> (reg<vm.value : i32>) asm {
+  %tokens, %length = low.func.call @encode(%text, %flags, %capacity) : (reg<vm.ref : buffer>, reg<vm.value : i32>, reg<vm.value : i64>) -> (reg<vm.ref : buffer>, reg<vm.value : i64>)
+  %value, %38 = low.func.call @lookup(%length) : (reg<vm.value : i64>) -> (reg<vm.value : i32>, reg<vm.ref : error> {role = raised})
+  %39 = ref.compare.null %38
+  low.cond_br %39, ^_bb2, ^_bb3 : reg<vm.value : i1>
+^_bb1(%result: reg<vm.value : i32>):
+  return %result
+^_bb2:
+  low.br ^_bb1(%value: reg<vm.value : i32>)
+^_bb3:
+  low.br ^_bb1(%fallback: reg<vm.value : i32>)
+}
+
+// ====
+
+// RUN: emit source-low output=low
+
+vm.target<core> @vm
+
+// Neither the signature nor the body mentions an error type. The public
+// contract still requires the empty raised field on this successful return.
+func.def public throws target(@vm) @ready(%value: i64) -> (i64) {
+  func.return %value : i64
+}
+
+// ----
+low.func.def public target<vm.core>(@vm) abi(vm_function) @ready(%value: reg<vm.value : i64>) -> (reg<vm.value : i64>, reg<vm.ref : error> {role = raised}) asm {
+  %7 = ref.null : reg<vm.ref : error>
+  return %value, %7
+}
+
+// ====
+
+// RUN: emit source-low output=low
+
+vm.target<core> @vm
+
+func.decl import("input") throws @acquire() -> (buffer)
+
+func.decl import("trace") @finish()
+
+// The view and its storage exist only on success. Early return, raise and
+// normal completion all visit one finally before delivering their own result.
+func.def public throws target(@vm) @first(%skip: i1) -> (i32) {
+  %item = scf.try -> (view<1xi32>) {
+    func.exit %skip : i1 {
+      %missing = scalar.constant -1 : i32
+      func.return %missing : i32
+    }
+    %data = func.call @acquire() : () -> (buffer)
+    %base = index.constant 0 : offset
+    %view = buffer.view %data[%base] : buffer -> view<1xi32>
+    scf.yield %view : view<1xi32>
+  } finally {
+    func.call @finish() : ()
+  }
+  %value = view.load %item[0] : view<1xi32> -> i32
+  func.return %value : i32
+}
+
+// ----
+low.func.decl import(native, "acquire", module = "input") target<vm.core> @acquire() -> (reg<vm.ref : buffer>, reg<vm.ref : error> {role = raised})
+
+low.func.decl import(native, "finish", module = "trace") target<vm.core> @finish()
+
+low.func.def public target<vm.core>(@vm) abi(vm_function) @first(%skip: reg<vm.value : i1>) -> (reg<vm.value : i32>, reg<vm.ref : error> {role = raised}) asm {
+  low.cond_br %skip, ^_bb1, ^_bb2 : reg<vm.value : i1>
+^_bb1:
+  %55 = ref.null : reg<vm.ref : buffer>
+  %56 = ref.null : reg<vm.ref : error>
+  %57 = constant.i32 1 : reg<vm.value : i1>
+  low.br ^_bb5(%55: reg<vm.ref : buffer>, %56: reg<vm.ref : error>, %57: reg<vm.value : i1>)
+^_bb2:
+  %data, %59 = low.func.call @acquire() : () -> (reg<vm.ref : buffer>, reg<vm.ref : error> {role = raised})
+  %60 = ref.compare.null %59
+  low.cond_br %60, ^_bb3, ^_bb4 : reg<vm.value : i1>
+^_bb3:
+  %62 = ref.null : reg<vm.ref : error>
+  %63 = constant.i32 0 : reg<vm.value : i1>
+  low.br ^_bb5(%data: reg<vm.ref : buffer>, %62: reg<vm.ref : error>, %63: reg<vm.value : i1>)
+^_bb4:
+  %64 = ref.null : reg<vm.ref : buffer>
+  %66 = constant.i32 0 : reg<vm.value : i1>
+  low.br ^_bb5(%64: reg<vm.ref : buffer>, %59: reg<vm.ref : error>, %66: reg<vm.value : i1>)
+^_bb5(%item: reg<vm.ref : buffer>, %52: reg<vm.ref : error>, %53: reg<vm.value : i1>):
+  low.func.call @finish() : ()
+  %67 = ref.compare.null %52
+  low.cond_br %67, ^_bb6, ^_bb9 : reg<vm.value : i1>
+^_bb6:
+  low.cond_br %53, ^_bb7, ^_bb8 : reg<vm.value : i1>
+^_bb7:
+  %68 = constant.i32 4294967295
+  %69 = ref.null : reg<vm.ref : error>
+  return %68, %69
+^_bb8:
+  %70 = constant.i64 0
+  %value = buffer.load %item, %70, %70, 0, "i32.x1" : reg<vm.value : i32>
+  %72 = ref.null : reg<vm.ref : error>
+  return %value, %72
+^_bb9:
+  %73 = constant.i32 0
+  return %73, %52
 }
 
 // ====

@@ -41,34 +41,36 @@ const loom_pass_info_t* loom_project_errors_pass_info(void) {
 
 iree_status_t loom_project_errors_run(loom_pass_t* pass,
                                       loom_module_t* module) {
-  const bool has_error = loom_module_contains_error_type(module);
-  if (!has_error && !module->may_have_ordered_regions) {
+  if (!module->may_have_ordered_regions && !module->may_have_throws &&
+      !loom_module_contains_error_type(module)) {
     return iree_ok_status();
   }
-  bool* direct = NULL;
-  if (has_error) {
-    const loom_function_version_list_t* versions =
-        loom_target_pass_capability_function_versions(
-            loom_target_pass_capability_from_pass(pass));
-    const loom_low_pass_capability_t* low =
-        loom_low_pass_capability_from_pass(pass);
-    for (iree_host_size_t i = 0; i < versions->count; ++i) {
-      const loom_function_version_t* version = versions->values[i];
-      if (!loom_low_pass_capability_source_type_supported(
-              low, loom_target_function_version_target_facts(version), module,
-              loom_type_error())) {
-        continue;
-      }
-      if (!direct) {
-        const iree_host_size_t size = module->symbols.count * sizeof(*direct);
-        IREE_RETURN_IF_ERROR(
-            iree_arena_allocate(pass->arena, size, (void**)&direct));
-        memset(direct, 0, size);
-      }
-      direct[loom_func_like_callee(version->function).symbol_id] = true;
+  // A declaration with no concrete version has no target ABI to project.
+  // Select only code-based versions so direct targets need no rewrite or
+  // symbol table allocation.
+  const loom_function_version_list_t* versions =
+      loom_target_pass_capability_function_versions(
+          loom_target_pass_capability_from_pass(pass));
+  const loom_low_pass_capability_t* low =
+      loom_low_pass_capability_from_pass(pass);
+  bool* selected = NULL;
+  for (iree_host_size_t i = 0; i < versions->count; ++i) {
+    const loom_function_version_t* version = versions->values[i];
+    if (loom_low_pass_capability_source_type_supported(
+            low, loom_target_function_version_target_facts(version), module,
+            loom_type_error())) {
+      continue;
     }
+    if (!selected) {
+      const iree_host_size_t size = module->symbols.count * sizeof(*selected);
+      IREE_RETURN_IF_ERROR(
+          iree_arena_allocate(pass->arena, size, (void**)&selected));
+      memset(selected, 0, size);
+    }
+    selected[loom_func_like_callee(version->function).symbol_id] = true;
   }
-  return loom_project_error_values(pass, module, direct);
+  return selected ? loom_project_error_values(pass, module, selected)
+                  : iree_ok_status();
 }
 
 typedef struct loom_low_source_to_low_pass_state_t {
@@ -534,8 +536,8 @@ iree_status_t loom_low_source_to_low_run(loom_pass_t* pass,
       ++selected_projection_count;
       continue;
     }
-    // The callable ABI must preserve a declared raise even if the body
-    // happens to always succeed.
+    // A custom pipeline can omit expansion. Even an always-successful body
+    // must preserve its declared outcome at the callable boundary.
     if (module->may_have_throws &&
         loom_func_like_declares_throws(selection->func)) {
       status = loom_diagnose_exceptional_exit(pass, module, selection->func.op);
