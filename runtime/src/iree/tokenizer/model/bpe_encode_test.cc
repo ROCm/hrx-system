@@ -245,6 +245,30 @@ TEST(BPEEncodeTest, LongWordResumesAcrossProvenBoundariesWithoutGrowth) {
                                         &consumed, &written));
 }
 
+TEST(BPEEncodeTest, RepeatedByteWindowsIncludeTheRightAtom) {
+  testing::ScopedVocabBuilder builder;
+  for (const char* spelling : {"a", "b", "ab"}) {
+    builder.AddToken(spelling);
+  }
+  builder.AddMerge(0, 1);
+  testing::ScopedVocab vocab(builder.Build());
+  iree_tokenizer_model_t* raw_model = nullptr;
+  IREE_ASSERT_OK(iree_tokenizer_bpe_model_allocate(
+      vocab.get(), IREE_TOKENIZER_BPE_FLAG_BYTE_LEVEL_INPUT,
+      iree_allocator_system(), &raw_model));
+  testing::ScopedModel model(raw_model);
+
+  // The first window splits after 2047 'a' bytes. The same prefix in
+  // the next window is reusable only if its last 'a' cannot merge with 'b'.
+  const std::string prefix(2 * 2047, 'a');
+  std::vector<int32_t> expected(prefix.size() + 1, 0);
+  expected.back() = 2;
+  testing::TestEncode(model.get(), prefix + "ab", expected, false);
+  expected.back() = 0;
+  expected[prefix.size() - 1] = 2;
+  testing::TestEncode(model.get(), prefix + "ba", expected, false);
+}
+
 TEST(BPEEncodeTest, OnlyTheTrueEndingReceivesTheSuffix) {
   testing::ScopedVocabBuilder builder;
   for (const char* spelling : {"€", "x</w>", "€x</w>"}) {

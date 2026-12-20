@@ -12,6 +12,7 @@
 #include "iree/base/tooling/flags.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
+#include "iree/tokenizer/byte_level_alphabet.h"
 #include "iree/tokenizer/format/huggingface/tokenizer_json.h"
 #include "iree/tokenizer/testing/build_allocator.h"
 #include "iree/vm/buffer.h"
@@ -82,6 +83,27 @@ class InputTest : public ::testing::TestWithParam<bool> {
     tokenizer = replacement;
     LoadProgram(tokenizer);
   }
+  void LoadByteLevelTokenizer(const char* added_tokens) {
+    std::string json = R"({
+      "pre_tokenizer":{"type":"ByteLevel","add_prefix_space":false,
+                       "trim_offsets":false},
+      "model":{"type":"BPE","merges":[],"vocab":{)";
+    // Give each printable alphabet spelling its original byte as the ID.
+    for (unsigned byte = 0; byte < 256; ++byte) {
+      char spelling[2];
+      auto size = iree_tokenizer_byte_level_encode_byte(byte, spelling);
+      if (byte) {
+        json += ',';
+      }
+      json += '"';
+      if (byte == '"' || byte == '\\') {
+        json += '\\';
+      }
+      json.append(spelling, size);
+      json += "\":" + std::to_string(byte);
+    }
+    LoadTokenizer(json + R"(}},"added_tokens":)" + added_tokens + "}");
+  }
   void LoadProgram(const iree_tokenizer_t* capability_tokenizer) {
     IREE_ASSERT_OK(
         loom_runtime_input_module_create(environment, capability_tokenizer,
@@ -135,23 +157,25 @@ class InputTest : public ::testing::TestWithParam<bool> {
     }
     return Text(iree_make_string_view(bytes.data(), bytes.size()), access);
   }
-  void LimitPrefixWorkspace() {
-    // Room for the encoder, one streaming window, and a small result.
-    // Doubling the window alone would consume the entire result budget.
+  void LimitWorkspace(size_t slots = 1) {
+    // Room for the result, the encoder, and one streaming window. Doubling
+    // the window leaves no room for even the result buffer's header.
     iree_host_size_t state_size = 0;
     IREE_ASSERT_OK(
         iree_tokenizer_encode_state_calculate_size(tokenizer, &state_size));
     input_allocator.remaining_bytes =
-        state_size + 2 * IREE_TOKENIZER_TRANSFORM_BUFFER_MAX_SIZE;
+        slots * sizeof(int32_t) + state_size +
+        2 * IREE_TOKENIZER_TRANSFORM_BUFFER_MAX_SIZE;
   }
-  void ExpectSingleId(iree_vm_variant_t* results, uint32_t expected) {
+  void ExpectSingleId(iree_vm_variant_t* results, uint32_t expected,
+                      size_t slots = 1) {
     int64_t count = 0;
     IREE_ASSERT_OK(iree_vm_i64_from_variant(results[1], &count));
     ASSERT_EQ(count, 1);
     iree_vm_buffer_t* ids = nullptr;
     IREE_ASSERT_OK(
         iree_vm_buffer_ptr_from_variant_borrowed(&types, results[0], &ids));
-    ASSERT_EQ(iree_vm_buffer_length(ids), sizeof(int32_t));
+    ASSERT_EQ(iree_vm_buffer_length(ids), slots * sizeof(int32_t));
     EXPECT_EQ(iree_unaligned_load_le_u32(iree_vm_buffer_const_data(ids)),
               expected);
   }
@@ -268,7 +292,7 @@ TEST_P(InputTest, UnmatchedMarkerPreservesWordBoundary) {
   // a whole-word match. Marking them cannot start a new word at the '#'.
   constexpr int32_t kBoundary = IREE_TOKENIZER_TRANSFORM_BUFFER_MAX_SIZE / 2;
   const std::string text = std::string(kBoundary, 'a') + "##!";
-  LimitPrefixWorkspace();
+  LimitWorkspace();
   iree_vm_variant_t arguments[] = {
       Text(iree_make_string_view(text.data(), text.size())),
       iree_vm_variant_from_i32(0), iree_vm_variant_from_i64(1),
@@ -283,11 +307,8 @@ TEST_P(InputTest, UnmatchedMarkerPreservesWordBoundary) {
 }
 
 TEST_P(InputTest, OneIdCanConsumeAnEntireWhitespaceRun) {
-  LoadTokenizer(R"({
-    "model":{"type":"BPE","vocab":{" ":0,"!":1},"merges":[]},
-    "added_tokens":[{"id":2,"content":"!!","single_word":false,
-      "lstrip":true,"rstrip":false,"normalized":true,"special":true}]
-  })");
+  LoadByteLevelTokenizer(R"([{"id":256,"content":"!!","single_word":false,
+      "lstrip":true,"rstrip":false,"normalized":true,"special":true}])");
   const std::string text =
       std::string(2 * IREE_TOKENIZER_TRANSFORM_BUFFER_MAX_SIZE, ' ') + "!!";
   for (auto flags : {IREE_TOKENIZER_ENCODE_FLAG_NONE,
@@ -298,7 +319,7 @@ TEST_P(InputTest, OneIdCanConsumeAnEntireWhitespaceRun) {
     // Matching needs all the spaces until the final spelling is confirmed.
     // With matching off, the first space is already the result.
     if (literal) {
-      LimitPrefixWorkspace();
+      LimitWorkspace();
     }
     const size_t allocations = input_allocator.allocation_count;
     iree_vm_variant_t arguments[] = {Text(iree_make_cstring_view(text.c_str())),
@@ -310,10 +331,31 @@ TEST_P(InputTest, OneIdCanConsumeAnEntireWhitespaceRun) {
                           iree_vm_variant_span_from_array(results)));
     // One result and one workspace, including the entire undecided run.
     EXPECT_LE(input_allocator.allocation_count - allocations, 2u);
-    ExpectSingleId(results, literal ? 0 : 2);
+    ExpectSingleId(results, literal ? ' ' : 256);
     iree_vm_variant_span_reset(iree_vm_variant_span_from_array(arguments));
     iree_vm_variant_span_reset(iree_vm_variant_span_from_array(results));
   }
+}
+
+TEST_P(InputTest, SparseByteModelMergesAcrossDroppedInput) {
+  LoadTokenizer(R"({"version":"2.0","model":{"type":"BPE","byte_level":true,
+      "vocab":{"a":0,"b":1,"ab":2},"merges":[["a","b"]]}})");
+  // The last byte decides the first ID. Reserve the whole span up front
+  // when the caller requests the full result, even for a byte-level model.
+  const std::string text =
+      "a" + std::string(IREE_TOKENIZER_TRANSFORM_BUFFER_MAX_SIZE, '?') + "b";
+  const size_t allocations = input_allocator.allocation_count;
+  iree_vm_variant_t arguments[] = {Text(iree_make_cstring_view(text.c_str())),
+                                   iree_vm_variant_from_i32(0),
+                                   iree_vm_variant_from_i64(text.size())};
+  iree_vm_variant_t results[2] = {};
+  IREE_ASSERT_OK(Invoke(IREE_SV("tokens"),
+                        iree_vm_variant_span_from_array(arguments),
+                        iree_vm_variant_span_from_array(results)));
+  EXPECT_LE(input_allocator.allocation_count - allocations, 2u);
+  ExpectSingleId(results, 2, text.size());
+  iree_vm_variant_span_reset(iree_vm_variant_span_from_array(arguments));
+  iree_vm_variant_span_reset(iree_vm_variant_span_from_array(results));
 }
 
 TEST_P(InputTest, ShortBufferCanGrowWithinARawRun) {
@@ -494,21 +536,24 @@ TEST_P(InputTest, ComposedExpansionUsesOnlyRequestedPrefixCapacity) {
   }
 }
 
-TEST_P(InputTest, MeasurementPreservesAddedTokensAcrossRingBoundaries) {
-  LoadTokenizer(R"({"model":{"type":"BPE","vocab":{"x":0,"y":1,"z":2},
-                    "merges":[]},
-    "added_tokens":[
-      {"id":3,"content":"xy","single_word":false,"lstrip":false,
+TEST_P(InputTest, CountingAndEncodingMatchAcrossWindowBoundaries) {
+  LoadByteLevelTokenizer(R"([
+      {"id":256,"content":"xy","single_word":false,"lstrip":false,
        "rstrip":false,"normalized":true,"special":false},
-      {"id":4,"content":"xyz","single_word":false,"lstrip":false,
-       "rstrip":false,"normalized":true,"special":false}]})");
-  // Measurement uses a bounded mirrored ring. Split the last added token
-  // just after its shorter alternative, with a control on either side.
+      {"id":257,"content":"xyz","single_word":false,"lstrip":false,
+       "rstrip":false,"normalized":true,"special":false}])");
+  // Split the last added token just after its shorter alternative, with
+  // a control on either side. Both calls must fit the same scratch budget.
   const int64_t boundary = IREE_TOKENIZER_TRANSFORM_BUFFER_MAX_SIZE / 2;
   for (int64_t prefix = boundary - 3; prefix < boundary; ++prefix) {
     SCOPED_TRACE(prefix);
-    const std::string text = std::string(prefix, 'z') + "xyz";
+    // Drain several full batches of short segments before the split.
+    std::string text = std::string(prefix, 'z') + "xyz";
+    for (int64_t i = 1; i < prefix; i += 2) {
+      text[i] = '1';
+    }
     for (int64_t capacity : {int64_t{-1}, prefix + 2}) {
+      LimitWorkspace(capacity > 0 ? capacity : 0);
       iree_vm_variant_t arguments[] = {
           Text(iree_make_cstring_view(text.c_str())),
           iree_vm_variant_from_i32(0), iree_vm_variant_from_i64(capacity)};
@@ -524,8 +569,11 @@ TEST_P(InputTest, MeasurementPreservesAddedTokensAcrossRingBoundaries) {
         IREE_ASSERT_OK(iree_vm_buffer_ptr_from_variant_borrowed(
             &types, results[0], &buffer));
         iree_const_byte_span_t bytes = iree_const_byte_span_empty();
-        IREE_ASSERT_OK(iree_vm_buffer_map_read(buffer, prefix * 4, 4, &bytes));
-        EXPECT_EQ(iree_unaligned_load_le_u32(bytes.data), 4u);
+        IREE_ASSERT_OK(
+            iree_vm_buffer_map_read(buffer, (prefix - 1) * 4, 12, &bytes));
+        EXPECT_EQ(iree_unaligned_load_le_u32(bytes.data), text[prefix - 1]);
+        EXPECT_EQ(iree_unaligned_load_le_u32(bytes.data + 4), 257u);
+        EXPECT_EQ(iree_unaligned_load_le_u32(bytes.data + 8), 0u);
       }
       iree_vm_variant_span_reset(iree_vm_variant_span_from_array(arguments));
       iree_vm_variant_span_reset(iree_vm_variant_span_from_array(results));

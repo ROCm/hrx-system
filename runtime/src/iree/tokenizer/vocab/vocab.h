@@ -96,6 +96,12 @@ const iree_tokenizer_token_t* iree_tokenizer_vocab_tokens(
 int32_t iree_tokenizer_vocab_model_unknown_id(
     const iree_tokenizer_vocab_t* vocab);
 
+// True if the importer established that each byte reaching the BPE model
+// starts as a token. Merges cannot bridge a run of missing bytes, though
+// an unresolved segment can still exceed the initial encoder workspace.
+bool iree_tokenizer_vocab_has_byte_alphabet(
+    const iree_tokenizer_vocab_t* vocab);
+
 // Returns the special token roles. The unknown role normally names the
 // model fallback, but explicit metadata can bind it independently.
 iree_tokenizer_special_ids_t iree_tokenizer_vocab_special_ids(

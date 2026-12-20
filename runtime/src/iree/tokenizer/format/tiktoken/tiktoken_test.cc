@@ -276,6 +276,8 @@ TEST_F(TiktokenTest, ConstructWithShuffledByteOrder) {
       &tokenizer));
 
   // "!" is rank zero, and " th" keeps its rank in the rotated alphabet.
+  EXPECT_TRUE(
+      iree_tokenizer_vocab_has_byte_alphabet(iree_tokenizer_vocab(tokenizer)));
   ExpectEncoding(tokenizer, "! the", {0, 259, 'e' - 0x21});
   ExpectEncoding(tokenizer, "abcd", {264});
   ExpectEncoding(tokenizer, "aaa", {266});  // Equal ranks join leftmost.

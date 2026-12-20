@@ -145,33 +145,31 @@ static inline void iree_tokenizer_bpe_emit(
 static void iree_tokenizer_bpe_emit_results(
     iree_tokenizer_bpe_state_t* state, const iree_tokenizer_bpe_model_t* model,
     iree_tokenizer_token_output_t* output) {
+  uint32_t index = state->emit_index;
   if (state->phase == IREE_TOKENIZER_BPE_PHASE_BACKTRACK_EMIT) {
+    // Each stack entry produces one ID. Bound the whole copy by the caller's
+    // output capacity and publish the resume position once.
     const iree_tokenizer_bpe_backtrack_entry_t* stack =
         iree_tokenizer_bpe_state_backtrack_stack(state, model);
-    while (state->emit_index < state->emit_end) {
-      if (!output->capacity) {
-        return;
-      }
-      const iree_tokenizer_bpe_backtrack_entry_t entry =
-          stack[state->emit_index++];
+    const uint32_t end =
+        index + (uint32_t)iree_min(state->emit_end - index, output->capacity);
+    for (; index < end; ++index) {
+      const iree_tokenizer_bpe_backtrack_entry_t entry = stack[index];
       iree_tokenizer_bpe_emit(output, entry.token_id,
                               state->base.input_position, entry.start_byte,
                               entry.end_byte);
     }
   } else {
-    while (state->emit_index < state->emit_end) {
-      if (!output->capacity) {
-        return;
-      }
-      const iree_tokenizer_bpe_symbol_t* symbol =
-          &state->symbols[state->emit_index];
+    while (index < state->emit_end && output->capacity) {
+      const iree_tokenizer_bpe_symbol_t* symbol = &state->symbols[index];
       iree_tokenizer_bpe_emit(output, symbol->token_id,
                               state->base.input_position, symbol->start_byte,
                               symbol->end_byte);
-      state->emit_index += symbol->run_length;
+      index += symbol->run_length;
     }
   }
-  if (!state->prefix_length) {
+  state->emit_index = index;
+  if (!state->prefix_length && index == state->emit_end) {
     state->phase = IREE_TOKENIZER_BPE_PHASE_SEGMENT_START;
   }
 }
@@ -208,10 +206,15 @@ iree_tokenizer_bpe_encode_remainder(iree_tokenizer_bpe_state_t* state,
       const uint8_t* previous =
           data + (state->base.input_position - segment->start);
       // Equal interior windows prove the same IDs and relative offsets.
-      // Include the entire lookahead, even the right atom of a predecessor
-      // test at the very end of the stack.
-      const iree_host_size_t proof_size =
-          iree_max(limit, step + IREE_UNICODE_UTF8_MAX_BYTE_LENGTH);
+      // Include the entire stack window and the right atom of a split at
+      // its edge. ByteLevel consumes one input byte per atom even when its
+      // vocabulary spelling occupies several UTF-8 bytes.
+      const iree_host_size_t max_atom_size =
+          iree_any_bit_set(model->flags,
+                           IREE_TOKENIZER_BPE_FLAG_BYTE_LEVEL_INPUT)
+              ? 1
+              : IREE_UNICODE_UTF8_MAX_BYTE_LENGTH;
+      const iree_host_size_t proof_size = iree_max(limit, step + max_atom_size);
       const bool repeat =
           state->phase == IREE_TOKENIZER_BPE_PHASE_BACKTRACK_EMIT &&
           segment->end - state->base.input_position - step > proof_size &&

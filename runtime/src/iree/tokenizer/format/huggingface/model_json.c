@@ -594,11 +594,30 @@ static iree_status_t iree_tokenizer_bpe_field(void* user_data,
 // spelling per byte. A missing configured unknown is unreachable only if
 // the original model supplies every one. A matcher entry or <0xNN> fallback
 // does not establish that invariant.
-static iree_status_t iree_tokenizer_bpe_resolve_unknown(
-    iree_tokenizer_vocab_builder_t* builder, iree_string_view_t spelling,
+static iree_status_t iree_tokenizer_bpe_resolve_alphabet(
+    iree_tokenizer_vocab_builder_t* builder, iree_string_view_t unknown,
     bool byte_level_alphabet) {
+  unsigned byte = 0;
+  if (byte_level_alphabet) {
+    for (; byte < 256; ++byte) {
+      char bytes[2];
+      uint8_t length =
+          iree_tokenizer_byte_level_encode_byte((uint8_t)byte, bytes);
+      iree_string_view_t symbol = iree_make_string_view(bytes, length);
+      if (iree_tokenizer_vocab_builder_lookup_model_token(builder, symbol) <
+          0) {
+        break;
+      }
+    }
+    if (byte == 256) {
+      iree_tokenizer_vocab_builder_set_byte_alphabet(builder);
+    }
+  }
+  if (!unknown.data) {
+    return iree_ok_status();
+  }
   int32_t id =
-      iree_tokenizer_vocab_builder_lookup_model_token(builder, spelling);
+      iree_tokenizer_vocab_builder_lookup_model_token(builder, unknown);
   if (id >= 0) {
     return iree_tokenizer_vocab_builder_set_special_token(
         builder, IREE_TOKENIZER_SPECIAL_TOKEN_UNK, id);
@@ -606,22 +625,15 @@ static iree_status_t iree_tokenizer_bpe_resolve_unknown(
   if (!byte_level_alphabet) {
     return iree_make_status(IREE_STATUS_NOT_FOUND,
                             "unk_token '%.*s' not found in model vocabulary",
-                            (int)spelling.size, spelling.data);
+                            (int)unknown.size, unknown.data);
   }
-  iree_status_t status = iree_ok_status();
-  for (unsigned i = 0; i < 256 && iree_status_is_ok(status); ++i) {
-    char spelling_bytes[2];
-    uint8_t length =
-        iree_tokenizer_byte_level_encode_byte((uint8_t)i, spelling_bytes);
-    iree_string_view_t symbol = iree_make_string_view(spelling_bytes, length);
-    if (iree_tokenizer_vocab_builder_lookup_model_token(builder, symbol) < 0) {
-      status = iree_make_status(IREE_STATUS_NOT_FOUND,
-                                "model vocabulary lacks unk_token '%.*s' and "
-                                "the ByteLevel spelling of 0x%02X",
-                                (int)spelling.size, spelling.data, i);
-    }
+  if (byte < 256) {
+    return iree_make_status(IREE_STATUS_NOT_FOUND,
+                            "model vocabulary lacks unk_token '%.*s' and "
+                            "the ByteLevel spelling of 0x%02X",
+                            (int)unknown.size, unknown.data, byte);
   }
-  return status;
+  return iree_ok_status();
 }
 
 iree_status_t iree_tokenizer_huggingface_parse_bpe_model(
@@ -693,17 +705,17 @@ iree_status_t iree_tokenizer_huggingface_parse_bpe_model(
     status = iree_tokenizer_vocab_builder_seal_tokens(builder);
   }
 
+  iree_string_view_t unknown = iree_string_view_empty();
   if (iree_status_is_ok(status) && fields.unknown.data) {
-    iree_string_view_t spelling = iree_string_view_empty();
     status =
-        iree_tokenizer_model_json_unescape(fields.unknown, &scratch, &spelling);
-    if (iree_status_is_ok(status)) {
-      bool byte_level_alphabet =
-          iree_any_bit_set(flags, IREE_TOKENIZER_BPE_FLAG_BYTE_LEVEL_INPUT) &&
-          fields.suffix.size == 0;
-      status = iree_tokenizer_bpe_resolve_unknown(builder, spelling,
-                                                  byte_level_alphabet);
-    }
+        iree_tokenizer_model_json_unescape(fields.unknown, &scratch, &unknown);
+  }
+  if (iree_status_is_ok(status)) {
+    const bool byte_level_alphabet =
+        iree_any_bit_set(flags, IREE_TOKENIZER_BPE_FLAG_BYTE_LEVEL_INPUT) &&
+        fields.suffix.size == 0;
+    status = iree_tokenizer_bpe_resolve_alphabet(builder, unknown,
+                                                 byte_level_alphabet);
   }
 
   // Resolve merge token IDs against the same index transferred at build().

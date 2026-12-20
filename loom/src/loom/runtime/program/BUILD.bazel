@@ -603,6 +603,7 @@ loom_cc_test(
         "//runtime/src/iree/testing:gtest",
         "//runtime/src/iree/testing:gtest_main",
         "//runtime/src/iree/tokenizer",
+        "//runtime/src/iree/tokenizer:byte_level_alphabet",
         "//runtime/src/iree/tokenizer/format/huggingface:tokenizer_json",
         "//runtime/src/iree/tokenizer/testing:test_util",
         "//runtime/src/iree/vm",

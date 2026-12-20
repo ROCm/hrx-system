@@ -156,6 +156,11 @@ int32_t iree_tokenizer_vocab_builder_lookup_model_token(
 iree_string_view_t iree_tokenizer_vocab_builder_model_token_text(
     const iree_tokenizer_vocab_builder_t* builder, int32_t token_id);
 
+// Records on a sealed builder that the model uses undecorated ByteLevel
+// input and supplies an original vocabulary token for every byte.
+void iree_tokenizer_vocab_builder_set_byte_alphabet(
+    iree_tokenizer_vocab_builder_t* builder);
+
 // Binds a declared role to a spelling in the sealed vocabulary. This
 // metadata controls neither the model's unknown fallback nor token
 // attributes. In particular, a role alone never causes decode filtering.
