@@ -1218,6 +1218,31 @@ TEST_F(SymbolicExprTest, ProvesLessEqualFromTermFacts) {
   EXPECT_EQ(proof, LOOM_SYMBOLIC_PROOF_TRUE);
 }
 
+TEST_F(SymbolicExprTest, SaturatedRangesPreserveExactDifferences) {
+  const loom_value_id_t value = DefineIndexValue();
+  DefineFacts(value, loom_value_facts_make(1, 2, 1));
+  loom_symbolic_expr_t step = {};
+  IREE_ASSERT_OK(
+      loom_symbolic_expr_from_value(&expression_context_, value, &step));
+  loom_symbolic_expr_t limit = {};
+  loom_symbolic_expr_t shifted = {};
+  loom_symbolic_proof_result_t proof = LOOM_SYMBOLIC_PROOF_UNKNOWN;
+
+  loom_symbolic_expr_constant(INT64_MAX, &limit);
+  IREE_ASSERT_OK(
+      loom_symbolic_expr_add(&expression_context_, &limit, &step, &shifted));
+  IREE_ASSERT_OK(loom_symbolic_expr_prove_le(&expression_context_, &shifted,
+                                             &limit, &proof));
+  EXPECT_EQ(proof, LOOM_SYMBOLIC_PROOF_FALSE);
+
+  loom_symbolic_expr_constant(INT64_MIN, &limit);
+  IREE_ASSERT_OK(
+      loom_symbolic_expr_sub(&expression_context_, &limit, &step, &shifted));
+  IREE_ASSERT_OK(loom_symbolic_expr_prove_le(&expression_context_, &limit,
+                                             &shifted, &proof));
+  EXPECT_EQ(proof, LOOM_SYMBOLIC_PROOF_FALSE);
+}
+
 TEST_F(SymbolicExprTest, RetainedRelationsRefineScopedCounterpartFacts) {
   const loom_predicate_kind_t kinds[] = {
       LOOM_PREDICATE_LT, LOOM_PREDICATE_LE, LOOM_PREDICATE_GT,
