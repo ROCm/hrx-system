@@ -432,6 +432,18 @@ no longer extension, word constraint, or whitespace stripping, adjacent copies
 can share one match decision. The encoder checks their bytes in place and
 emits as many IDs as fit in the current output.
 
+`single_word` requires a non-word neighbor or the end of the span on
+each side. For example, `cat` matches in `(cat)` but not in `_cat`,
+`cats`, or `caté`. A raw token ends the current normalized span.
+Feed boundaries and output capacity never end a span.
+
+Schema `1.0` uses the Unicode 16 word class and skips the entire longest
+spelling if its word check fails. Schema `2.0` can find a later match
+inside that spelling. Its word class combines Unicode 18 Alphabetic with
+Unicode 8 marks, decimal digits, and connector punctuation, plus the two
+join controls. If two tokens normalize to the same spelling, the first
+declaration wins.
+
 The **[tiktoken loader](format/tiktoken/tiktoken.h)** reads the BPE vocabulary
 format used by GPT-4, GPT-4o, GPT-3, and Codex models. A `.tiktoken` file
 contains only base64-encoded byte strings and integer ranks. To reconstruct

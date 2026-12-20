@@ -310,8 +310,57 @@ TEST(BPEByteLevelTest, EmptyFeedPreservesPartialLiteral) {
 }
 
 //===----------------------------------------------------------------------===//
-// Post-Normalization Special Token Tests
+// Added Token Matching
 //===----------------------------------------------------------------------===//
+
+TEST(AddedTokenSearchTest, WordConstraintsUseLogicalSpanNeighbors) {
+  for (bool v2 : {false, true}) {
+    const std::string json =
+        std::string(v2 ? R"({"version":"2.0","model":{"byte_level":false,)"
+                       : R"({"model":{)") +
+        R"("type":"BPE","vocab":{"#":0,"c":1,"a":2,"t":3},"merges":[]},
+           "added_tokens":[
+             {"id":4,"content":"##","normalized":false,"single_word":true,
+              "lstrip":false,"rstrip":false,"special":false,"control":false},
+             {"id":5,"content":"zz","normalized":false,"single_word":false,
+              "lstrip":false,"rstrip":false,"special":false,"control":false},
+             {"id":6,"content":"cat","normalized":true,"single_word":true,
+              "lstrip":false,"rstrip":false,"special":false,"control":false},
+             {"id":7,"content":"ca","normalized":true,"single_word":false,
+              "lstrip":false,"rstrip":false,"special":false,"control":false},
+             {"id":8,"content":"at","normalized":true,"single_word":false,
+              "lstrip":false,"rstrip":false,"special":false,"control":false}]})";
+    iree_tokenizer_t* tokenizer = nullptr;
+    IREE_ASSERT_OK(iree_tokenizer_from_huggingface_json(
+        iree_make_cstring_view(json.c_str()), iree_allocator_system(),
+        &tokenizer));
+    TokenizerPtr owner(tokenizer);
+    auto check = [&](const char* text, std::vector<int32_t> expected) {
+      SCOPED_TRACE(text);
+      for (size_t chunk : {0, 1}) {
+        IREE_ASSERT_OK_AND_ASSIGN(
+            auto ids, EncodeStreaming(tokenizer, iree_make_cstring_view(text),
+                                      8, chunk, 1));
+        EXPECT_EQ(ids, expected);
+      }
+    };
+    // A raw token is still a neighbor for raw matches, but starts a new
+    // normalized span. Neither the input window nor output credit does.
+    check("zz## zzcat", {5, 0, 0, 5, 6});
+    check("é## ##_ ##\u200d ##🙂 —##", {0, 0, 0, 0, 0, 0, 4, 4});
+    // Both schemas reject the longest spelling in "cats". Only 2.0 can
+    // find "at" inside it. Neither can take the shorter "ca" at its start.
+    const std::vector<int32_t> rejected =
+        v2 ? std::vector<int32_t>{1, 8} : std::vector<int32_t>{1, 2, 3};
+    check("cats", rejected);
+    check("\u0301cat", rejected);
+    check("cat", {6});
+    // A newer Alphabetic character and a post-Unicode-8 decimal digit
+    // change membership in opposite directions.
+    check("\U0001E6C0## ##\U0001E950",
+          v2 ? std::vector<int32_t>{0, 0, 4} : std::vector<int32_t>{4, 0, 0});
+  }
+}
 
 // Post-normalization special tokens have normalized=true and are matched AFTER
 // the normalizer runs. This test suite verifies correct behavior when these

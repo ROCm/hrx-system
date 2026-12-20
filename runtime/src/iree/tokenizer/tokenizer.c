@@ -16,10 +16,12 @@
 #include "iree/tokenizer/normalizer.h"
 #include "iree/tokenizer/piece_state.h"
 #include "iree/tokenizer/postprocessor.h"
+#include "iree/tokenizer/raw_input.h"
 #include "iree/tokenizer/segmenter.h"
 #include "iree/tokenizer/special_tokens.h"
 #include "iree/tokenizer/tokenizer_instance.h"
 #include "iree/tokenizer/vocab/vocab.h"
+#include "iree/tokenizer/word.h"
 
 //===----------------------------------------------------------------------===//
 // Configuration Constants
@@ -29,6 +31,8 @@
 // between the segmenter and model stages. Larger values amortize vtable
 // call overhead but use more state storage.
 #define IREE_TOKENIZER_SEGMENT_BATCH_SIZE 64
+static_assert(IREE_TOKENIZER_SEGMENT_BATCH_SIZE <= UINT8_MAX,
+              "the batch count must fit in a byte");
 
 // Default string batch size for decode. This determines how many token strings
 // are looked up from vocab before feeding to the decoder. Larger values
@@ -80,11 +84,19 @@ struct iree_tokenizer_encode_state_t {
   // Matching the pending raw spelling again cannot select another entry.
   bool pending_raw_repeatable;
 
-  // Unresolved raw bytes already consumed from the caller. The view always
-  // borrows an immutable token spelling, including any suffix left over
-  // when a shorter token wins. It never points into a caller's feed.
-  iree_string_view_t raw_prefix;
+  // Number of segments queued for the model.
+  uint8_t segment_count;
+  // Prefix of the queued segments already consumed by the model.
+  uint8_t segments_consumed;
 
+  // Unresolved spelling and partial scalar accepted from earlier input.
+  iree_tokenizer_raw_prefix_t raw_prefix;
+  // Bytes proved ordinary but not yet consumed by the normalizer.
+  iree_host_size_t raw_ordinary;
+  // Last Unicode scalar before the first undecided raw spelling.
+  uint32_t raw_previous;
+  // Last Unicode scalar before post_norm_scan_position.
+  uint32_t post_norm_previous;
   // First logical normalized position not ruled out as an added-token start.
   // Retained while segmentation borrows the already searched prefix. Appending
   // normalized bytes and relocating storage preserve earlier rejections.
@@ -101,11 +113,6 @@ struct iree_tokenizer_encode_state_t {
   // View held at a fixed address through every batch of span finalization.
   // NULL data means no span is draining.
   iree_string_view_t finalizing_span;
-
-  // Number of segments queued for the model.
-  iree_host_size_t segment_count;
-  // Prefix of the queued segments already consumed by the model.
-  iree_host_size_t segments_consumed;
 
   // Normalizer in trailing stage storage, or NULL.
   iree_tokenizer_normalizer_state_t* normalizer_state;
@@ -619,6 +626,7 @@ static iree_status_t iree_tokenizer_encode_state_reset_internal(
   state->segmenter_open = false;
   state->finalizing_span = iree_string_view_empty();
   state->post_norm_scan_position = 0;
+  state->post_norm_previous = 0;
   state->post_norm_prefix_length = 0;
   state->segment_count = 0;
   state->segments_consumed = 0;
@@ -640,7 +648,9 @@ static iree_status_t iree_tokenizer_encode_state_reset_internal(
         &state->segmenter_state));
   }
 
-  state->raw_prefix = iree_string_view_empty();
+  memset(&state->raw_prefix, 0, sizeof(state->raw_prefix));
+  state->raw_ordinary = 0;
+  state->raw_previous = 0;
   state->raw_token_callback = NULL;
 
   if (!iree_all_bits_set(
@@ -1071,7 +1081,7 @@ bool iree_tokenizer_encode_state_has_pending(
   if (state->pending_raw_index != UINT32_MAX) {
     return true;
   }
-  if (state->raw_prefix.size > 0) {
+  if (iree_tokenizer_raw_prefix_size(&state->raw_prefix)) {
     return true;
   }
   if (state->segment_count > state->segments_consumed) {
@@ -1110,13 +1120,8 @@ bool iree_tokenizer_encode_state_has_pending(
 static iree_host_size_t iree_tokenizer_whitespace_start(
     iree_string_view_t input, iree_host_size_t end) {
   while (end > 0) {
-    iree_host_size_t start = end - 1;
-    while (start > 0 && ((uint8_t)input.data[start] & 0xC0) == 0x80) {
-      --start;
-    }
-    iree_host_size_t position = start;
-    uint32_t codepoint = iree_unicode_utf8_decode(
-        iree_make_string_view(input.data, end), &position);
+    iree_host_size_t start = end;
+    uint32_t codepoint = iree_tokenizer_previous_scalar(input.data, &start);
     if (!iree_unicode_is_whitespace(codepoint)) {
       break;
     }
@@ -1223,6 +1228,13 @@ iree_tokenizer_encode_state_match_post_norm_special_tokens(
     return IREE_TOKENIZER_POST_NORM_OUTPUT_FULL;
   }
 
+  const bool word_context = iree_any_bit_set(
+      tokens->combined_flags, IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_SINGLE_WORD);
+  if (word_context && !normalized_span_complete) {
+    normalized_text.size -= iree_unicode_utf8_incomplete_tail_length(
+        normalized_text.data, normalized_text.size);
+    *out_segment_limit = normalized_text.size;
+  }
   if (state->post_norm_prefix_length == normalized_text.size &&
       !normalized_span_complete) {
     *out_segment_limit = 0;
@@ -1235,12 +1247,17 @@ iree_tokenizer_encode_state_match_post_norm_special_tokens(
       state->piece ? state->piece->position : state->segmenter_view_start;
   iree_host_size_t searched = state->post_norm_scan_position - start;
   iree_tokenizer_special_token_match_t match =
-      iree_tokenizer_special_tokens_find(
+      iree_tokenizer_special_tokens_scan(
           tokens,
           iree_string_view_substr(normalized_text, searched,
                                   IREE_HOST_SIZE_MAX),
-          normalized_span_complete);
+          state->post_norm_previous, normalized_span_complete);
   match.offset += searched;
+  if (word_context && match.offset > searched) {
+    iree_host_size_t end = match.offset;
+    state->post_norm_previous =
+        iree_tokenizer_previous_scalar(normalized_text.data, &end);
+  }
   state->post_norm_scan_position = start + match.offset;
   state->post_norm_prefix_length =
       match.offset == 0 && !match.complete ? (uint8_t)normalized_text.size : 0;
@@ -1277,6 +1294,11 @@ iree_tokenizer_encode_state_match_post_norm_special_tokens(
   *total_tokens += count;
   iree_host_size_t consumed = match.offset + count * spelling.size;
   state->post_norm_scan_position = start + consumed;
+  if (word_context) {
+    iree_host_size_t end = spelling.size;
+    state->post_norm_previous =
+        iree_tokenizer_previous_scalar(spelling.data, &end);
+  }
   if (state->piece) {
     iree_tokenizer_piece_state_consume(state->piece, consumed);
     iree_tokenizer_piece_state_begin(&state->tokenizer->piece_normalizer,
@@ -1305,7 +1327,8 @@ static bool iree_tokenizer_try_emit_pending_special_token(
       iree_tokenizer_special_tokens_content(tokens, index);
   // Retained bytes from a rejected longer prefix precede the caller's chunk.
   iree_string_view_t suffix =
-      state->pending_raw_repeatable && !state->raw_prefix.size
+      state->pending_raw_repeatable &&
+              !iree_tokenizer_raw_prefix_size(&state->raw_prefix)
           ? *chunk
           : iree_string_view_empty();
   iree_host_size_t count = iree_tokenizer_emit_added_tokens(
@@ -1326,6 +1349,8 @@ static bool iree_tokenizer_try_emit_pending_special_token(
   }
   *total_tokens += count;
   state->pending_raw_index = UINT32_MAX;
+  // A raw match starts an independent normalized span.
+  state->post_norm_previous = 0;
   if (state->piece) {
     iree_tokenizer_piece_state_begin(&state->tokenizer->piece_normalizer,
                                      state->piece);
@@ -1341,7 +1366,7 @@ static void iree_tokenizer_encode_state_queue_segments(
     state->segments[i].start += state->segmenter_view_start;
     state->segments[i].end += state->segmenter_view_start;
   }
-  state->segment_count = count;
+  state->segment_count = (uint8_t)count;
 }
 
 // Drains one batch from a completed span. Every batch borrows the same bytes
@@ -1372,7 +1397,7 @@ static iree_status_t iree_tokenizer_encode_state_drain_segment_span(
 // matches, and leave the caller the exact window used for the decision.
 static iree_host_size_t iree_tokenizer_raw_lstrip_prefix(
     const iree_tokenizer_special_tokens_t* tokens, iree_string_view_t raw,
-    iree_host_size_t write_space, bool span_complete,
+    iree_host_size_t write_space, uint32_t previous, bool span_complete,
     iree_string_view_t* window, iree_tokenizer_special_token_match_t* match) {
   iree_host_size_t strip_from = match->offset;
   if (window->size < raw.size && match->offset > write_space) {
@@ -1383,9 +1408,15 @@ static iree_host_size_t iree_tokenizer_raw_lstrip_prefix(
         iree_tokenizer_whitespace_end(raw, position, raw.size);
     if (last_start > write_space) {
       window->size =
-          last_start + iree_min(raw.size - last_start, tokens->max_length + 1);
-      *match =
-          iree_tokenizer_special_tokens_find(tokens, *window, span_complete);
+          last_start +
+          iree_min(raw.size - last_start,
+                   tokens->max_length + IREE_UNICODE_UTF8_MAX_BYTE_LENGTH);
+      if (!span_complete) {
+        window->size -= iree_unicode_utf8_incomplete_tail_length(window->data,
+                                                                 window->size);
+      }
+      *match = iree_tokenizer_special_tokens_scan(tokens, *window, previous,
+                                                  span_complete);
       // If the spelling starts at the end of the run, we have already
       // checked every byte back to |position|.
       strip_from = match->offset == last_start ? position : match->offset;
@@ -1397,23 +1428,6 @@ static iree_host_size_t iree_tokenizer_raw_lstrip_prefix(
     return iree_tokenizer_whitespace_start(raw, strip_from);
   }
   return match->offset;
-}
-
-// Consume in logical order: retained spelling bytes first, then new input.
-// In particular, accepting a shorter spelling may leave a retained suffix
-// that must go through the very same search.
-static void iree_tokenizer_consume_raw(iree_tokenizer_encode_state_t* state,
-                                       iree_string_view_t* chunk,
-                                       iree_host_size_t length) {
-  if (state->raw_prefix.size > 0) {
-    iree_host_size_t retained = iree_min(state->raw_prefix.size, length);
-    state->raw_prefix = iree_string_view_substr(state->raw_prefix, retained,
-                                                IREE_HOST_SIZE_MAX);
-    length -= retained;
-  }
-  if (length > 0) {
-    *chunk = iree_string_view_substr(*chunk, length, IREE_HOST_SIZE_MAX);
-  }
 }
 
 // Find bytes that will belong to the next segment whatever follows.
@@ -1510,7 +1524,7 @@ static iree_status_t iree_tokenizer_encode_state_pump(
         state->partial_segment = false;
       }
     }
-    state->segments_consumed += segments_consumed;
+    state->segments_consumed += (uint8_t)segments_consumed;
     *total_tokens += tokens_written;
     if (segments_consumed > 0 || tokens_written > 0) {
       *out_made_progress = true;
@@ -1550,7 +1564,7 @@ static iree_status_t iree_tokenizer_encode_state_pump(
   // every retained raw prefix byte has been accepted.
   bool finishing_normalizer =
       state->phase == IREE_TOKENIZER_ENCODE_PHASE_NORMALIZE &&
-      state->raw_prefix.size == 0;
+      !iree_tokenizer_raw_prefix_size(&state->raw_prefix);
   if (state->pending_raw_index != UINT32_MAX || finishing_normalizer) {
     if (state->normalizer_state) {
       iree_host_size_t bytes_written = 0;
@@ -1675,54 +1689,66 @@ static iree_status_t iree_tokenizer_encode_state_pump(
     }
   }
 
-  // A feed normally borrows the caller's entire input. If a previous feed
-  // ended inside a spelling, join that prefix with enough lookahead to
-  // decide it. The extra UTF-8 character lets a failed prefix normalize
-  // even when the saved bytes end partway through a codepoint.
-  char joined[UINT8_MAX + IREE_UNICODE_UTF8_MAX_BYTE_LENGTH];
-  iree_string_view_t raw = *chunk;
-  if (state->raw_prefix.size > 0) {
-    raw = state->raw_prefix;
-    if (chunk->size > 0) {
-      iree_host_size_t appended =
-          iree_min(chunk->size, sizeof(joined) - raw.size);
-      memcpy(joined, raw.data, raw.size);
-      memcpy(joined + raw.size, chunk->data, appended);
-      raw = iree_make_string_view(joined, raw.size + appended);
-    }
-  }
+  char joined[IREE_TOKENIZER_RAW_LOOKAHEAD];
+  iree_string_view_t raw =
+      iree_tokenizer_raw_input(&state->raw_prefix, *chunk, joined);
+  iree_host_size_t retained =
+      iree_tokenizer_raw_prefix_size(&state->raw_prefix);
 
   const iree_tokenizer_special_tokens_t* tokens = &tokenizer->special_tokens;
   iree_host_size_t write_space = destination.size;
   iree_host_size_t ordinary_length = raw.size;
-  if (raw.size > 0 && state->pending_raw_index == UINT32_MAX &&
-      !iree_tokenizer_special_tokens_is_empty(tokens) &&
-      !iree_any_bit_set(state->flags,
-                        IREE_TOKENIZER_ENCODE_FLAG_NO_SPECIAL_TOKEN_MATCHING)) {
+  if (state->raw_ordinary) {
+    ordinary_length = iree_min(ordinary_length, state->raw_ordinary);
+  } else if (raw.size > 0 && state->pending_raw_index == UINT32_MAX &&
+             !iree_tokenizer_special_tokens_is_empty(tokens) &&
+             !iree_any_bit_set(
+                 state->flags,
+                 IREE_TOKENIZER_ENCODE_FLAG_NO_SPECIAL_TOKEN_MATCHING)) {
     // Include the longest spelling and its right boundary at the last
     // writable position. Only a left-stripping candidate can reach farther.
     iree_string_view_t window = iree_make_string_view(
-        raw.data, iree_min(raw.size, write_space + tokens->max_length + 1));
+        raw.data, iree_min(raw.size, write_space + tokens->max_length +
+                                         IREE_UNICODE_UTF8_MAX_BYTE_LENGTH));
     bool raw_complete = state->phase == IREE_TOKENIZER_ENCODE_PHASE_NORMALIZE;
+    const bool word_context = iree_any_bit_set(
+        tokens->combined_flags, IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_SINGLE_WORD);
+    if (word_context && !raw_complete) {
+      window.size -=
+          iree_unicode_utf8_incomplete_tail_length(window.data, window.size);
+    }
     iree_tokenizer_special_token_match_t match =
-        iree_tokenizer_special_tokens_find(tokens, window, raw_complete);
+        iree_tokenizer_special_tokens_scan(tokens, window, state->raw_previous,
+                                           raw_complete);
     ordinary_length = match.offset;
     if (ordinary_length > 0 &&
         iree_any_bit_set(tokens->combined_flags,
                          IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_LSTRIP)) {
       ordinary_length = iree_tokenizer_raw_lstrip_prefix(
-          tokens, raw, write_space, raw_complete, &window, &match);
+          tokens, raw, write_space, state->raw_previous, raw_complete, &window,
+          &match);
     }
-    if (ordinary_length == 0) {
+    if (ordinary_length && word_context) {
+      // Keep the negative result even if normalization stops in the middle
+      // of a rejected non-overlapping literal or a multibyte character.
+      state->raw_ordinary = ordinary_length;
+      iree_host_size_t end = ordinary_length;
+      state->raw_previous = iree_tokenizer_previous_scalar(raw.data, &end);
+    } else if (ordinary_length == 0) {
       iree_tokenizer_special_token_flags_t flags = tokens->flags[match.index];
       iree_string_view_t spelling =
           iree_tokenizer_special_tokens_content(tokens, match.index);
       if (!match.complete) {
-        // Every byte has matched the immutable spelling. Borrow those
-        // bytes until the next feed or EOF without retaining caller data.
-        iree_host_size_t accepted = window.size - state->raw_prefix.size;
-        state->raw_prefix =
-            iree_make_string_view(spelling.data, window.size - match.offset);
+        // Only the spelling can be borrowed. A partial scalar belongs
+        // to the caller and must survive either outcome of the match.
+        iree_host_size_t extra =
+            iree_min(raw.size - window.size, sizeof(state->raw_prefix.tail));
+        iree_host_size_t accepted = window.size + extra - retained;
+        state->raw_prefix.spelling = spelling.data;
+        state->raw_prefix.spelling_length =
+            (uint8_t)(window.size - match.offset);
+        state->raw_prefix.tail_length = (uint8_t)extra;
+        memcpy(state->raw_prefix.tail, raw.data + window.size, extra);
         if (accepted > 0) {
           *chunk =
               iree_string_view_substr(*chunk, accepted, IREE_HOST_SIZE_MAX);
@@ -1735,7 +1761,6 @@ static iree_status_t iree_tokenizer_encode_state_pump(
 
       iree_host_size_t consumed = match.offset + spelling.size;
       if (iree_any_bit_set(flags, IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_RSTRIP)) {
-        iree_host_size_t retained = state->raw_prefix.size;
         if (consumed < retained) {
           consumed = iree_tokenizer_whitespace_end(raw, consumed, retained);
         }
@@ -1746,10 +1771,17 @@ static iree_status_t iree_tokenizer_encode_state_pump(
       }
       if (state->raw_token_callback) {
         // A previous feed may already have accepted part of this spelling.
-        state->pending_byte_offset = state->input_end - chunk->size -
-                                     state->raw_prefix.size + match.offset;
+        state->pending_byte_offset =
+            state->input_end - chunk->size - retained + match.offset;
       }
-      iree_tokenizer_consume_raw(state, chunk, consumed);
+      if (word_context) {
+        iree_host_size_t end = spelling.size;
+        state->raw_previous =
+            consumed > match.offset + spelling.size
+                ? 0
+                : iree_tokenizer_previous_scalar(spelling.data, &end);
+      }
+      iree_tokenizer_raw_input_consume(&state->raw_prefix, chunk, consumed);
       state->first_consumed_by_special_token |= state->write_position == 0;
       state->pending_raw_index = match.index;
       state->pending_raw_repeatable = match.repeatable;
@@ -1801,7 +1833,10 @@ static iree_status_t iree_tokenizer_encode_state_pump(
     }
 
     iree_tokenizer_normalizer_commit(state, bytes_written);
-    iree_tokenizer_consume_raw(state, chunk, bytes_consumed);
+    iree_tokenizer_raw_input_consume(&state->raw_prefix, chunk, bytes_consumed);
+    if (state->raw_ordinary) {
+      state->raw_ordinary -= bytes_consumed;
+    }
     *out_made_progress |= bytes_consumed > 0 || bytes_written > 0;
   }
 

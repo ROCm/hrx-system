@@ -38,6 +38,17 @@ enum iree_tokenizer_special_token_flag_bits_e {
 };
 typedef uint8_t iree_tokenizer_special_token_flags_t;
 
+// How a word constraint affects overlapping spellings.
+typedef uint8_t iree_tokenizer_special_token_policy_t;
+enum iree_tokenizer_special_token_policy_e {
+  // Select the longest eligible spelling, resolving ties in insertion order.
+  IREE_TOKENIZER_SPECIAL_TOKEN_POLICY_NATIVE = 0,
+  // Match non-overlapping literals before applying their word constraints.
+  IREE_TOKENIZER_SPECIAL_TOKEN_POLICY_HUGGINGFACE_V1,
+  // On rejection, resume the longest-literal search one byte after its start.
+  IREE_TOKENIZER_SPECIAL_TOKEN_POLICY_HUGGINGFACE_V2,
+};
+
 //===----------------------------------------------------------------------===//
 // Special Tokens Type
 //===----------------------------------------------------------------------===//
@@ -60,6 +71,8 @@ typedef struct iree_tokenizer_special_tokens_t {
   uint8_t first_byte;
   // Union of the matching policies in this table.
   iree_tokenizer_special_token_flags_t combined_flags;
+  // Word class and collision/overlap semantics of the source vocabulary.
+  iree_tokenizer_special_token_policy_t policy;
 
   // Single allocation for the tree and token data. NULL for an empty table.
   void* slab;
@@ -195,14 +208,22 @@ static inline iree_string_view_t iree_tokenizer_special_tokens_content(
   return iree_make_string_view((const char*)bstring + 1, bstring[0]);
 }
 
-// Finds the leftmost, longest literal in |input|. An open span may end with
-// a viable prefix, even if a shorter spelling already matches. In that case
-// input[offset:] is an exact prefix of the returned entry. Present that suffix
-// again with more input, or with |span_complete| set at a logical boundary.
-// A completed span can only return a complete match or exhaust the input.
-iree_tokenizer_special_token_match_t iree_tokenizer_special_tokens_find(
+// Finds the leftmost match after |previous|, the preceding Unicode scalar
+// or zero at the start of a logical span. End of an open view can leave a
+// longer spelling or a right word boundary undecided. Present the returned
+// prefix again with more input or close the span. Bytes of an unfinished
+// right neighbor, if present, extend beyond the returned spelling.
+iree_tokenizer_special_token_match_t iree_tokenizer_special_tokens_scan(
     const iree_tokenizer_special_tokens_t* tokens, iree_string_view_t input,
-    bool span_complete);
+    uint32_t previous, bool span_complete);
+
+// Searches from the beginning of a logical span.
+static inline iree_tokenizer_special_token_match_t
+iree_tokenizer_special_tokens_find(
+    const iree_tokenizer_special_tokens_t* tokens, iree_string_view_t input,
+    bool span_complete) {
+  return iree_tokenizer_special_tokens_scan(tokens, input, 0, span_complete);
+}
 
 // Returns the offset of the first byte that could start a special token,
 // or input.size if none could. The matcher can skip the entire prefix

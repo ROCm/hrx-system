@@ -386,6 +386,10 @@ iree_status_t iree_tokenizer_parse_huggingface_json(
     status = iree_tokenizer_huggingface_build_special_tokens(
         &added_tokens, normalizer, allocator, &special_tokens,
         &special_tokens_post_norm);
+    special_tokens.policy = special_tokens_post_norm.policy =
+        version == IREE_TOKENIZER_HUGGINGFACE_V2
+            ? IREE_TOKENIZER_SPECIAL_TOKEN_POLICY_HUGGINGFACE_V2
+            : IREE_TOKENIZER_SPECIAL_TOKEN_POLICY_HUGGINGFACE_V1;
     if (iree_status_is_ok(status) &&
         !iree_tokenizer_special_tokens_is_empty(&special_tokens)) {
       iree_tokenizer_builder_set_special_tokens(builder, &special_tokens);

@@ -370,6 +370,11 @@ TEST(SpecialTokensSearch, CollisionAndPrefixPrecedence) {
   check("abcxy", true, true, 7);
   check("abcuvw", true, true, 3);
   check("abcxyz", false, true, 4, true);
+  // Only the spelling is known until its right neighbor or EOF arrives.
+  check("word", false, false, 1);
+  check("word\xc3", false, false, 1);
+  check("wordé", false, true, 0);
+  check("word—", false, true, 1);
   check("words", true, true, 0);
   iree_tokenizer_special_tokens_deinitialize(&tokens);
 }
