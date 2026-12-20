@@ -532,7 +532,8 @@ iree_status_t loom_aie2p_leaf_object_emit(
     memcpy(code + code_offset, packet.data, packet.data_length);
     code_offset += packet.data_length;
   }
-  IREE_ASSERT(code_offset == plan->encoded_byte_length);
+  // The final control transfer can also end in an implicit delay window.
+  memset(code + code_offset, 0, plan->encoded_byte_length - code_offset);
 
   for (iree_host_size_t i = 0; i < plan->code_address_fixup_count; ++i) {
     const loom_aie2p_planned_code_address_fixup_t* code_fixup =

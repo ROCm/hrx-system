@@ -388,8 +388,7 @@ iree_status_t loom_aie2p_bundle_plan_analyze(
             return iree_ok_status();
           }
         }
-        control_bundle_count = loom_aie2p_bundle_plan_control_bundle_count(
-            descriptor_set, AIE2P_CORE_DESCRIPTOR_REF_RETURN_);
+        control_bundle_count = 1;
         break;
       }
       case LOOM_AIE2P_BLOCK_TERMINATOR_NONE:
@@ -411,6 +410,9 @@ iree_status_t loom_aie2p_bundle_plan_analyze(
           target_block_index <= block_index
               ? LOOM_AIE2P_BLOCK_ALIGNMENT_DIRECT
               : LOOM_AIE2P_BLOCK_ALIGNMENT_NOP_PREFIX;
+      out_analysis->aligned_block_count +=
+          blocks[target_block_index].alignment ==
+          LOOM_AIE2P_BLOCK_ALIGNMENT_NONE;
       blocks[target_block_index].alignment =
           iree_max(blocks[target_block_index].alignment, alignment);
     }

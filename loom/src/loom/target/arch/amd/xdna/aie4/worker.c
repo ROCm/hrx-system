@@ -157,7 +157,7 @@ typedef struct loom_aie4_block_t {
   uint32_t first_cycle;
   // Positive on comparison headers replaced by LS, LE and LC setup.
   uint32_t trip_count;
-  // Final idle cycles expressed by widening the padding at LE.
+  // Trailing idle cycles encoded in the padding before a jump target or at LE.
   uint8_t drain_cycles;
   // Bytes added to idle packets in the body before a useful LE packet.
   uint8_t idle_padding;
@@ -706,14 +706,24 @@ static iree_status_t loom_aie4_end_block(loom_aie4_core_program_t* program,
   return iree_ok_status();
 }
 
-// A jump destination is a 32-byte fetch boundary. Fallthrough-only
-// successors can start at the very next packet.
+// A jump destination starts a fetch group. Replace trailing idle cycles with
+// wide idle packets, adding cycles only if the predecessor has too few.
 static void loom_aie4_begin_block(loom_aie4_core_program_t* program,
-                                  loom_aie4_block_t* layout) {
+                                  loom_aie4_block_t* previous, uint32_t first) {
+  loom_aie4_block_t* layout = previous + 1;
   uint32_t address = loom_aie4_position(program);
-  if (layout->aligned) {
-    const uint32_t padding = (0u - address) & (LOOM_AIE4_FETCH_BYTES - 1);
-    program->end += padding / sizeof(kNop);
+  const uint32_t padding = (0u - address) & (LOOM_AIE4_FETCH_BYTES - 1);
+  if (layout->aligned && padding) {
+    // |first| also excludes a closed call window. The generated idle forms
+    // cover any remaining gap in at most two packets.
+    const uint32_t idle = program->end - iree_max(first, program->count);
+    const uint32_t width = padding + (idle ? sizeof(kNop) : 0);
+    const uint8_t packets =
+        kIdlePackets[width / sizeof(kNop)].length == width ? 1 : 2;
+    const uint32_t added = packets - iree_min(idle, (uint32_t)packets);
+    previous->drain_cycles = packets;
+    program->end += added;
+    program->extra_bytes += padding - added * sizeof(kNop);
     address += padding;
   }
   layout->address = address;
@@ -1141,7 +1151,7 @@ static iree_status_t loom_aie4_layout_function(
     if (b && blocks[b - 1].trip_count) {
       loom_aie4_end_loop(&program, &blocks[b - 1], cycle, minimum_loop_end);
     }
-    loom_aie4_begin_block(&program, &blocks[b + 1]);
+    loom_aie4_begin_block(&program, &blocks[b], first);
     // A jump may enter a target from anywhere or fall through its delay
     // slots. Count the guaranteed instruction bytes from that boundary.
     if (blocks[b].branches.count || blocks[b + 1].aligned) {

@@ -56,7 +56,7 @@ low.func.def target<amd.xdna.aie2p.core>(@target) @neither_next(%condition: reg<
 }
 
 // ----
-code: 84 01 40 00 00 00 00 00 00 00 00 00 00 00 00 00 84 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 18 00 28 10 00 00 00 00 00 00 00 00 00 00 00 00 3a 21 00 00 00 00 00 30 86 00 00 00 00 00 00 00 00 00 00 00 3a 21 00 00 00 00 00 30 8a 00 00 00 00 00 00 00 00 00 00 00
+code: 84 01 40 00 00 00 00 00 00 00 00 00 00 00 00 00 84 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 18 00 28 10 00 00 00 00 00 00 00 00 18 00 00 10 3a 21 00 00 00 00 00 30 86 00 00 00 00 00 00 00 00 00 00 00 3a 21 00 00 00 00 00 30 8a 00 00 00 00 00 00 00 00 00 00 00
 fixup: section=0 offset=0 kind=1 symbol=0 addend=48
 fixup: section=0 offset=16 kind=1 symbol=0 addend=64
 fixup: section=0 offset=48 kind=1 symbol=0 addend=32
@@ -84,7 +84,7 @@ low.func.def target<amd.xdna.aie2p.core>(@target) @targeted_empty_chain(%conditi
 }
 
 // ----
-code: 84 01 40 00 00 00 00 00 00 00 00 00 00 00 00 00 18 00 28 10 00 00 00 00 00 00 00 00 00 00 00 00 3a 21 00 00 00 00 00 30 86 00 00 00 00 00 00 00 00 00 00 00
+code: 84 01 40 00 00 00 00 00 00 00 00 00 00 00 00 00 18 00 28 10 00 00 00 00 00 00 00 00 18 00 00 10 3a 21 00 00 00 00 00 30 86 00 00 00 00 00 00 00 00 00 00 00
 fixup: section=0 offset=0 kind=1 symbol=0 addend=32
 fixup: section=0 offset=32 kind=1 symbol=0 addend=16
 
@@ -165,14 +165,14 @@ low.func.def target<amd.xdna.aie2p.core>(@target) @loaded_condition(%input: reg<
 }
 
 // ----
-code: b8 00 10 18 18 0b 20 08 98 36 00 00 98 11 04 09 00 00 00 00 00 00 00 00 00 00 84 01 00 00 00 08 00 00 00 00 00 00 00 00 00 00 64 05 20 00 00 05 98 11 14 09 00 00 00 00 00 00 00 00 00 00 00 00 64 09 20 00 00 05 98 11 14 09 00 00 00 00 00 00 00 00
+code: b8 00 10 18 18 0b 20 08 98 36 00 00 98 11 04 09 00 00 00 00 00 00 00 00 00 00 84 01 00 00 00 08 00 00 00 00 00 00 00 00 00 00 64 05 20 00 00 05 98 11 14 09 00 00 00 00 00 00 04 00 00 00 00 00 64 09 20 00 00 05 98 11 14 09 00 00 00 00 00 00 00 00
 fixup: section=0 offset=26 kind=1 symbol=0 addend=64
 
 // ====
 
-// The entry load leaves an implicit timing gap containing an aligned address.
-// The loop backedge retains a direct entry instead of repeating that NOP prefix.
-// The forward exit can share the explicit delay tail of the backedge branch.
+// Widen the final load-latency idle to put the loop's first packet at
+// 0x20. The backedge repeats no padding and the entry path pays no extra
+// cycles. The forward exit can share the backedge's short delay packets.
 // RUN: emit aie2p-leaf @loop_entry_prefix report=code
 
 aie2p.target<core> @target
@@ -192,7 +192,7 @@ low.func.def target<amd.xdna.aie2p.core>(@target) @loop_entry_prefix(%input: reg
 }
 
 // ----
-code: 98 11 14 09 98 1b 04 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 5c fe 03 60 82 20 84 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 84 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 18 00 28 10 00 00 00 00 00 00 00 00 00 00
+code: 98 11 14 09 98 1b 04 00 00 00 00 00 00 00 00 00 00 00 7e 60 2b 00 00 00 00 00 00 20 00 f0 2c 00 5c fe 03 60 82 20 84 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 84 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 18 00 28 10 00 00 00 00 00 00 00 00 00 00
 fixup: section=0 offset=38 kind=1 symbol=0 addend=64
 fixup: section=0 offset=54 kind=1 symbol=0 addend=32
 

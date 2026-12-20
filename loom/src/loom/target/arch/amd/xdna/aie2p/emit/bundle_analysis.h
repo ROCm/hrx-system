@@ -61,6 +61,8 @@ typedef struct loom_aie2p_bundle_plan_analysis_t {
   iree_host_size_t move_slot_count;
   // Conservative branch, return, and delay-bundle capacity.
   iree_host_size_t control_bundle_capacity;
+  // Distinct jump targets that may need an idle packet for alignment.
+  iree_host_size_t aligned_block_count;
   // Direct module-local calls requiring final symbol fixups.
   iree_host_size_t call_fixup_count;
   // Accepted local-storage address fixups in source packet order.

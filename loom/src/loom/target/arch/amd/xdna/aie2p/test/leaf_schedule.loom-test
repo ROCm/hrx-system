@@ -603,7 +603,7 @@ low.func.def target<amd.xdna.aie2p.core>(@target) @fused_forwarded_loop(%first_r
 }
 
 // ----
-issue cycles: 70
+issue cycles: 67
 code bytes: 288
 coissued bundles: 15
 coissued components: 35
