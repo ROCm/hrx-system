@@ -713,6 +713,11 @@ iree_string_view_t iree_tokenizer_vocab_builder_model_token_text(
   return iree_tokenizer_vocab_model_token_text(builder->sealed_vocab, token_id);
 }
 
+void iree_tokenizer_vocab_builder_set_byte_alphabet(
+    iree_tokenizer_vocab_builder_t* builder) {
+  builder->sealed_vocab->has_byte_alphabet = true;
+}
+
 iree_status_t iree_tokenizer_vocab_builder_bind_role(
     iree_tokenizer_vocab_builder_t* builder,
     iree_tokenizer_special_token_t role, iree_string_view_t spelling) {

@@ -566,6 +566,7 @@ TEST_F(ModelJsonTest, ExhaustiveByteLevelModelNeedsNoUnknown) {
       IREE_TOKENIZER_BPE_FLAG_BYTE_LEVEL_INPUT, &reader_, &model_, &vocab_));
   EXPECT_EQ(iree_tokenizer_vocab_special_ids(vocab_).unk, -1);
   EXPECT_EQ(iree_tokenizer_vocab_lookup(vocab_, IREE_SVL("[UNK]")), -1);
+  EXPECT_TRUE(iree_tokenizer_vocab_has_byte_alphabet(vocab_));
   EXPECT_EQ(iree_tokenizer_vocab_token_count(vocab_), 256u);
   const auto alphabet = ByteLevelAlphabet();
   for (int byte = 0; byte < 256; ++byte) {

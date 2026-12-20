@@ -107,6 +107,11 @@ int32_t iree_tokenizer_vocab_model_unknown_id(
   return vocab ? vocab->model_unknown_id : -1;
 }
 
+bool iree_tokenizer_vocab_has_byte_alphabet(
+    const iree_tokenizer_vocab_t* vocab) {
+  return vocab && vocab->has_byte_alphabet;
+}
+
 iree_tokenizer_special_ids_t iree_tokenizer_vocab_special_ids(
     const iree_tokenizer_vocab_t* vocab) {
   if (!vocab) {

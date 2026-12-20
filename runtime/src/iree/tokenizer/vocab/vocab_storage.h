@@ -31,6 +31,8 @@ struct iree_tokenizer_vocab_t {
   iree_host_size_t token_count;
   // Highest valid token ID (-1 if empty).
   int32_t max_token_id;
+  // The model uses undecorated ByteLevel input and covers all 256 bytes.
+  bool has_byte_alphabet;
 
   // Embedded spelling bytes referenced by the records.
   const uint8_t* string_data;

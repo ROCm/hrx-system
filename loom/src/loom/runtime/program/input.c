@@ -255,26 +255,27 @@ static iree_status_t loom_runtime_input_prefix(
   return status;
 }
 
-// Avoid staging a long suffix when the caller may need only a few IDs. Use
-// the result's byte length (four bytes per ID) as an initial text estimate
-// with the usual streaming window as a floor. The stream still sees all of
-// the text and can grow its workspace for an indivisible segment.
+// With a complete byte alphabet, collecting IDs can start with the same
+// window as counting them. Either call may grow it for indivisible segments.
 static iree_host_size_t loom_runtime_input_transform_size(
-    iree_host_size_t largest_gap, iree_host_size_t result_bytes,
+    const iree_tokenizer_t* tokenizer, iree_host_size_t largest_gap,
+    iree_host_size_t result_bytes,
     iree_tokenizer_special_token_flags_t match_flags) {
-  if (!result_bytes) {
-    // Count-only calls pull the entire stream into reusable ID storage.
-    return iree_tokenizer_transform_buffer_recommended_size(largest_gap);
-  }
-  if (result_bytes >= largest_gap ||
+  if (result_bytes &&
       iree_any_bit_set(match_flags, IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_LSTRIP)) {
     // Even one left-stripping token may need to retain every preceding space.
     return iree_tokenizer_transform_buffer_oneshot_size(largest_gap);
   }
-  const iree_host_size_t prefix =
-      iree_tokenizer_transform_buffer_oneshot_size(result_bytes);
   const iree_host_size_t streaming =
       iree_tokenizer_transform_buffer_recommended_size(largest_gap);
+  if (!result_bytes ||
+      iree_tokenizer_vocab_has_byte_alphabet(iree_tokenizer_vocab(tokenizer))) {
+    return streaming;
+  }
+  // A sparse model can merge across arbitrarily many omitted bytes. Reserve
+  // the ordinary span, estimated at four bytes per requested ID for prefixes.
+  const iree_host_size_t prefix = iree_tokenizer_transform_buffer_oneshot_size(
+      iree_min(largest_gap, result_bytes));
   return prefix ? iree_max(prefix, streaming) : 0;
 }
 
@@ -498,7 +499,7 @@ static iree_status_t loom_runtime_input_module_start(
     IREE_TRACE_ZONE_BEGIN_NAMED(z_encode, "loom_serve_input_encode");
     IREE_TRACE_ZONE_APPEND_VALUE_I64(z_encode, text.size);
     const iree_host_size_t transform_size = loom_runtime_input_transform_size(
-        largest_gap, result_bytes, hints.flags);
+        module->tokenizer, largest_gap, result_bytes, hints.flags);
     status =
         loom_runtime_input_encode(module, text, flags, capacity, transform_size,
                                   &markers, &output, &count);

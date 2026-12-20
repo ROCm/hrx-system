@@ -36,8 +36,9 @@ enum { LOOM_RUNTIME_INPUT_ENCODE_FLAG_ALLOW_SHORT_BUFFER = 1u << 16 };
 // zeroed. The ID sequence and count are independent of this storage option.
 // A capacity of -1 measures the complete input with the same flags, returning
 // an empty ID buffer and the exact count. Other negative capacities are
-// invalid. A small prefix or a measurement can start with a streaming window.
-// Encoder workspace may grow for text that must be processed together.
+// invalid. Measurements, small prefixes, and complete ByteLevel encodes can
+// start with a streaming window. Encoder workspace may grow for text that
+// must be processed together.
 //
 // Tokenizer flags use iree_tokenizer_encode_flags_t.
 // ADD_SPECIAL_TOKENS (4) enables tokenizer-defined framing, and

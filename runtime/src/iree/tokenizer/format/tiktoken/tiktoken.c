@@ -567,6 +567,8 @@ iree_status_t iree_tokenizer_parse_tiktoken(
 
   // Reconstruct merge rules against the sealed token set.
   if (iree_status_is_ok(status)) {
+    // The file parser verified that ranks 0..255 permute the single bytes.
+    iree_tokenizer_vocab_builder_set_byte_alphabet(vocab_builder);
     status = iree_tokenizer_tiktoken_reconstruct_merges(
         rank_count, byte_to_rank, vocab_builder);
   }
