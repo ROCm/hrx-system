@@ -119,6 +119,7 @@ _SCALAR_BANKS = {
     "s": _RegisterBank(11, 32, _candidates("eS")),
     "s2": _RegisterBank(12, 32, _candidates("mS2")),
     "s3": _RegisterBank(31, 32, _candidates("mS3")),
+    "rlast": _RegisterBank(35, 32, _candidates("mR28_tlast")),
 }
 
 _CONTROL_REGISTERS = {
@@ -131,6 +132,8 @@ _CONTROL_REGISTERS = {
     "intmode": _RegisterBank(27, 32, ("crIntMMode",)),
     "unpack": _RegisterBank(28, 32, ("crUnpackSize",)),
     "pack": _RegisterBank(32, 32, ("crPackSize",)),
+    "scden": _RegisterBank(33, 32, ("crSCDEn",)),
+    "mcden": _RegisterBank(34, 32, ("crMCDEn",)),
 }
 
 _BANKS = {
@@ -224,8 +227,10 @@ class Operation:
     lock: str = ""
     # Transfers a complete register value or replicates it across lanes.
     register_transfer: bool = False
-    # Consumes a record from a slave stream selected by a P register.
-    stream_read: bool = False
+    # Ordered transfer on the slave, master, or either cascade port.
+    stream: str = ""
+    # Reads a changing hardware value at this position in the effect sequence.
+    observation: bool = False
     # The immediate is resolved against the linked worker's immutable data.
     read_only_address: bool = False
     # Native work class when register and memory effects alone are ambiguous.
@@ -270,8 +275,118 @@ def _stream_reads() -> Iterator[Operation]:
             form,
             (Register("dst", bank),),
             (Register("bss", "p"),),
-            stream_read=True,
+            stream="ss",
         )
+
+    # The same 1024-bit records can enter ZA directly. The cursor forms
+    # either retain the index or return the post-incremented I register.
+    for slot, tag in (("b", ""), ("x", "_b")):
+        for suffix, index, result, source in (
+            ("", tag, (), ()),
+            (".i", f"_idx{tag}_mI_idx_raw_E5", (), (Register("dst", "i"),)),
+            (
+                ".next",
+                f"_idx{tag}_mI_idx_pm_E5",
+                (Register("dst_out", "i"),),
+                (Register("dst", "i"),),
+            ),
+        ):
+            yield Operation(
+                f"vmov{slot}.ss.za{suffix}",
+                f"VMOV{slot.upper()}_mv_ss2z_int{index}",
+                (*result, Register("za", "za")),
+                (*source, Register("bss", "p"), Register("crIntMMode", "intmode")),
+                stream="ss",
+                instruction_class=d.InstructionClass.REGISTER_STAGE,
+            )
+
+
+_FLOAT_FORMATS = (("bf16", "bf16"), ("f16", "fp16"))
+_ROUND_FLOAT = (Register("crRnd", "rnd"), Register("crFPConvSat", "fpconv"))
+
+
+def _cascade() -> Iterator[Operation]:
+    """512-bit transfers, optionally widening or narrowing at the port."""
+    receive = Register("crSCDEn", "scden")
+    send = Register("crMCDEn", "mcden")
+    yield Operation(
+        "vmov.scd", "VMOV_alu_mv_alu", (Register("dst", "x"),), (receive,), stream="scd"
+    )
+    yield Operation(
+        "vmov.mcd", "VMOV_st_mv_mcd_x", (), (Register("src", "x"), send), stream="mcd"
+    )
+    for element, native in _FLOAT_FORMATS:
+        yield Operation(
+            f"vextf.scd.{element}",
+            f"VCONV_fp32_{native}_mv_scd_bf_y_slotX",
+            (Register("dst", "y"),),
+            (receive,),
+            stream="scd",
+        )
+        yield Operation(
+            f"vfptrunc.mcd.{element}",
+            f"VCONV_{native}_fp32_mv_mcd_{native}_y",
+            (),
+            (Register("src", "y"), send, *_ROUND_FLOAT),
+            stream="mcd",
+        )
+    for bit, sign in enumerate(("unsigned", "signed")):
+        yield Operation(
+            f"vsrs.mcd.2x.{sign}",
+            f"VMOV_SRS_2x_mv_mcd_srs_y_srsSign{bit}",
+            (),
+            (
+                Register("src", "y"),
+                Register("base", "s"),
+                send,
+                Register("crRnd", "rnd"),
+                Register("crSRSMode", "srs"),
+                Register("crSat", "sat"),
+            ),
+            stream="mcd",
+        )
+
+
+def _stream_writes() -> Iterator[Operation]:
+    """Plain and floating-point stream writes with static or per-record TLAST."""
+    for name, prefix, body, source, state in (
+        ("mov.ms", "MOV", "", Register("src", "r"), ()),
+        ("vmov.ms", "VMOV", "_mv_vec2ms", Register("src", "x"), ()),
+        *(
+            (
+                f"vmov.ms.{half}",
+                "VMOV",
+                "_mv_vec256b2ms",
+                Register("src", "x", subregister=i),
+                (),
+            )
+            for i, half in enumerate(("low", "high"))
+        ),
+        *(
+            (
+                f"vfptrunc.ms.{element}.{bank}",
+                f"VMOV_CONV_{native}_fp32",
+                f"_mv_vec2ms_{native}_{bank}",
+                Register("src", bank),
+                _ROUND_FLOAT,
+            )
+            for element, native in _FLOAT_FORMATS
+            for bank in ("x", "y")
+        ),
+    ):
+        normal = prefix + ("" if state else "_st") + body
+        for suffix, form, predicate in (
+            ("", f"{normal}_mMStream_tlast_imm", ()),
+            (".last", f"{prefix}_tlast{body}", ()),
+            (
+                ".last.reg",
+                f"{normal}_mMStream_tlast_reg",
+                (Register("tlast", "rlast"),),
+            ),
+        ):
+            yield Operation(
+                name + suffix, form, (), (source, *predicate, *state), stream="ms"
+            )
 
 
 # eL names an even/odd pair in the same R file used by narrower lanes.
@@ -978,7 +1093,7 @@ _OPERATIONS = (
     ),
     *(
         operation
-        for element, native in (("bf16", "bf16"), ("f16", "fp16"))
+        for element, native in _FLOAT_FORMATS
         for operation in (
             Operation(
                 f"vextf.{element}",
@@ -1233,8 +1348,16 @@ _OPERATIONS = (
         (Register("src", "y"),),
         register_transfer=True,
     ),
+    Operation(
+        "mov.cycles",
+        "MOV_alu_mv_mv_mv_cntr2l",
+        (Register("dst", "l"),),
+        observation=True,
+    ),
     *_locks(),
     *_stream_reads(),
+    *_cascade(),
+    *_stream_writes(),
     *_vector_logic(),
     # Two four-pointer loads build one X from either W in the address
     # vector. The second load preserves the first four 64-bit windows.
@@ -1286,6 +1409,8 @@ class Field:
 @dataclass(frozen=True)
 class Instruction:
     form: str
+    # Physical stream port consumed by the encoded instruction, if any.
+    stream: str
     # First native register and ordinal shift for each Low operand.
     registers: tuple[tuple[str, int], ...]
     fields: tuple[Field, ...]
@@ -1397,6 +1522,7 @@ def _schedule_class(
 def _lock_separations(
     memories: dict[str, tuple[bool, schedule.MemoryCycles]],
     itineraries: list[schedule.Itinerary],
+    ports: dict[str, schedule.MemoryCycles],
 ) -> Iterator[d.EventSeparation]:
     """Data-memory distances from LLVM-AIE's AIE4InstrInfo lock model."""
     distance = lock_issue_separation(itineraries)
@@ -1420,6 +1546,25 @@ def _lock_separations(
                 lock, event, resume - memory.first_cycle + 1, d.ModelQuality.EXACT
             )
             yield d.EventSeparation(event, lock, stall, d.ModelQuality.EXACT)
+    # A port can block. Keep its transfer outside the lock request window
+    # and allow an acquire to finish stalling before another port is used.
+    for event, transfer in ports.items():
+        for lock, resume in (("acq", 8), ("rel", 5)):
+            yield d.EventSeparation(
+                lock, event, resume - transfer.first_cycle + 1, d.ModelQuality.ESTIMATED
+            )
+            yield d.EventSeparation(
+                event, lock, transfer.last_cycle + 1, d.ModelQuality.ESTIMATED
+            )
+
+
+def _port_cycles(port: str, timing: schedule.Itinerary) -> schedule.MemoryCycles:
+    """Order blocking transfers where the record actually crosses the port."""
+    resource = {"scd": "SCD_R", "mcd": "MCD_W", "ms": "MSTREAM0__MS_DATA"}[port]
+    (use,) = (u for u in schedule.pipeline_uses(timing) if resource in u.resources)
+    return schedule.MemoryCycles(
+        tuple(range(use.start_cycle, use.start_cycle + use.cycles))
+    )
 
 
 def _reg_class(bank: str, layout: _RegisterBank) -> d.RegClass:
@@ -1469,6 +1614,7 @@ def _descriptors():
     classes = {}
     events: dict[str, RegisterEvent | schedule.MemoryCycles] = {}
     memories = {}
+    ports = {}
     locks = []
     for op in _OPERATIONS:
         order, immediates, fields, choices = _project(op)
@@ -1522,20 +1668,23 @@ def _descriptors():
             )
         effects = ()
         memory_flags = ()
-        if bool(timing.memory) != bool(op.access_bits or op.stream_read):
+        if bool(timing.memory) != bool(op.access_bits or op.stream == "ss"):
             raise ValueError(f"{op.form} has inconsistent transfer timing")
         if timing.memory:
             # Cursor updates write a register and subword stores also read
             # SRAM. SS reads mutate stream state and carry both native flags.
-            load = op.stream_read or not has_property(_FORMS[op.form], "mayStore")
+            load = op.stream == "ss" or not has_property(_FORMS[op.form], "mayStore")
             prefix = "ld" if load else "st"
             event = f"{prefix}{timing.memory.first_cycle}_{timing.memory.last_cycle}"
             events[event] = timing.memory
             memories[event] = (load, timing.memory)
-        if op.stream_read:
-            # SS consumes a record even when its result is dead. Use the
-            # read stage for ordering with memory and locks. The selector
-            # names a stream, so the operation has no SRAM footprint.
+        if op.stream:
+            if not timing.memory:
+                transfer = _port_cycles(op.stream, timing)
+                event = f"{op.stream}{transfer.first_cycle}_{transfer.last_cycle}"
+                events[event] = ports[event] = transfer
+            # Transferring a record is observable even when its result is
+            # dead. None of these accesses owns an SRAM address.
             effects = (
                 d.Effect(
                     d.EffectKind.BARRIER,
@@ -1543,6 +1692,9 @@ def _descriptors():
                     consumer_event=event,
                 ),
             )
+        elif op.observation:
+            # A sample is an ordered observation, without a completion fence.
+            effects = (d.Effect(d.EffectKind.BARRIER),)
         elif op.access_bits:
             effects = (
                 d.Effect(
@@ -1572,6 +1724,7 @@ def _descriptors():
         instructions.append(
             Instruction(
                 op.form,
+                op.stream,
                 tuple(
                     (r.candidates[r.part or 0], int(r.bank in _PAIRS))
                     for r in registers
@@ -1637,12 +1790,12 @@ def _descriptors():
         else:
             instruction_classes = () if op.access_bits else (d.InstructionClass.OTHER,)
         flags = ()
-        if len(op.results) == 1 and d.OperandFlag.STATE_WRITE in operands[0].flags:
-            flags = (d.DescriptorFlag.STATE_ASSIGNMENT,)
-        elif op.stream_read or op.lock == "acq":
-            # Blocking receives and acquires gate subsequent execution.
+        if op.observation or op.stream or op.lock == "acq":
+            # Blocking transfers and acquires gate subsequent execution.
             # Release allows independent register work to advance.
             flags = (d.DescriptorFlag.BARRIER,)
+        elif len(op.results) == 1 and d.OperandFlag.STATE_WRITE in operands[0].flags:
+            flags = (d.DescriptorFlag.STATE_ASSIGNMENT,)
         elif op_kind is d.DescriptorOpKind.CONST or op.read_only_address:
             flags = (d.DescriptorFlag.DEAD_REMOVABLE,)
             constraints += (d.Constraint(d.ConstraintKind.REMATERIALIZABLE, 0),)
@@ -1729,7 +1882,7 @@ def _descriptors():
         timing_events=tuple(d.TimingEvent(ev) for ev in (*events, "acq", "rel")),
         event_separations=(
             *event_separations(events),
-            *_lock_separations(memories, locks),
+            *_lock_separations(memories, locks, ports),
         ),
         supports_native_scheduling=True,
         requires_explicit_asm_surface=True,

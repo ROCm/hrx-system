@@ -46,7 +46,9 @@ typedef struct loom_aie4_form_t {
   // Issue slot occupied in a bundle.
   uint8_t slot;
   // Architectural delay positions following a control transfer.
-  uint8_t delay_slots;
+  uint8_t delay_slots : 6;
+  // Physical cascade port needed for this transfer.
+  uint8_t cascade : 2;
   // Operand positions whose atomic register units are externally clobbered.
   uint8_t write_mask;
   // Per-operand projections from Low allocation ordinals to physical IDs.
@@ -214,6 +216,8 @@ typedef struct loom_aie4_function_t {
   uint32_t resident_capacity;
   // The worker entry ends in DONE. Internal helpers return through LR.
   bool entry;
+  // Physical cascade ports used by emitted instructions in this function.
+  uint8_t cascade;
 } loom_aie4_function_t;
 
 typedef struct loom_aie4_function_report_t {
@@ -537,6 +541,7 @@ static uint32_t loom_aie4_move_descriptor(uint16_t reg_class) {
     case AIE4_CORE_REG_CLASS_ID_AIE4_RACQ:
     case AIE4_CORE_REG_CLASS_ID_AIE4_RREL:
     case AIE4_CORE_REG_CLASS_ID_AIE4_RSEL:
+    case AIE4_CORE_REG_CLASS_ID_AIE4_RLAST:
     case AIE4_CORE_REG_CLASS_ID_AIE4_RINSERT:
     case AIE4_CORE_REG_CLASS_ID_AIE4_RDIV:
       return AIE4_CORE_DESCRIPTOR_REF_CORE_COPY_R;
@@ -1029,6 +1034,7 @@ static iree_status_t loom_aie4_layout_function(
     uint32_t cycle = iree_max(
         first, loom_low_physical_issue_source_ready_cycle(&program.issue, i));
     if (packet.descriptor) {
+      native->cascade |= kForms[packet.descriptor_ordinal].cascade;
       IREE_RETURN_IF_ERROR(loom_aie4_issue_packet(&program, &packet, &cycle));
       loom_low_physical_issue_commit_source(&program.issue, i, cycle);
       continue;
@@ -1599,8 +1605,10 @@ static iree_status_t loom_aie4_emit_linked_worker(
   uint8_t* data = NULL;
   IREE_RETURN_IF_ERROR(iree_arena_allocate(image_arena, length, (void**)&data));
   memset(data, 0, length);
+  uint8_t cascade = 0;
   for (uint16_t i = 0; i < count; ++i) {
     const loom_aie4_function_t* native = &link->functions[i];
+    cascade |= native->cascade;
     for (const loom_aie4_data_site_t* site = native->data_sites; site;
          site = site->next) {
       const uint32_t ordinal =
@@ -1616,7 +1624,8 @@ static iree_status_t loom_aie4_emit_linked_worker(
       .contents = iree_make_const_byte_span(data, length),
       .data = placements,
       .data_count = (uint32_t)definitions.count,
-      .resident_capacity = available};
+      .resident_capacity = available,
+      .cascade = cascade};
   return iree_ok_status();
 }
 

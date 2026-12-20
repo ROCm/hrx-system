@@ -152,13 +152,51 @@ def test_integer_arithmetic_move_slot(
         ("VMOVA_mv_ssa2scl", "y5", "p2", "3c 7e 7a 55"),
         ("VMOVB_mv_ssb2scl", "y3", "p7", "bc e6 4b ef"),
         ("VMOVX_mv_ss2y", "y7", "p1", "bc 1a cf 00"),
+        ("VMOVB_mv_ss2z_int", 15, "p3", "bc e6 0b 7b"),
+        ("VMOVX_mv_ss2z_int_idx_b_mI_idx_pm_E5", "idx6", "p0", "bc 1a 00 3e"),
     ],
 )
-def test_vector_stream_receive(form: str, dst: str, port: str, expected: str) -> None:
+def test_vector_stream_receive(
+    form: str, dst: str | int, port: str, expected: str
+) -> None:
     # Single-instruction packets from the LLVM-AIE assembler. Each issue
     # slot places the destination and the stream selector differently.
     packet = f"I32_{_ENCODINGS[form].slot.upper()}"
     assert _packet(packet, _op(form, dst=dst, bss=port)) == bytes.fromhex(expected)
+
+
+@pytest.mark.parametrize(
+    ("form", "fields", "expected"),
+    [
+        ("VMOV_alu_mv_alu", {"dst": "x2"}, "bc fa 07 20"),
+        ("VMOV_st_mv_mcd_x", {"src": "x5"}, "bc ac 4b 53"),
+        ("VCONV_fp32_bf16_mv_scd_bf_y_slotX", {"dst": "y7"}, "7c ea 12 e2"),
+        ("VCONV_bf16_fp32_mv_mcd_bf16_y", {"src": "y3"}, "bc ac 4b 6b"),
+        (
+            "VMOV_SRS_2x_mv_mcd_srs_y_srsSign1",
+            {"src": "y6", "base": "s2"},
+            "bc ac f3 d4",
+        ),
+        ("VMOV_CONV_fp16_fp32_tlast_mv_vec2ms_fp16_y", {"src": "y6"}, "bc ac 4b 72"),
+        ("VMOV_st_mv_vec256b2ms_mMStream_tlast_imm", {"src": "wl7"}, "bc ac 13 1c"),
+        ("VMOV_st_mv_vec256b2ms_mMStream_tlast_reg", {"src": "wh7"}, "bc ac 13 9e"),
+        ("MOV_tlast", {"src": "r17"}, "bc ac e3 63"),
+    ],
+)
+def test_cascade_and_master_ports(
+    form: str, fields: dict[str, str], expected: str
+) -> None:
+    # LLVM-AIE reference packets. Dynamic TLAST selects a distinct opcode
+    # whose predicate is R28 without an additional register field.
+    packet = f"I32_{_ENCODINGS[form].slot.upper()}"
+    assert _packet(packet, _op(form, **fields)) == bytes.fromhex(expected)
+
+
+def test_tile_counter_read() -> None:
+    # LLVM-AIE packet for mov r19:r18, cntr.
+    assert _packet("I32_MV", _op("MOV_alu_mv_mv_mv_cntr2l", dst="l9")) == bytes.fromhex(
+        "7c ea e2 93"
+    )
 
 
 def test_integer_accumulator_slot() -> None:

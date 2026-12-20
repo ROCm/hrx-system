@@ -66,6 +66,15 @@ The [pipeline pass](aie4/pipeline.c) records the occupied prefix of each
 tile's SRAM on its worker placement. A program can reuse one compiled
 worker on tiles with different amounts of resident data.
 
+A cascade passes a register value directly to the neighboring tile. A
+worker that sends on MCD needs a worker receiving on SCD immediately
+south (one row lower) or east (one column higher) in the same launch.
+Each tile has one input and one output, so a chain can turn. The
+controller compiler pairs the ports used by each worker and its callees,
+programs their directions, and joins remote consumers before resetting
+senders. An unpaired port is a compile error. Workers must agree on the
+number, order, and representation of records along each edge.
+
 ```loom
 program.run @worker, 0, 3 {storage_bytes = 4104}
 ```

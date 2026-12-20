@@ -221,6 +221,14 @@ _XDNA_TWO_COLUMN_PROFILE = xdna_hardware_profile(
 )
 
 loom_test(
+    name = "cascade_execution_test",
+    srcs = ["cascade.loom"],
+    benchmark_smoke = False,
+    execution_profiles = [_XDNA_TWO_COLUMN_PROFILE],
+    target_compatible_with = loom_config_compatible_with(["//loom/config/emit:aie4_elf"]),
+)
+
+loom_test(
     name = "matrix_partition_execution_test",
     srcs = ["matrix_partition.loom"],
     benchmark_smoke = False,
