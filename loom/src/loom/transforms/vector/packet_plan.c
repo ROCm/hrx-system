@@ -1450,18 +1450,23 @@ static iree_status_t loom_vector_packet_select_decomposable_op_shape(
                        LOOM_VECTOR_PACKET_SELECTION_FLAG_BOUNDED_LANES)) {
     require_contract = !loom_vector_packet_has_indexed_lanes(op);
   }
-  if (require_contract ||
+  const bool check_compute =
+      require_contract ||
       iree_any_bit_set(packetization->selection_flags,
-                       LOOM_VECTOR_PACKET_SELECTION_FLAG_STATIC_PREFIX)) {
+                       LOOM_VECTOR_PACKET_SELECTION_FLAG_STATIC_PREFIX);
+  if (check_compute ||
+      iree_any_bit_set(packetization->selection_flags,
+                       LOOM_VECTOR_PACKET_SELECTION_FLAG_NATIVE_GROUP)) {
     loom_target_contract_query_result_t packet_result;
     IREE_RETURN_IF_ERROR(loom_vector_packet_query_width(
         packetization->context, op, inout_shape->lane_count,
         inout_shape->chunk_lane_count, &packet_result));
     if (packet_result.outcome != LOOM_TARGET_CONTRACT_QUERY_LEGAL) {
       packetization->selection_flags &=
-          ~LOOM_VECTOR_PACKET_SELECTION_FLAG_GROUP_READS;
+          ~LOOM_VECTOR_PACKET_SELECTION_FLAG_NATIVE_GROUP;
     }
-    if (!loom_vector_packet_supports_compute(
+    if (check_compute &&
+        !loom_vector_packet_supports_compute(
             packetization->context, op, inout_shape->lane_count,
             inout_shape->chunk_lane_count, &packet_result,
             /*allow_indexed_tail=*/false)) {
@@ -1966,7 +1971,7 @@ uint32_t loom_vector_packet_capture_group_capacity(
   if (reads > 1 && shape->chunk_count < budget &&
       iree_all_bits_set(
           packetization->selection_flags,
-          LOOM_VECTOR_PACKET_SELECTION_FLAG_GROUP_READS |
+          LOOM_VECTOR_PACKET_SELECTION_FLAG_NATIVE_GROUP |
               LOOM_VECTOR_PACKET_SELECTION_FLAG_NATIVE_TRANSFERS)) {
     // Each pending native result can lend its slot to one input. Only
     // the other inputs compete for space outside the complete snapshot.

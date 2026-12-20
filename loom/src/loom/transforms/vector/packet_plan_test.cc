@@ -19,7 +19,7 @@ TEST(VectorPacketPlan, ReadAheadUsesSpareNativeSnapshotSlots) {
   };
   loom_vector_packetization_t plan = {
       .policy = &policy,
-      .selection_flags = LOOM_VECTOR_PACKET_SELECTION_FLAG_GROUP_READS |
+      .selection_flags = LOOM_VECTOR_PACKET_SELECTION_FLAG_NATIVE_GROUP |
                          LOOM_VECTOR_PACKET_SELECTION_FLAG_NATIVE_TRANSFERS,
       .streamed_load_count = 2,
   };
@@ -33,7 +33,7 @@ TEST(VectorPacketPlan, ReadAheadUsesSpareNativeSnapshotSlots) {
   // A split transfer or a composed expression needs room for intermediates.
   shape = {80, 4, 20};
   plan.streamed_load_count = 3;
-  plan.selection_flags = LOOM_VECTOR_PACKET_SELECTION_FLAG_GROUP_READS;
+  plan.selection_flags = LOOM_VECTOR_PACKET_SELECTION_FLAG_NATIVE_GROUP;
   EXPECT_EQ(16u, loom_vector_packet_capture_group_capacity(&plan, &shape));
   plan.selection_flags = LOOM_VECTOR_PACKET_SELECTION_FLAG_NATIVE_TRANSFERS;
   EXPECT_EQ(16u, loom_vector_packet_capture_group_capacity(&plan, &shape));
@@ -48,7 +48,7 @@ TEST(VectorPacketPlan, EveryReadGroupFitsTheCaptureTable) {
   };
   loom_vector_packetization_t plan = {
       .policy = &policy,
-      .selection_flags = LOOM_VECTOR_PACKET_SELECTION_FLAG_GROUP_READS |
+      .selection_flags = LOOM_VECTOR_PACKET_SELECTION_FLAG_NATIVE_GROUP |
                          LOOM_VECTOR_PACKET_SELECTION_FLAG_NATIVE_TRANSFERS,
   };
   for (uint32_t count = 1; count <= 2 * limit; ++count) {

@@ -169,11 +169,26 @@ func.def @streamed_squares(%input: buffer, %output: buffer) {
   %destination = buffer.view %dst[%base] : buffer -> view<256xi32>
   %9 = index.constant 0 : index
   %10 = index.constant 256 : index
-  %11 = index.constant 4 : index
+  %11 = index.constant 16 : index
   scf.for %12 = [%9 to %10 step %11] {
     %13 = vector.load %source[%12] : view<256xi32> -> vector<4xi32>
     %14 = vector.muli %13, %13 : vector<4xi32>
     vector.store %14, %destination[%12] : vector<4xi32>, view<256xi32>
+    %15 = index.constant 4 : index
+    %16 = index.add %12, %15 : index
+    %17 = vector.load %source[%16] : view<256xi32> -> vector<4xi32>
+    %18 = vector.muli %17, %17 : vector<4xi32>
+    vector.store %18, %destination[%16] : vector<4xi32>, view<256xi32>
+    %19 = index.constant 8 : index
+    %20 = index.add %12, %19 : index
+    %21 = vector.load %source[%20] : view<256xi32> -> vector<4xi32>
+    %22 = vector.muli %21, %21 : vector<4xi32>
+    vector.store %22, %destination[%20] : vector<4xi32>, view<256xi32>
+    %23 = index.constant 12 : index
+    %24 = index.add %12, %23 : index
+    %25 = vector.load %source[%24] : view<256xi32> -> vector<4xi32>
+    %26 = vector.muli %25, %25 : vector<4xi32>
+    vector.store %26, %destination[%24] : vector<4xi32>, view<256xi32>
   }
   func.return
 }

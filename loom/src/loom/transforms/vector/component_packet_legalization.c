@@ -1442,6 +1442,18 @@ static iree_status_t loom_vector_component_select(
     }
     return iree_ok_status();
   }
+  // Retain short independent packets. Beyond two groups let the sole
+  // store choose a grouped loop or preserve the original snapshot.
+  if (plan->context->mode == LOOM_TARGET_LEGALIZATION_MODE_EAGER &&
+      last->union_partition == LOOM_VECTOR_COMPONENT_PREFER_TERMINAL &&
+      last->store_value != LOOM_VALUE_ID_INVALID &&
+      component->packet_count > 2u * LOOM_VECTOR_PACKET_TRANSFER_GROUP_LIMIT &&
+      iree_any_bit_set(
+          policy->flags,
+          LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_PREFER_NATIVE_STREAMS)) {
+    component->action = LOOM_VECTOR_COMPONENT_DEFER_TO_STORE;
+    return iree_ok_status();
+  }
   component->packet_lane_count =
       uniform_lanes ? uniform_lanes : component->widest_lanes;
   // A component retains a tuple for each input and one for its result. A
