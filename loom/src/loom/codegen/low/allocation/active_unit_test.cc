@@ -749,6 +749,73 @@ class LowAllocationActiveOccupancyTest : public ::testing::Test {
   iree_host_size_t assignment_count_ = 0;
 };
 
+TEST_F(LowAllocationActiveOccupancyTest, SkipsOnlyGapsSharedByTheWholeBucket) {
+  // Unbounded classes have no dense occupancy bitmap.
+  const loom_low_reg_class_t classes[] = {{}};
+  const auto descriptors = DescriptorSet(classes, IREE_ARRAYSIZE(classes));
+  const loom_liveness_segment_t segments[] = {
+      {1, 2}, {19, 20}, {2, 3}, {18, 19}, {3, 4}, {15, 16}, {17, 18},
+  };
+  uint32_t ends[] = {20, 19, 18, 15};
+  loom_low_allocation_unit_liveness_t liveness = {
+      .end_points = ends,
+      .point_count = IREE_ARRAYSIZE(ends),
+  };
+  liveness.storage_segments.entries = segments;
+  loom_low_allocation_assignment_t assignments[] = {
+      Assignment(1, 0, 1, 20, 0, 1, 0),
+      Assignment(2, 0, 2, 19, 0, 1, 1),
+      Assignment(3, 0, 3, 18, 0, 1, 2),
+  };
+  assignments[0].liveness_segments = {0, 2};
+  assignments[1].liveness_segments = {2, 2};
+  assignments[2].liveness_segments = {4, 3};
+  IREE_ASSERT_OK(Initialize(&descriptors, &liveness, assignments,
+                            IREE_ARRAYSIZE(assignments), 32, 21));
+  ASSERT_EQ(index_.occupancy, nullptr);
+  Insert(0);
+  Insert(1);
+  Insert(2);
+
+  std::vector<uint32_t> segment_starts;
+  auto sweep =
+      LiveRangeSweep(assignments, assignment_count_, 4, &segment_starts);
+  auto candidate = Assignment(4, 0, 4, 15, 0, 1, 3);
+  const auto conflicts = [&]() {
+    return loom_low_allocation_active_unit_index_conflicts(
+        &index_, &sweep, &descriptors, &liveness, assignments,
+        assignment_count_, &candidate, nullptr, 0, /*shared_content=*/nullptr);
+  };
+  EXPECT_FALSE(conflicts());
+  for (uint32_t i = 0; i < assignment_count_; ++i) {
+    EXPECT_NE(index_.seen_generations_by_assignment_index[i],
+              index_.seen_generation);
+  }
+  candidate.flags =
+      LOOM_LOW_ALLOCATION_ASSIGNMENT_FLAG_EXPANDED_EXECUTION_DEFINITION;
+  EXPECT_TRUE(conflicts());
+  candidate.flags = 0;
+
+  // Removing a middle owner keeps the proof valid. Reinserting it at the
+  // head cannot widen the common gap past the third owner's next segment.
+  Remove(1);
+  EXPECT_FALSE(conflicts());
+  Insert(1);
+  candidate.end_point = 16;
+  ends[3] = candidate.end_point;
+  EXPECT_TRUE(conflicts());
+  uint32_t conflict_indices[3] = {};
+  uint16_t conflict_count = 0;
+  IREE_ASSERT_OK(loom_low_allocation_active_unit_index_collect_conflicts(
+      &index_, &sweep, &descriptors, &liveness, assignments, assignment_count_,
+      &candidate, nullptr, 0, conflict_indices,
+      IREE_ARRAYSIZE(conflict_indices), &conflict_count));
+  ASSERT_EQ(conflict_count, 1u);
+  EXPECT_EQ(conflict_indices[0], 2u);
+  Remove(2);
+  EXPECT_FALSE(conflicts());
+}
+
 TEST_F(LowAllocationActiveOccupancyTest, ActivatesExpiresAndReusesUnitEntries) {
   const loom_low_reg_class_t classes[] = {{.allocatable_count = 256}};
   const auto descriptors = DescriptorSet(classes, IREE_ARRAYSIZE(classes));

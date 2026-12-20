@@ -42,7 +42,7 @@ typedef struct loom_cfg_condition_relation_view_t {
   loom_condition_relation_set_id_t boolean_values[2];
 } loom_cfg_condition_relation_view_t;
 
-// Complete finite condition facts for one immutable CFG snapshot.
+// Finite condition facts for one immutable CFG snapshot.
 typedef struct loom_cfg_condition_relation_table_t {
   // Compact operand domain shared by every relation view.
   const loom_cfg_condition_operand_domain_t* operand_domain;
@@ -74,7 +74,16 @@ typedef struct loom_cfg_condition_relation_table_t {
 typedef bool (*loom_cfg_condition_relation_visit_fn_t)(
     void* user_data, const loom_condition_integer_relation_t* relation);
 
-// Computes complete block-entry and predecessor-edge condition facts for
+// Proof queries supported by the retained table.
+typedef enum loom_cfg_condition_queries_e {
+  // Arbitrary queries, including ones with no corresponding use in the IR.
+  LOOM_CFG_CONDITION_QUERIES_ALL = 0,
+  // Queries reachable from uses in this immutable IR and semantic anchors.
+  // Requires current use lists and dominance for the region.
+  LOOM_CFG_CONDITION_QUERIES_IR,
+} loom_cfg_condition_queries_t;
+
+// Computes block-entry and predecessor-edge facts for the requested queries in
 // |graph| with finite monotone propagation. The local value domain and exact
 // identity table must cover the graph and remain valid for the returned table
 // lifetime. When provided, |anchor_provider| is queried once per SSA relation
@@ -87,13 +96,14 @@ iree_status_t loom_cfg_condition_relation_table_compute(
     const loom_dominance_info_t* dominance,
     loom_local_value_domain_t* value_domain,
     const loom_cfg_value_identity_table_t* identities,
+    loom_cfg_condition_queries_t queries,
     const loom_cfg_condition_relation_anchor_provider_t* anchor_provider,
     iree_arena_allocator_t* arena,
     loom_cfg_condition_relation_table_t* out_table);
 
 // Computes the same retained relation table from shared edge derivations.
-// |edge_facts| contains graph->edge_count entries and is borrowed only during
-// the call. Consumers projecting other compact facts can share those inputs
+// |edge_facts| is the array produced by loom_cfg_condition_derive_edges and
+// is borrowed during this call. Other consumers can share the full assertions
 // without repeating condition-expression traversal or retaining proof scratch.
 iree_status_t loom_cfg_condition_relation_table_compute_from_edges(
     const loom_module_t* module, const loom_cfg_graph_t* graph,
@@ -101,6 +111,7 @@ iree_status_t loom_cfg_condition_relation_table_compute_from_edges(
     const loom_dominance_info_t* dominance,
     loom_local_value_domain_t* value_domain,
     const loom_cfg_value_identity_table_t* identities,
+    loom_cfg_condition_queries_t queries,
     const loom_cfg_condition_relation_anchor_provider_t* anchor_provider,
     const loom_cfg_condition_edge_facts_t* edge_facts,
     iree_arena_allocator_t* scratch_arena, iree_arena_allocator_t* arena,

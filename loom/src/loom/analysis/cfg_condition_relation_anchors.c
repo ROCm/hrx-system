@@ -174,7 +174,7 @@ iree_status_t loom_cfg_condition_relation_anchor_builder_build(
     const loom_cfg_condition_operand_domain_t* operand_domain,
     const loom_cfg_condition_operand_t* relation_operands,
     uint32_t relation_operand_count,
-    loom_condition_relation_set_builder_t* set_builder,
+    loom_condition_relation_set_builder_t* set_builder, uint8_t* value_flags,
     iree_arena_allocator_t* scratch_arena,
     loom_cfg_condition_relation_anchor_builder_t** out_builder) {
   *out_builder = NULL;
@@ -198,8 +198,15 @@ iree_status_t loom_cfg_condition_relation_anchor_builder_build(
   for (uint32_t i = 0; i < relation_operand_count; ++i) {
     const loom_cfg_condition_operand_t operand = relation_operands[i];
     state.operand = operand;
-    IREE_RETURN_IF_ERROR(provider->query(
-        provider->user_data, operand_domain->values[operand], &sink));
+    const loom_value_id_t value = operand_domain->values[operand];
+    const iree_host_size_t first_anchor = builder->pair_count;
+    IREE_RETURN_IF_ERROR(provider->query(provider->user_data, value, &sink));
+    if (builder->pair_count != first_anchor) {
+      const loom_value_ordinal_t ordinal =
+          loom_local_value_domain_ordinal(operand_domain->value_domain, value);
+      value_flags[ordinal] |=
+          LOOM_CFG_CONDITION_OPERAND_VALUE_FLAG_DERIVED_ANCHOR;
+    }
   }
   IREE_RETURN_IF_ERROR(
       loom_cfg_condition_relation_anchor_builder_finish(builder, set_builder));

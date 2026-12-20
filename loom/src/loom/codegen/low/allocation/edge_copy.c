@@ -8,6 +8,7 @@
 
 #include "loom/codegen/low/allocation/storage.h"
 #include "loom/codegen/low/allocation/unit_liveness.h"
+#include "loom/ir/module.h"
 #include "loom/ops/low/ops.h"
 
 typedef struct loom_low_allocation_edge_copy_builder_t {
@@ -17,40 +18,11 @@ typedef struct loom_low_allocation_edge_copy_builder_t {
   loom_low_allocation_edge_copy_plan_t plan;
   // Number of raw rows populated for the current branch group.
   iree_host_size_t raw_move_count;
+  // Next payload in placement's accepted operation order.
+  uint32_t edge_cursor;
   // Source-preorder position shared by the recursive region walk.
   loom_low_allocation_move_cursor_t cursor;
 } loom_low_allocation_edge_copy_builder_t;
-
-static loom_value_ordinal_t loom_low_allocation_edge_copy_value_ordinal(
-    const loom_low_allocation_edge_copy_context_t* context,
-    loom_value_id_t value_id) {
-  loom_value_ordinal_t value_ordinal = LOOM_VALUE_ORDINAL_INVALID;
-  const bool found = loom_low_allocation_assignment_map_value_ordinal_for_value(
-      &context->move_plan->context.assignment_map, value_id, &value_ordinal);
-  IREE_ASSERT(found,
-              "verified edge-copy value must belong to allocation liveness");
-  return value_ordinal;
-}
-
-static const loom_low_placement_relation_t*
-loom_low_allocation_edge_copy_branch_relation(
-    const loom_low_allocation_edge_copy_context_t* context,
-    const loom_op_t* branch, loom_value_ordinal_t destination_ordinal) {
-  const loom_low_placement_relation_range_t range =
-      loom_low_placement_relation_range_for_value_ordinal(context->placement,
-                                                          destination_ordinal);
-  for (uint32_t i = 0; i < range.count; ++i) {
-    const loom_low_placement_relation_t* relation =
-        &context->placement->relations[range.start + i];
-    if (relation->cause == LOOM_LOW_PLACEMENT_CAUSE_LOW_BRANCH &&
-        relation->op == branch) {
-      return relation;
-    }
-  }
-  IREE_ASSERT_UNREACHABLE(
-      "verified Low direct-branch payload must have a placement relation");
-  return NULL;
-}
 
 static const loom_low_allocation_assignment_t*
 loom_low_allocation_edge_copy_assignment(
@@ -186,10 +158,6 @@ static iree_status_t loom_low_allocation_edge_copy_record_group(
   if (args.count == 0) {
     return iree_ok_status();
   }
-  const loom_block_t* destination_block = loom_direct_branch_dest(op);
-  IREE_ASSERT_EQ(args.count, destination_block->arg_count,
-                 "verified Low direct-branch payload must match destination "
-                 "arguments");
   loom_low_allocation_edge_copy_group_t* group =
       &builder->plan.groups[builder->plan.group_count++];
   *group = (loom_low_allocation_edge_copy_group_t){
@@ -205,18 +173,35 @@ static iree_status_t loom_low_allocation_edge_copy_record_group(
     group->reload_readers =
         context->reload_readers_by_block[op->parent_block->region_index];
   }
-  for (uint16_t i = 0; i < destination_block->arg_count; ++i) {
-    const loom_value_ordinal_t destination =
-        loom_low_allocation_edge_copy_value_ordinal(
-            context, destination_block->arg_ids[i]);
+  // Scheduling permutes instructions within a block. Direct branch
+  // terminators retain region block order, and placement records their live
+  // payloads in argument order. Structured handoffs use the same index but
+  // do not produce direct-branch moves. Even a wholly dead group stays in
+  // the output so emission can advance once per payload-bearing branch.
+  const loom_low_placement_table_t* placement = context->placement;
+  while (builder->edge_cursor < placement->edge_relation_count) {
+    const loom_low_placement_relation_t* payload =
+        &placement->relations
+             [placement->edge_relation_indices[builder->edge_cursor]];
+    if (payload->cause != LOOM_LOW_PLACEMENT_CAUSE_LOW_BRANCH) {
+      ++builder->edge_cursor;
+      continue;
+    }
+    if (payload->op != op) {
+      break;
+    }
+    ++builder->edge_cursor;
+    const loom_value_ordinal_t destination = payload->result_ordinal;
     if (context->move_plan->context.assignment_map
             .assignment_indices_by_value_ordinal[destination] == UINT32_MAX) {
       continue;
     }
-    const loom_low_placement_relation_t* payload =
-        loom_low_allocation_edge_copy_branch_relation(context, op, destination);
+    // A selected input can come from another operand of the same branch.
+    // The destination still names the authored argument position.
+    const uint16_t payload_index = loom_value_def_index(loom_module_value(
+        placement->module, placement->value_ids[destination]));
     loom_low_allocation_edge_copy_record_branch_payload(
-        builder, i, payload, operation_point->end_point);
+        builder, payload_index, payload, operation_point->end_point);
   }
   group->copy_count = builder->plan.copy_count - copy_start;
 
@@ -305,6 +290,10 @@ iree_status_t loom_low_allocation_edge_copy_plan_build(
   IREE_RETURN_IF_ERROR(loom_low_allocation_edge_copy_record_region(
       &builder, context->move_plan->context.assignment_map.liveness->region,
       &source_ordinal));
+  IREE_ASSERT(
+      context->move_plan->context.target_constraints->error_count ||
+          builder.edge_cursor == context->placement->edge_relation_count,
+      "edge-copy traversal must consume placement in branch order");
   *out_plan = builder.plan;
   return iree_ok_status();
 }

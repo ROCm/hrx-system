@@ -1212,7 +1212,10 @@ static loom_value_facts_t loom_condition_edge_value_facts(
     const loom_condition_fact_resolver_t* resolver, loom_value_id_t value_id) {
   loom_value_facts_t value_facts =
       loom_condition_lookup_facts(fact_table, value_id);
-  if (resolver != NULL && resolver->apply_to_value_facts != NULL) {
+  // An exact operand needs no refinement. A shared bound such as zero can
+  // otherwise visit every preceding comparison at each new proof site.
+  if (resolver != NULL && resolver->apply_to_value_facts != NULL &&
+      !loom_value_facts_is_exact(value_facts)) {
     (void)resolver->apply_to_value_facts(resolver->user_data, fact_table,
                                          value_id, &value_facts);
   }

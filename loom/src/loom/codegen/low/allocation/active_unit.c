@@ -28,8 +28,9 @@ struct loom_low_allocation_active_unit_entry_t {
   uint32_t next_assignment_entry;
   // Target-storage identity key for the register class owning this unit.
   uint32_t storage_key;
-  // Target-visible storage kind for this unit.
-  loom_low_allocation_location_kind_t location_kind;
+  // First segment before a gap free throughout this bucket suffix, or
+  // UINT32_MAX when the suffix needs individual conflict queries.
+  uint32_t free_gap;
   // Physical register or target ID for this unit.
   uint32_t location;
 };
@@ -55,8 +56,6 @@ typedef struct loom_low_allocation_active_occupancy_entry_t {
 // location window bounds work for wide aggregates without expanding storage
 // by the product of segment count and aggregate width.
 struct loom_low_allocation_active_occupancy_t {
-  // Borrowed lifetime facts; assignments are removed before those facts change.
-  const loom_low_allocation_unit_liveness_t* unit_liveness;
   // Bitmap word offsets by register class, followed by one terminal offset.
   uint32_t* word_offsets;
   // Count of active owners for each indexed class-local location.
@@ -124,13 +123,13 @@ iree_status_t loom_low_allocation_active_unit_index_initialize_occupancy(
           64u;
     }
   }
+  index->unit_liveness = unit_liveness;
   if (word_count == 0) {
     return iree_ok_status();
   }
   IREE_RETURN_IF_ERROR(iree_arena_allocate(arena, sizeof(*index->occupancy),
                                            (void**)&index->occupancy));
   *index->occupancy = (loom_low_allocation_active_occupancy_t){
-      .unit_liveness = unit_liveness,
       .program_point_count = program_point_count,
   };
   IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
@@ -301,8 +300,7 @@ static void loom_low_allocation_active_occupancy_insert(
       location >= word_count * 64u) {
     return;
   }
-  const loom_low_allocation_unit_liveness_t* liveness =
-      index->occupancy->unit_liveness;
+  const loom_low_allocation_unit_liveness_t* liveness = index->unit_liveness;
   uint32_t start = loom_low_allocation_live_range_assignment_unit_start_point(
       liveness->start_points, liveness->point_count, assignment, unit);
   uint32_t end = loom_low_allocation_live_range_assignment_unit_end_point(
@@ -366,8 +364,7 @@ void loom_low_allocation_active_unit_index_project_conflicts(
   if (word_count == 0) {
     return;
   }
-  const loom_low_allocation_unit_liveness_t* liveness =
-      index->occupancy->unit_liveness;
+  const loom_low_allocation_unit_liveness_t* liveness = index->unit_liveness;
   if (candidate->liveness_segments.count != 0 &&
       !iree_any_bit_set(
           candidate->flags,
@@ -1079,6 +1076,62 @@ bool loom_low_allocation_active_unit_index_find_unoccupied_location(
   return true;
 }
 
+// Values carried to cold successors can have nested lifetime envelopes with
+// disjoint live segments. Each new bucket head can prove its first gap free
+// across the whole bucket if it fits inside the previous head's free gap.
+// Removing any entry preserves the proof because each gap belongs to the
+// entry recording it and removal can only free more points.
+static bool loom_low_allocation_active_unit_gap_contains(
+    const loom_low_allocation_active_unit_index_t* index, uint32_t entry_index,
+    uint32_t start_point, uint32_t end_point) {
+  const uint32_t free_gap = index->entries[entry_index].free_gap;
+  if (free_gap == UINT32_MAX) {
+    return false;
+  }
+  const loom_liveness_segment_t* segments =
+      &index->unit_liveness->storage_segments.entries[free_gap];
+  return segments[0].end_point <= start_point &&
+         end_point <= segments[1].start_point;
+}
+
+static uint32_t loom_low_allocation_active_unit_free_gap(
+    const loom_low_allocation_active_unit_index_t* index, uint32_t next_entry,
+    const loom_low_allocation_assignment_t* assignment) {
+  // Expanded execution can conflict even where storage is dead.
+  if (assignment->liveness_segments.count < 2 || index->unit_liveness == NULL ||
+      iree_any_bit_set(
+          assignment->flags,
+          LOOM_LOW_ALLOCATION_ASSIGNMENT_FLAG_EXPANDED_EXECUTION_DEFINITION)) {
+    return UINT32_MAX;
+  }
+  const uint32_t first_segment = assignment->liveness_segments.start;
+  const loom_liveness_segment_t* segments =
+      &index->unit_liveness->storage_segments.entries[first_segment];
+  if (next_entry != UINT32_MAX &&
+      !loom_low_allocation_active_unit_gap_contains(
+          index, next_entry, segments[0].end_point, segments[1].start_point)) {
+    return UINT32_MAX;
+  }
+  return first_segment;
+}
+
+static uint32_t loom_low_allocation_active_unit_first_candidate(
+    const loom_low_allocation_active_unit_index_t* index, uint32_t storage_key,
+    uint32_t location, const loom_low_allocation_assignment_t* candidate) {
+  const uint32_t bucket_index = loom_low_allocation_active_unit_bucket_index(
+      index, candidate->location_kind, storage_key, location);
+  const uint32_t head = index->bucket_heads[bucket_index];
+  if (head != UINT32_MAX &&
+      !iree_any_bit_set(
+          candidate->flags,
+          LOOM_LOW_ALLOCATION_ASSIGNMENT_FLAG_EXPANDED_EXECUTION_DEFINITION) &&
+      loom_low_allocation_active_unit_gap_contains(
+          index, head, candidate->start_point, candidate->end_point)) {
+    return UINT32_MAX;
+  }
+  return head;
+}
+
 bool loom_low_allocation_active_unit_index_conflicts(
     loom_low_allocation_active_unit_index_t* index,
     loom_low_allocation_live_range_sweep_t* live_range_sweep,
@@ -1109,9 +1162,8 @@ bool loom_low_allocation_active_unit_index_conflicts(
     uint32_t location = 0;
     loom_low_allocation_storage_assignment_atomic_unit(
         descriptor_set, candidate, unit_offset, &storage_key, &location);
-    const uint32_t bucket_index = loom_low_allocation_active_unit_bucket_index(
-        index, candidate->location_kind, storage_key, location);
-    uint32_t entry_index = index->bucket_heads[bucket_index];
+    uint32_t entry_index = loom_low_allocation_active_unit_first_candidate(
+        index, storage_key, location, candidate);
     while (entry_index != UINT32_MAX) {
       IREE_ASSERT_LT(entry_index, index->entry_count);
       const loom_low_allocation_active_unit_entry_t* entry =
@@ -1120,7 +1172,7 @@ bool loom_low_allocation_active_unit_index_conflicts(
       IREE_ASSERT_LT(assignment_index, assignment_count);
       const loom_low_allocation_assignment_t* existing =
           &assignments[assignment_index];
-      if (entry->location_kind == candidate->location_kind &&
+      if (existing->location_kind == candidate->location_kind &&
           entry->storage_key == storage_key && entry->location == location &&
           existing->end_point > candidate->start_point &&
           !loom_low_allocation_active_unit_mark_assignment_seen(
@@ -1163,9 +1215,8 @@ iree_status_t loom_low_allocation_active_unit_index_collect_conflicts(
     uint32_t location = 0;
     loom_low_allocation_storage_assignment_atomic_unit(
         descriptor_set, candidate, unit_offset, &storage_key, &location);
-    const uint32_t bucket_index = loom_low_allocation_active_unit_bucket_index(
-        index, candidate->location_kind, storage_key, location);
-    uint32_t entry_index = index->bucket_heads[bucket_index];
+    uint32_t entry_index = loom_low_allocation_active_unit_first_candidate(
+        index, storage_key, location, candidate);
     while (entry_index != UINT32_MAX) {
       IREE_ASSERT_LT(entry_index, index->entry_count);
       const loom_low_allocation_active_unit_entry_t* entry =
@@ -1174,7 +1225,7 @@ iree_status_t loom_low_allocation_active_unit_index_collect_conflicts(
       IREE_ASSERT_LT(assignment_index, assignment_count);
       const loom_low_allocation_assignment_t* existing =
           &assignments[assignment_index];
-      if (entry->location_kind == candidate->location_kind &&
+      if (existing->location_kind == candidate->location_kind &&
           entry->storage_key == storage_key && entry->location == location &&
           existing->end_point > candidate->start_point &&
           !loom_low_allocation_active_unit_mark_assignment_seen(
@@ -1249,7 +1300,8 @@ void loom_low_allocation_active_unit_index_insert_assignment(
         .previous_entry = UINT32_MAX,
         .next_assignment_entry = assignment_entry_head,
         .storage_key = storage_key,
-        .location_kind = assignment->location_kind,
+        .free_gap = loom_low_allocation_active_unit_free_gap(
+            index, index->bucket_heads[bucket_index], assignment),
         .location = location,
     };
     if (entry->next_entry != UINT32_MAX) {
@@ -1307,7 +1359,8 @@ void loom_low_allocation_active_unit_index_remove_assignment(
     } else {
       const uint32_t bucket_index =
           loom_low_allocation_active_unit_bucket_index(
-              index, entry->location_kind, entry->storage_key, entry->location);
+              index, assignment->location_kind, entry->storage_key,
+              entry->location);
       IREE_ASSERT_EQ(index->bucket_heads[bucket_index], entry_index);
       index->bucket_heads[bucket_index] = entry->next_entry;
     }

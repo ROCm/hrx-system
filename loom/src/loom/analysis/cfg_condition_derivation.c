@@ -8,6 +8,7 @@
 
 #include <string.h>
 
+#include "loom/analysis/cfg_condition_facts.h"
 #include "loom/ops/cfg/ops.h"
 #include "loom/ops/low/ops.h"
 
@@ -69,4 +70,32 @@ iree_status_t loom_cfg_condition_derive_edges(
   }
   *out_edges = edges;
   return iree_ok_status();
+}
+
+iree_status_t loom_cfg_condition_relation_table_compute(
+    const loom_module_t* module, const loom_cfg_graph_t* graph,
+    const loom_value_fact_table_t* fact_table,
+    const loom_dominance_info_t* dominance,
+    loom_local_value_domain_t* value_domain,
+    const loom_cfg_value_identity_table_t* identities,
+    loom_cfg_condition_queries_t queries,
+    const loom_cfg_condition_relation_anchor_provider_t* anchor_provider,
+    iree_arena_allocator_t* arena,
+    loom_cfg_condition_relation_table_t* out_table) {
+  *out_table = (loom_cfg_condition_relation_table_t){0};
+  if (graph->malformed || graph->block_count == 0) {
+    return iree_ok_status();
+  }
+  iree_arena_allocator_t derivation_arena;
+  iree_arena_initialize(arena->block_pool, &derivation_arena);
+  loom_cfg_condition_edge_facts_t* edges = NULL;
+  iree_status_t status = loom_cfg_condition_derive_edges(
+      module, graph, fact_table, value_domain, &derivation_arena, &edges);
+  if (iree_status_is_ok(status)) {
+    status = loom_cfg_condition_relation_table_compute_from_edges(
+        module, graph, fact_table, dominance, value_domain, identities, queries,
+        anchor_provider, edges, &derivation_arena, arena, out_table);
+  }
+  iree_arena_deinitialize(&derivation_arena);
+  return status;
 }

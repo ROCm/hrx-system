@@ -177,6 +177,12 @@ typedef struct loom_cfg_condition_relation_solver_t {
   // Borrowed canonical identities established by CFG value analysis.
   const loom_cfg_value_identity_table_t* identities;
 
+  // Which uses can observe an edge assertion.
+  loom_cfg_condition_queries_t queries;
+
+  // Operand properties retained from domain and semantic anchor construction.
+  uint8_t* value_flags;
+
   // Optional producer of semantic anchors for authored relation operands.
   const loom_cfg_condition_relation_anchor_provider_t* anchor_provider;
 
@@ -235,7 +241,7 @@ typedef struct loom_cfg_condition_relation_solver_t {
   // Finite coalescing propagation queue.
   loom_cfg_condition_event_queue_t pending;
 
-  // True when edge derivation produced any path-sensitive facts.
+  // Whether any edge facts remain after the most recent construction step.
   bool has_derived_facts;
 } loom_cfg_condition_relation_solver_t;
 
@@ -503,11 +509,6 @@ typedef struct loom_cfg_condition_operand_builder_t {
   iree_host_size_t constant_capacity;
 } loom_cfg_condition_operand_builder_t;
 
-enum loom_cfg_condition_operand_value_flag_bits_e {
-  LOOM_CFG_CONDITION_OPERAND_VALUE_FLAG_DOMAIN = 1u << 0,
-  LOOM_CFG_CONDITION_OPERAND_VALUE_FLAG_INTEGER_RELATION = 1u << 1,
-};
-
 static loom_value_ordinal_t loom_cfg_condition_operand_builder_value_ordinal(
     const loom_cfg_condition_operand_builder_t* builder,
     loom_value_id_t value_id) {
@@ -655,6 +656,7 @@ loom_cfg_condition_relation_build_operand_domain(
            (iree_host_size_t)local_value_count * sizeof(*builder.value_flags));
   }
 
+  loom_scalar_type_set_t order_bound_types = LOOM_SCALAR_TYPE_SET_NONE;
   for (loom_cfg_edge_index_t edge_index = 0;
        edge_index < solver->graph->edge_count; ++edge_index) {
     const loom_cfg_condition_edge_state_t* edge = &solver->edges[edge_index];
@@ -674,6 +676,26 @@ loom_cfg_condition_relation_build_operand_domain(
           &builder, relation->left));
       IREE_RETURN_IF_ERROR(loom_cfg_condition_operand_builder_add_operand(
           &builder, relation->right));
+      // Private strict comparisons can project onto one endpoint of the
+      // shared scalar domain. Intern those literals once per type.
+      if (solver->queries == LOOM_CFG_CONDITION_QUERIES_IR &&
+          (relation->relation == LOOM_SYMBOLIC_INTEGER_RELATION_LT ||
+           relation->relation == LOOM_SYMBOLIC_INTEGER_RELATION_GT) &&
+          relation->left.kind == LOOM_CONDITION_INTEGER_OPERAND_VALUE &&
+          relation->right.kind == LOOM_CONDITION_INTEGER_OPERAND_VALUE) {
+        const loom_scalar_type_t scalar = loom_type_element_type(
+            loom_module_value_type(solver->module, relation->left.value_id));
+        int64_t lo = 0;
+        int64_t hi = 0;
+        if (!loom_scalar_type_set_contains(order_bound_types, scalar) &&
+            loom_value_facts_scalar_type_domain(scalar, &lo, &hi)) {
+          order_bound_types |= (loom_scalar_type_set_t)(1u << scalar);
+          IREE_RETURN_IF_ERROR(
+              loom_cfg_condition_operand_builder_add_constant(&builder, lo));
+          IREE_RETURN_IF_ERROR(
+              loom_cfg_condition_operand_builder_add_constant(&builder, hi));
+        }
+      }
     }
     for (uint32_t i = 0; i < facts->boolean_fact_count; ++i) {
       loom_cfg_condition_operand_builder_mark_value(
@@ -737,6 +759,10 @@ loom_cfg_condition_relation_build_operand_domain(
             loom_value_fact_table_lookup(
                 solver->fact_table, solver->value_domain->value_ids[ordinal]),
             &exact_value)) {
+      if (forwarding_offsets[ordinal] == forwarding_offsets[ordinal + 1]) {
+        builder.value_flags[ordinal] |=
+            LOOM_CFG_CONDITION_OPERAND_VALUE_FLAG_LITERAL;
+      }
       IREE_RETURN_IF_ERROR(loom_cfg_condition_operand_builder_add_constant(
           &builder, exact_value));
     }
@@ -802,6 +828,7 @@ loom_cfg_condition_relation_build_operand_domain(
     }
     ++relation_value;
   }
+  solver->value_flags = builder.value_flags;
   solver->integer_relation_operand_count = integer_relation_value;
   solver->operand_domain = (loom_cfg_condition_operand_domain_t){
       .value_domain = solver->value_domain,
@@ -1289,6 +1316,7 @@ loom_cfg_condition_relation_build_edges(
   loom_dominance_info_lookup_cfg_region(
       solver->dominance, solver->graph->region, &dominance_graph, &dominance);
   solver->projection_cache.arena = solver->scratch_arena;
+  solver->has_derived_facts = false;
   for (loom_cfg_edge_index_t edge_index = 0;
        edge_index < solver->graph->edge_count; ++edge_index) {
     loom_cfg_condition_edge_state_t* edge = &solver->edges[edge_index];
@@ -1309,25 +1337,41 @@ loom_cfg_condition_relation_build_edges(
       edge->transport_flags |= LOOM_CFG_CONDITION_TRANSPORT_PRESERVES_ENTRY;
     }
 
-    loom_condition_relation_matrix_builder_reset(&solver->matrix_builder);
     const loom_cfg_condition_edge_facts_t* facts =
         &solver->edge_facts[edge_index];
+    if (!facts->boolean_fact_count && !facts->integer_relation_count) {
+      continue;
+    }
+    const loom_cfg_edge_info_t* cfg_edge = edge->cfg_edge;
+    const loom_op_t* private_selector =
+        solver->queries == LOOM_CFG_CONDITION_QUERIES_IR
+            ? loom_cfg_condition_private_selector(solver->module, cfg_edge)
+            : NULL;
+    loom_condition_relation_matrix_builder_reset(&solver->matrix_builder);
     for (uint32_t relation_index = 0;
          relation_index < facts->integer_relation_count; ++relation_index) {
-      const loom_condition_integer_relation_t* relation =
-          &facts->integer_relations[relation_index];
+      loom_condition_integer_relation_t relation =
+          facts->integer_relations[relation_index];
       if (loom_cfg_condition_relation_is_boolean_truth(solver->module,
-                                                       relation)) {
+                                                       &relation)) {
+        continue;
+      }
+      // Project individual assertions, including those implied by Boolean
+      // composition and arithmetic. A relation can refine either operand.
+      if (private_selector &&
+          !loom_cfg_condition_project_private_relation(
+              &solver->operand_domain, solver->value_flags, solver->fact_table,
+              dominance, cfg_edge, private_selector, &relation)) {
         continue;
       }
       loom_cfg_condition_operand_t left_variants[2];
       loom_cfg_condition_operand_t right_variants[2];
+      loom_cfg_condition_relation_solver_operand_variants(solver, relation.left,
+                                                          left_variants);
       loom_cfg_condition_relation_solver_operand_variants(
-          solver, relation->left, left_variants);
-      loom_cfg_condition_relation_solver_operand_variants(
-          solver, relation->right, right_variants);
+          solver, relation.right, right_variants);
       const loom_integer_order_outcome_bits_t exclusions =
-          loom_cfg_condition_relation_exclusions(relation->relation);
+          loom_cfg_condition_relation_exclusions(relation.relation);
       for (uint8_t left_index = 0; left_index < 2; ++left_index) {
         if (left_variants[left_index] == LOOM_CFG_CONDITION_OPERAND_INVALID) {
           continue;
@@ -1354,6 +1398,9 @@ loom_cfg_condition_relation_build_edges(
          ++truth_index) {
       const loom_condition_boolean_fact_t fact =
           facts->boolean_facts[truth_index];
+      if (private_selector && fact.value_id == cfg_edge->selector_value_id) {
+        continue;
+      }
       const loom_cfg_condition_operand_t operand =
           loom_cfg_condition_relation_solver_value_operand(solver,
                                                            fact.value_id);
@@ -1375,6 +1422,10 @@ loom_cfg_condition_relation_build_edges(
     edge->assertions = assertions.matrix;
     IREE_RETURN_IF_ERROR(loom_cfg_condition_relation_project_truth(
         solver, edge, &raw_truth, &edge->truth_assertions));
+    solver->has_derived_facts |=
+        edge->assertions.row_count != 0 ||
+        edge->truth_assertions.values[0] != LOOM_CONDITION_RELATION_SET_EMPTY ||
+        edge->truth_assertions.values[1] != LOOM_CONDITION_RELATION_SET_EMPTY;
   }
   return iree_ok_status();
 }
@@ -1903,8 +1954,12 @@ static iree_status_t loom_cfg_condition_relation_solve(
   IREE_RETURN_IF_ERROR(loom_cfg_condition_relation_anchor_builder_build(
       solver->anchor_provider, &solver->operand_domain,
       solver->integer_relation_operands, solver->integer_relation_operand_count,
-      solver->set_builder, solver->scratch_arena, &solver->derived_anchors));
+      solver->set_builder, solver->value_flags, solver->scratch_arena,
+      &solver->derived_anchors));
   IREE_RETURN_IF_ERROR(loom_cfg_condition_relation_build_edges(solver));
+  if (!solver->has_derived_facts) {
+    return iree_ok_status();
+  }
   IREE_RETURN_IF_ERROR(
       loom_cfg_condition_relation_initialize_candidates(solver));
   IREE_RETURN_IF_ERROR(loom_cfg_condition_event_queue_initialize(
@@ -1921,6 +1976,7 @@ iree_status_t loom_cfg_condition_relation_table_compute_from_edges(
     const loom_dominance_info_t* dominance,
     loom_local_value_domain_t* value_domain,
     const loom_cfg_value_identity_table_t* identities,
+    loom_cfg_condition_queries_t queries,
     const loom_cfg_condition_relation_anchor_provider_t* anchor_provider,
     const loom_cfg_condition_edge_facts_t* edge_facts,
     iree_arena_allocator_t* scratch_arena, iree_arena_allocator_t* arena,
@@ -1936,37 +1992,11 @@ iree_status_t loom_cfg_condition_relation_table_compute_from_edges(
       .dominance = dominance,
       .value_domain = value_domain,
       .identities = identities,
+      .queries = queries,
       .anchor_provider = anchor_provider,
       .arena = arena,
       .scratch_arena = scratch_arena,
       .edge_facts = edge_facts,
   };
   return loom_cfg_condition_relation_solve(&solver, out_table);
-}
-
-iree_status_t loom_cfg_condition_relation_table_compute(
-    const loom_module_t* module, const loom_cfg_graph_t* graph,
-    const loom_value_fact_table_t* fact_table,
-    const loom_dominance_info_t* dominance,
-    loom_local_value_domain_t* value_domain,
-    const loom_cfg_value_identity_table_t* identities,
-    const loom_cfg_condition_relation_anchor_provider_t* anchor_provider,
-    iree_arena_allocator_t* arena,
-    loom_cfg_condition_relation_table_t* out_table) {
-  *out_table = (loom_cfg_condition_relation_table_t){0};
-  if (graph->malformed || graph->block_count == 0) {
-    return iree_ok_status();
-  }
-  iree_arena_allocator_t derivation_arena;
-  iree_arena_initialize(arena->block_pool, &derivation_arena);
-  loom_cfg_condition_edge_facts_t* edges = NULL;
-  iree_status_t status = loom_cfg_condition_derive_edges(
-      module, graph, fact_table, value_domain, &derivation_arena, &edges);
-  if (iree_status_is_ok(status)) {
-    status = loom_cfg_condition_relation_table_compute_from_edges(
-        module, graph, fact_table, dominance, value_domain, identities,
-        anchor_provider, edges, &derivation_arena, arena, out_table);
-  }
-  iree_arena_deinitialize(&derivation_arena);
-  return status;
 }

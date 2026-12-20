@@ -75,6 +75,8 @@ typedef struct loom_low_allocation_interval_assignment_state_t {
   loom_consumption_region_query_t nested_consumption_query;
   // Assignment-index window still live at the current interval start.
   loom_low_allocation_active_set_t active;
+  // Incoming relations ordered by publication for multiway branch joins.
+  loom_low_allocation_branch_sources_t branch_sources;
   // Representative register assignment indexed by exact-storage origin.
   // NULL when every value has independent storage.
   uint32_t* assignment_indices_by_storage_origin;
@@ -1418,6 +1420,29 @@ static uint32_t loom_low_allocation_interval_assignment_publish_assignment(
       state->result.assignment_count;
   state->result.assignment_indices_by_value_ordinal[value_ordinal] =
       assignment_index;
+  if (state->branch_sources.relation_indices != NULL) {
+    const loom_low_placement_table_t* placement = state->context->placement;
+    const loom_low_placement_relation_range_t sources =
+        placement->ranges_by_source_ordinal[value_ordinal];
+    for (uint32_t i = 0; i < sources.count; ++i) {
+      const uint32_t relation_index =
+          placement->relation_indices_by_source_ordinal[sources.start + i];
+      const loom_low_placement_relation_t* relation =
+          &placement->relations[relation_index];
+      if (relation->cause != LOOM_LOW_PLACEMENT_CAUSE_LOW_BRANCH) {
+        continue;
+      }
+      const loom_low_placement_relation_range_t incoming =
+          placement->ranges_by_result_ordinal[relation->result_ordinal];
+      if (incoming.count <= 2) {
+        continue;
+      }
+      const uint32_t position =
+          state->branch_sources.counts_by_result[relation->result_ordinal]++;
+      state->branch_sources.relation_indices[incoming.start + position] =
+          relation_index;
+    }
+  }
   if (state->assignment_indices_by_storage_origin != NULL &&
       loom_low_allocation_assignment_is_register_like(assignment)) {
     const loom_value_ordinal_t origin =
@@ -1728,8 +1753,22 @@ loom_low_allocation_interval_assignment_initialize_result_storage(
          ++i) {
       state->result.assignment_indices_by_value_ordinal[i] = UINT32_MAX;
     }
-    if (state->context->placement->tied_storage_origins_by_value_ordinal !=
-        NULL) {
+    const loom_low_placement_table_t* placement = state->context->placement;
+    if (iree_any_bit_set(placement->storage.flags,
+                         LOOM_LOW_PLACEMENT_STORAGE_FLAG_MULTIWAY_JOIN)) {
+      IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+          state->scratch_arena, placement->value_count,
+          sizeof(*state->branch_sources.counts_by_result),
+          (void**)&state->branch_sources.counts_by_result));
+      memset(state->branch_sources.counts_by_result, 0,
+             placement->value_count *
+                 sizeof(*state->branch_sources.counts_by_result));
+      IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+          state->scratch_arena, placement->relation_count,
+          sizeof(*state->branch_sources.relation_indices),
+          (void**)&state->branch_sources.relation_indices));
+    }
+    if (placement->tied_storage_origins_by_value_ordinal != NULL) {
       IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
           state->scratch_arena, state->context->liveness->value_count,
           sizeof(*state->assignment_indices_by_storage_origin),
@@ -1918,6 +1957,9 @@ static iree_status_t loom_low_allocation_interval_assignment_assign(
         .concat_affinity = context->interval_plan->concat_affinity,
         .target_constraints = context->target_constraints,
         .assignment_map = &state->result.assignment_map,
+        .branch_sources = state->branch_sources.relation_indices != NULL
+                              ? &state->branch_sources
+                              : NULL,
         .search_context = &search_context,
         .append_assignment =
             loom_low_allocation_interval_assignment_append_assignment_callback,

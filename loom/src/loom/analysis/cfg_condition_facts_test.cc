@@ -116,6 +116,20 @@ class CfgConditionFactsTest : public ::testing::Test {
     return result;
   }
 
+  loom_value_id_t BuildSample(loom_value_id_t input) {
+    loom_op_t* op = nullptr;
+    IREE_CHECK_OK(loom_test_convergent_build(
+        &builder_, input, loom_module_value_type(module_, input),
+        LOOM_LOCATION_UNKNOWN, &op));
+    return loom_test_convergent_result(op);
+  }
+
+  void BuildExit() {
+    loom_op_t* terminator = nullptr;
+    IREE_ASSERT_OK(loom_test_yield_build(&builder_, nullptr, 0,
+                                         LOOM_LOCATION_UNKNOWN, &terminator));
+  }
+
   loom_value_id_t BuildIndexCompare(loom_index_cmp_predicate_t predicate,
                                     loom_value_id_t left,
                                     loom_value_id_t right) {
@@ -152,7 +166,8 @@ class CfgConditionFactsTest : public ::testing::Test {
       const loom_cfg_graph_t* graph, const loom_dominance_info_t* dominance,
       IdentityMode identity_mode = IdentityMode::kCfg,
       const loom_cfg_condition_relation_anchor_provider_t* anchor_provider =
-          nullptr) {
+          nullptr,
+      loom_cfg_condition_queries_t queries = LOOM_CFG_CONDITION_QUERIES_ALL) {
     EXPECT_FALSE(loom_local_value_domain_is_acquired(&value_domain_));
     IREE_CHECK_OK(loom_local_value_domain_acquire_for_region_tree(
         module_, body_, &analysis_arena_, &value_domain_));
@@ -168,8 +183,20 @@ class CfgConditionFactsTest : public ::testing::Test {
     loom_cfg_condition_relation_table_t table = {};
     IREE_CHECK_OK(loom_cfg_condition_relation_table_compute(
         module_, graph, &fact_table_, dominance, &value_domain_, &identities_,
-        anchor_provider, &analysis_arena_, &table));
+        queries, anchor_provider, &analysis_arena_, &table));
     return table;
+  }
+
+  loom_cfg_condition_relation_table_t ComputeForIRUses() {
+    IREE_CHECK_OK(loom_module_compute_uses(module_));
+    loom_dominance_info_t dominance = {};
+    IREE_CHECK_OK(
+        loom_dominance_info_initialize(module_, &analysis_arena_, &dominance));
+    loom_cfg_graph_t graph = {};
+    IREE_CHECK_OK(
+        loom_cfg_graph_build(module_, body_, &analysis_arena_, &graph));
+    return ComputeRelationTable(&graph, &dominance, IdentityMode::kCfg, nullptr,
+                                LOOM_CFG_CONDITION_QUERIES_IR);
   }
 
   bool HasRelation(const loom_cfg_condition_relation_table_t* table,
@@ -227,6 +254,176 @@ class CfgConditionFactsTest : public ::testing::Test {
   loom_local_value_domain_t value_domain_ = {};
   loom_cfg_value_identity_table_t identities_ = {};
 };
+
+TEST_F(CfgConditionFactsTest, PrivateGuardsWithNoLaterUseNeedNoTable) {
+  auto* entry = loom_region_entry_block(body_);
+  auto* second = AppendBlock();
+  auto* success = AppendBlock();
+  auto* failure = AppendBlock();
+  const auto input = AddBlockArg(entry);
+  const auto bit = AddBlockArg(entry, LOOM_SCALAR_TYPE_I1);
+  const auto zero = BuildIndexConstant(0);
+  BuildConditionalBranch(BuildSample(bit), second, failure);
+  SetBlock(second);
+  const auto sample = BuildSample(input);
+  const auto condition =
+      BuildIndexCompare(LOOM_INDEX_CMP_PREDICATE_NE, sample, zero);
+  BuildConditionalBranch(condition, success, failure);
+  SetBlock(success);
+  BuildExit();
+  SetBlock(failure);
+  BuildExit();
+
+  const auto observed = ComputeForIRUses();
+  EXPECT_EQ(observed.view_count, 0u);
+
+  // Callers that pose queries outside the analyzed IR still have the
+  // complete Boolean and numeric answer for the same CFG.
+  loom_cfg_graph_t graph = {};
+  IREE_ASSERT_OK(
+      loom_cfg_graph_build(module_, body_, &analysis_arena_, &graph));
+  loom_dominance_info_t dominance = {};
+  IREE_ASSERT_OK(
+      loom_dominance_info_initialize(module_, &analysis_arena_, &dominance));
+  loom_cfg_condition_relation_table_t complete = {};
+  IREE_ASSERT_OK(loom_cfg_condition_relation_table_compute(
+      module_, &graph, &fact_table_, &dominance, &value_domain_, &identities_,
+      LOOM_CFG_CONDITION_QUERIES_ALL, /*anchor_provider=*/nullptr,
+      &analysis_arena_, &complete));
+  const auto* view =
+      loom_cfg_condition_relation_table_block(&complete, success->region_index);
+  ASSERT_NE(view, nullptr);
+  bool truth = false;
+  EXPECT_TRUE(loom_cfg_condition_relation_view_query_boolean(
+      &complete, view, condition, &truth));
+  EXPECT_TRUE(truth);
+  EXPECT_TRUE(HasRelation(&complete, view, LOOM_SYMBOLIC_INTEGER_RELATION_NE,
+                          sample, zero));
+}
+
+TEST_F(CfgConditionFactsTest, PrivateGuardsOnlyPropagateAlongTheirPayloadArms) {
+  // Every guard has a distinct value. Uses are two blocks away on the
+  // failure arm, and alternate between true and false. The hot arm must
+  // stay empty even though the shared failure block can prove cause != 0.
+  constexpr int kGuardCount = 64;
+  loom_block_t* entry = loom_region_entry_block(body_);
+  loom_value_id_t input = AddBlockArg(entry);
+  loom_value_id_t zero = BuildIndexConstant(0);
+  loom_block_t* failure = AppendBlock();
+  loom_value_id_t cause = AddBlockArg(failure);
+  std::array<loom_block_t*, kGuardCount> continuations;
+  for (int i = 0; i < kGuardCount; ++i) {
+    loom_value_id_t sample = BuildSample(input);
+    loom_block_t* next = AppendBlock();
+    continuations[i] = next;
+    loom_block_t* reject = AppendBlock();
+    loom_block_t* forward = AppendBlock();
+    if (i % 2 == 0) {
+      BuildConditionalBranch(
+          BuildIndexCompare(LOOM_INDEX_CMP_PREDICATE_EQ, sample, zero), next,
+          reject);
+    } else {
+      BuildConditionalBranch(
+          BuildIndexCompare(LOOM_INDEX_CMP_PREDICATE_NE, zero, sample), reject,
+          next);
+    }
+    SetBlock(reject);
+    BuildBranch(forward);
+    SetBlock(forward);
+    BuildBranch(failure, {sample});
+    SetBlock(next);
+  }
+  // The literal is itself a payload. Returning success and failure through
+  // a common block must not make all preceding comparisons live again.
+  loom_block_t* done = AppendBlock();
+  loom_value_id_t result = AddBlockArg(done);
+  BuildBranch(done, {zero});
+  SetBlock(failure);
+  BuildIndexCompare(LOOM_INDEX_CMP_PREDICATE_NE, cause, zero);
+  BuildBranch(done, {cause});
+  SetBlock(done);
+  BuildIndexCompare(LOOM_INDEX_CMP_PREDICATE_NE, result, zero);
+  BuildExit();
+
+  const auto table = ComputeForIRUses();
+  for (const auto* block : continuations) {
+    const auto* view =
+        loom_cfg_condition_relation_table_block(&table, block->region_index);
+    ASSERT_NE(view, nullptr);
+    EXPECT_EQ(view->integer_relations.entry_count, 0u);
+    EXPECT_EQ(view->boolean_values[0], LOOM_CONDITION_RELATION_SET_EMPTY);
+    EXPECT_EQ(view->boolean_values[1], LOOM_CONDITION_RELATION_SET_EMPTY);
+  }
+  const auto* rejected =
+      loom_cfg_condition_relation_table_block(&table, failure->region_index);
+  ASSERT_NE(rejected, nullptr);
+  EXPECT_TRUE(HasRelation(&table, rejected, LOOM_SYMBOLIC_INTEGER_RELATION_NE,
+                          cause, zero));
+  const auto* joined =
+      loom_cfg_condition_relation_table_block(&table, done->region_index);
+  EXPECT_FALSE(HasRelation(&table, joined, LOOM_SYMBOLIC_INTEGER_RELATION_NE,
+                           result, zero));
+}
+
+TEST_F(CfgConditionFactsTest, PrivateStrictComparisonsKeepBothDomainBounds) {
+  auto* entry = loom_region_entry_block(body_);
+  auto* failure = AppendBlock();
+  const auto input = AddBlockArg(entry);
+  const auto limit = AddBlockArg(entry);
+  const auto minimum = BuildIndexConstant(INT64_MIN);
+  const auto maximum = BuildIndexConstant(INT64_MAX);
+  loom_block_t* guarded = nullptr;
+  for (int i = 0; i < 16; ++i) {
+    const auto sample = BuildSample(input);
+    guarded = AppendBlock();
+    // Both orientations of a strict order exclude one endpoint of limit.
+    const auto condition =
+        i % 2 == 0
+            ? BuildIndexCompare(LOOM_INDEX_CMP_PREDICATE_SLT, sample, limit)
+            : BuildIndexCompare(LOOM_INDEX_CMP_PREDICATE_SLT, limit, sample);
+    BuildConditionalBranch(condition, guarded, failure);
+    SetBlock(guarded);
+  }
+  BuildIndexCompare(LOOM_INDEX_CMP_PREDICATE_SLT, minimum, limit);
+  BuildIndexCompare(LOOM_INDEX_CMP_PREDICATE_SLT, limit, maximum);
+
+  // A private value with an independent guarantee still contributes it
+  // across equality. Its range alone does not describe its numeric facts.
+  const auto even = BuildSample(input);
+  IREE_ASSERT_OK(loom_value_fact_table_define(
+      &fact_table_, even, loom_value_facts_make(INT64_MIN, INT64_MAX, 2)));
+  auto* matched = AppendBlock();
+  BuildConditionalBranch(
+      BuildIndexCompare(LOOM_INDEX_CMP_PREDICATE_EQ, limit, even), matched,
+      failure);
+  SetBlock(matched);
+  BuildExit();
+  SetBlock(failure);
+  BuildExit();
+
+  const auto table = ComputeForIRUses();
+  const auto* bounds =
+      loom_cfg_condition_relation_table_block(&table, guarded->region_index);
+  ASSERT_NE(bounds, nullptr);
+  size_t relation_count = 0;
+  EXPECT_TRUE(loom_cfg_condition_relation_view_for_each_while(
+      &table, bounds, &fact_table_,
+      {.kind = LOOM_CONDITION_INTEGER_OPERAND_VALUE, .value_id = limit},
+      [](void* user_data, const loom_condition_integer_relation_t*) {
+        ++*static_cast<size_t*>(user_data);
+        return true;
+      },
+      &relation_count));
+  EXPECT_EQ(relation_count, 2u);
+  EXPECT_TRUE(HasRelation(&table, bounds, LOOM_SYMBOLIC_INTEGER_RELATION_LT,
+                          minimum, limit));
+  EXPECT_TRUE(HasRelation(&table, bounds, LOOM_SYMBOLIC_INTEGER_RELATION_LT,
+                          limit, maximum));
+  const auto* match =
+      loom_cfg_condition_relation_table_block(&table, matched->region_index);
+  EXPECT_TRUE(HasRelation(&table, match, LOOM_SYMBOLIC_INTEGER_RELATION_EQ,
+                          limit, even));
+}
 
 TEST_F(CfgConditionFactsTest, OmitsViewsWhenNoPathFactsAreDerived) {
   loom_block_t* entry = loom_region_entry_block(body_);
@@ -401,10 +598,12 @@ TEST_F(CfgConditionFactsTest, DerivedAnchorVisitsRelationWithAuthoredOperands) {
   loom_block_t* exit = AppendBlock();
 
   SetBlock(entry);
-  const loom_value_id_t relation_left = AddBlockArg(entry);
-  const loom_value_id_t relation_right = AddBlockArg(entry);
   const loom_value_id_t derived_anchor = AddBlockArg(entry);
   const loom_value_id_t unrelated_anchor = AddBlockArg(entry);
+  // Both operands are local results used only here. Another value can
+  // retrieve this relation through the semantic anchor on the left.
+  const loom_value_id_t relation_left = BuildSample(derived_anchor);
+  const loom_value_id_t relation_right = BuildSample(unrelated_anchor);
   const loom_value_id_t condition = BuildIndexCompare(
       LOOM_INDEX_CMP_PREDICATE_SLT, relation_left, relation_right);
   BuildConditionalBranch(condition, guarded, exit);
@@ -448,8 +647,9 @@ TEST_F(CfgConditionFactsTest, DerivedAnchorVisitsRelationWithAuthoredOperands) {
             return sink->emit(sink->user_data, mapping->anchor);
           },
   };
-  const loom_cfg_condition_relation_table_t table = ComputeRelationTable(
-      &graph, &dominance, IdentityMode::kCfg, &anchor_provider);
+  const loom_cfg_condition_relation_table_t table =
+      ComputeRelationTable(&graph, &dominance, IdentityMode::kCfg,
+                           &anchor_provider, LOOM_CFG_CONDITION_QUERIES_IR);
   EXPECT_EQ(mapping.query_count, 2u);
   EXPECT_EQ(table.derived_anchor_count, 1u);
 

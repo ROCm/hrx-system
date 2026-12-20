@@ -1760,6 +1760,7 @@ static iree_status_t loom_cfg_simplify_process_cfg_region(
   IREE_RETURN_IF_ERROR(loom_cfg_condition_relation_table_compute(
       state->module, graph, state->fact_table, state->dominance,
       &state->value_domain, &state->value_identities,
+      LOOM_CFG_CONDITION_QUERIES_IR,
       /*anchor_provider=*/NULL, state->analysis_arena, &path_fact_table));
   IREE_RETURN_IF_ERROR(loom_cfg_simplify_thread_fact_known_branches(
       state, structure, &path_fact_table, out_changed));

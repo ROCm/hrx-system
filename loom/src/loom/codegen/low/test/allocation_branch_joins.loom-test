@@ -257,3 +257,74 @@ value %c: test.i32 -> target_id[8:1]
 value %new_a: test.i32 -> target_id[8:1]
 value %new_b: test.i32 -> target_id[7:1]
 value %new_c: test.i32 -> target_id[5:1]
+
+// ====
+// A three-way join receives values in a different order than the allocator
+// acquires them. The last source can reuse the earliest assignment even
+// though the other source occupies a different register at the split.
+// RUN: emit low-allocation-query @multiway_join edge-moves values=%first,%second,%third,%joined
+
+test.target<low_core> @target
+
+low.func.def schedule(locked) target<test.low.core>(@target) @multiway_join(%p: reg<test.i32>, %q: reg<test.i32>, %seed: reg<test.i32>) -> (reg<test.i32>) asm {
+  %first = test.add.i32 %seed, %seed
+  %second = test.add.i32 %first, %seed
+  low.cond_br %p, ^use_second, ^choose : reg<test.i32>
+^use_second:
+  low.br ^join(%second: reg<test.i32>)
+^choose:
+  low.cond_br %q, ^use_first, ^compute : reg<test.i32>
+^use_first:
+  low.br ^join(%first: reg<test.i32>)
+^compute:
+  %third = test.add.i32 %seed, %seed
+  low.br ^join(%third: reg<test.i32>)
+^join(%joined: reg<test.i32>):
+  return %joined
+}
+
+// ----
+payload edges: 3
+edge use_second -> join: moves=0
+edge use_first -> join: moves=1
+move test.i32:target_id[4] <- test.i32:target_id[3]
+edge compute -> join: moves=1
+move test.i32:target_id[4] <- test.i32:target_id[3]
+value %first: test.i32 -> target_id[3:1]
+value %second: test.i32 -> target_id[4:1]
+value %third: test.i32 -> target_id[3:1]
+value %joined: test.i32 -> target_id[4:1]
+
+// ====
+// The entry edge has no live destination. Only the second argument of the
+// join is live, with structured yields interleaved between its two inputs.
+// RUN: emit low-allocation-query @partial_payload_groups edge-moves values=%input,%selected,%value
+
+test.target<low_core> @target
+
+low.func.def target<test.low.core>(@target) @partial_payload_groups(%condition: reg<test.i32>, %choose_input: reg<test.i32>, %input: reg<test.i32>, %fallback: reg<test.i32>) -> (reg<test.i32>) asm {
+  low.br ^choose(%input: reg<test.i32>)
+^choose(%dead: reg<test.i32>):
+  low.cond_br %condition, ^original, ^select : reg<test.i32>
+^original:
+  low.br ^join(%fallback: reg<test.i32>, %input: reg<test.i32>)
+^select:
+  %selected = low.scf.if %choose_input -> (reg<test.i32>) {
+    low.scf.yield %input : reg<test.i32>
+  } else {
+    low.scf.yield %fallback : reg<test.i32>
+  }
+  low.br ^join(%input: reg<test.i32>, %selected: reg<test.i32>)
+^join(%unused: reg<test.i32>, %value: reg<test.i32>):
+  return %value
+}
+
+// ----
+payload edges: 3
+edge <anonymous> -> choose: moves=0
+edge original -> join: moves=0
+edge select -> join: moves=1
+move test.i32:target_id[3] <- test.i32:target_id[2]
+value %input: test.i32 -> target_id[3:1]
+value %selected: test.i32 -> target_id[2:1]
+value %value: test.i32 -> target_id[3:1]

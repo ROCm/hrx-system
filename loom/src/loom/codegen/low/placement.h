@@ -305,6 +305,8 @@ enum loom_low_placement_storage_flag_bits_e {
   LOOM_LOW_PLACEMENT_STORAGE_FLAG_REQUIRED_EDGES = 1u << 3,
   // A packet in this multiblock function can change which lanes are active.
   LOOM_LOW_PLACEMENT_STORAGE_FLAG_WRITES_EXECUTION_MASK = 1u << 4,
+  // A branch argument may have more than two incoming sources.
+  LOOM_LOW_PLACEMENT_STORAGE_FLAG_MULTIWAY_JOIN = 1u << 5,
 };
 typedef uint8_t loom_low_placement_storage_flags_t;
 

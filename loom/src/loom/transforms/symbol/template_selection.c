@@ -739,6 +739,7 @@ static iree_status_t loom_template_selection_prepare_cfg_facts(
         state->module, entry->graph, value_facts, &builder.dominance,
         &state->application_scope.value_domain,
         &state->application_scope.value_identities,
+        LOOM_CFG_CONDITION_QUERIES_ALL,
         /*anchor_provider=*/NULL, value_facts->transient_arena,
         &entry->conditions);
   }

@@ -1183,3 +1183,37 @@ func.def @compacted_join_reaches_changing_loop(%storage: buffer, %left: index, %
 ^exit:
   func.return
 }
+
+// ====
+
+// RUN: pass vector-memory-footprint
+
+// Blocks containing only calls still carry a guard to a nested access.
+// Only the true edge proves the bound, even after identical call prefixes.
+func.decl import("input") nothrow @enabled() -> (i1)
+
+func.def @nested_access_after_calls(%storage: buffer, %position_raw: index, %length_raw: index) {
+  %base = index.constant 0 : offset
+  %position = index.assume %position_raw [range(%position_raw, 0, 63)] : index
+  %length = index.assume %length_raw [range(%length_raw, 1, 64)] : index
+  %view = buffer.view %storage[%base] : buffer -> view<[%length]xi32>
+  %fits = index.cmp ult, %position, %length : index
+  cfg.cond_br %fits, ^forward, ^outside
+^forward:
+  %requested = func.call @enabled() : () -> (i1)
+  cfg.br ^access
+^access:
+  scf.if %requested {
+    %value = vector.load %view[%position] : view<[%length]xi32> -> vector<1xi32>
+    test.use %value : vector<1xi32>
+  }
+  func.return
+^outside:
+  %other_request = func.call @enabled() : () -> (i1)
+  scf.if %other_request {
+    // ERROR@+1: SUBRANGE/011 {op_name="vector.load", vector_extent="1"}
+    %outside_value = vector.load %view[%position] : view<[%length]xi32> -> vector<1xi32>
+    test.use %outside_value : vector<1xi32>
+  }
+  func.return
+}

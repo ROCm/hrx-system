@@ -81,6 +81,8 @@ typedef struct loom_low_allocation_active_unit_index_t {
   uint32_t active_location_count;
   // First reusable ordered-location node, or UINT32_MAX.
   uint32_t free_active_location_head;
+  // Borrowed lifetime facts; assignments are removed before those facts change.
+  const loom_low_allocation_unit_liveness_t* unit_liveness;
   // Arena-owned definite occupancy for bounded linear classes, or NULL.
   loom_low_allocation_active_occupancy_t* occupancy;
 } loom_low_allocation_active_unit_index_t;
