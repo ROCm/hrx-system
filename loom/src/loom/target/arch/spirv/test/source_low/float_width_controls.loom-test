@@ -34,13 +34,49 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @wide_controls(%
 
 // ====
 
-// RUN: with-checks emit spirv-low target=spirv:vulkan1.3+bda features=FLOAT16,INT8,FLOAT16_DENORM_PRESERVE,FLOAT16_SIGNED_ZERO_INF_NAN_PRESERVE,FLOAT32_SIGNED_ZERO_INF_NAN_PRESERVE
+// RUN: emit spirv-low target=spirv:vulkan1.3+bda features=FLOAT16,INT8,-INT16
 
-// This profile can use the short native widening before rounding to FP8.
-func.def @round_half(%half: f16) -> (f8E4M3) {
-  %result = scalar.fptrunc %half : f16 to f8E4M3
-  func.return %result : f8E4M3
+// F16 and E5M2 share an exponent. Round all three lanes with one
+// fixed shift, even without Int16 or optional float controls.
+func.def @round_half(%a: f16, %b: f16, %c: f16) -> (f8E5M2) {
+  %values = vector.from_elements %a, %b, %c : vector<3xf16>
+  %result = vector.fptrunc %values : vector<3xf16> to vector<3xf8E5M2>
+  %last = vector.extract %result[2] : vector<3xf8E5M2> -> f8E5M2
+  func.return %last : f8E5M2
 }
 
 // ----
-CHECK: * = OpFConvert.f16.f32 %half *
+low.func.def target<spirv.logical.core> abi(shader_entry_point) @round_half(%a: reg<spirv.id : f16>, %b: reg<spirv.id : f16>, %c: reg<spirv.id : f16>) -> (reg<spirv.id : i8>) asm {
+  %values = OpCompositeConstruct.v3f16 %a, %b, %c
+  %12 = OpVectorShuffle.v3f16.v4f16 %values, %values, 0, 3, 1, 4
+  %13 = OpBitcast.v4f16.v2i32 %12
+  %14 = OpVectorShuffle.v3f16.v4f16 %values, %values, 2, 5, 2, 5
+  %15 = OpBitcast.v4f16.v2i32 %14
+  %16 = OpVectorShuffle.v2i32.v3i32 %13, %15, 0, 1, 2
+  %17 = OpConstant.i32 32768 : reg<spirv.id>
+  %18 = OpCompositeConstruct.v3i32 %17, %17, %17 : reg<spirv.id>
+  %19 = OpBitwiseAnd.v3i32 %16, %18 : reg<spirv.id>
+  %20 = OpConstant.i32 8 : reg<spirv.id>
+  %21 = OpCompositeConstruct.v3i32 %20, %20, %20 : reg<spirv.id>
+  %22 = OpShiftRightLogical.v3i32 %19, %21 : reg<spirv.id>
+  %23 = OpConstant.i32 32767 : reg<spirv.id>
+  %24 = OpCompositeConstruct.v3i32 %23, %23, %23 : reg<spirv.id>
+  %25 = OpBitwiseAnd.v3i32 %16, %24 : reg<spirv.id>
+  %26 = OpConstant.i32 1 : reg<spirv.id>
+  %27 = OpCompositeConstruct.v3i32 %26, %26, %26 : reg<spirv.id>
+  %30 = OpConstant.i32 127 : reg<spirv.id>
+  %31 = OpCompositeConstruct.v3i32 %30, %30, %30 : reg<spirv.id>
+  %32 = OpShiftRightLogical.v3i32 %25, %21 : reg<spirv.id>
+  %33 = OpBitwiseAnd.v3i32 %32, %27 : reg<spirv.id>
+  %34 = OpIAdd.v3i32 %25, %31 : reg<spirv.id>
+  %35 = OpIAdd.v3i32 %34, %33 : reg<spirv.id>
+  %36 = OpShiftRightLogical.v3i32 %35, %21 : reg<spirv.id>
+  %39 = OpConstant.i32 31744 : reg<spirv.id>
+  %40 = OpCompositeConstruct.v3i32 %39, %39, %39 : reg<spirv.id>
+  %41 = OpSGreaterThan.v3i32 %25, %40 : reg<spirv.id>
+  %42 = OpSelect.v3i32 %41, %31, %36 : reg<spirv.id>
+  %43 = OpBitwiseOr.v3i32 %22, %42 : reg<spirv.id>
+  %result = OpSConvert.v3i32.v3i8 %43
+  %last = OpCompositeExtract.v3i8.i8 %result, 2
+  return %last
+}

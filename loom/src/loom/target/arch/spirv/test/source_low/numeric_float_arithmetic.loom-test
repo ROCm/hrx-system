@@ -29,7 +29,7 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @float_arithmeti
   %22 = OpCompositeConstruct.v2bf16 %18, %b
   %23 = OpBitcast.v2bf16.f32 %22
   %24 = OpFAdd.f32 %20, %23 {fastmath = 32}
-  %25 = OpBitcast.f32.i32 %24 : reg<spirv.id>
+  %25 = OpBitcast.f32.i32 %24
   %26 = OpConstant.i32 16 : reg<spirv.id>
   %27 = OpShiftRightLogical %25, %26 : reg<spirv.id>
   %28 = OpConstant.i32 1 : reg<spirv.id>
@@ -48,7 +48,7 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @float_arithmeti
   %41 = OpBitcast.i32.v2bf16 %40
   %sum = OpCompositeExtract.v2bf16.bf16 %41, 0
   %43 = OpFMul.f32 %20, %23 {fastmath = 32}
-  %44 = OpBitcast.f32.i32 %43 : reg<spirv.id>
+  %44 = OpBitcast.f32.i32 %43
   %46 = OpShiftRightLogical %44, %26 : reg<spirv.id>
   %48 = OpBitwiseAnd %46, %28 : reg<spirv.id>
   %50 = OpIAdd %30, %48 : reg<spirv.id>

@@ -39,10 +39,6 @@ from loom.target.arch.spirv.builtins import (
     BuiltinQuery,
 )
 from loom.target.arch.spirv.contracts.atomic import SPIRV_ATOMIC_CONTRACT_CASES
-from loom.target.arch.spirv.contracts.bfloat import (
-    bfloat_narrow_rules,
-    bfloat_widen_rules,
-)
 from loom.target.arch.spirv.contracts.comparison import float_classification_rules
 from loom.target.arch.spirv.contracts.cooperative_matrix import (
     COOPERATIVE_INITIALIZER_MATERIALIZER,
@@ -65,7 +61,6 @@ from loom.target.arch.spirv.contracts.extrema import (
     float_extrema_rules,
     integer_extrema_rules,
 )
-from loom.target.arch.spirv.contracts.float8 import float8_narrow_rules
 from loom.target.arch.spirv.contracts.float_width import (
     float_width_narrow_rules,
     float_width_widen_rules,
@@ -1326,8 +1321,6 @@ def _conversion_rules() -> tuple[DescriptorRule | ValueAliasRule, ...]:
             and "bf16" in (row.source_type.source_type, row.result_type.source_type)
         )
     ]
-    rules.extend(float_width_narrow_rules())
-    rules.extend(float8_narrow_rules())
     rules.extend(_conversion_rule(row) for row in UNSIGNED_SCALAR_CONVERSIONS)
     rules.extend(
         _conversion_rule(row, lane_count)
@@ -1335,9 +1328,8 @@ def _conversion_rules() -> tuple[DescriptorRule | ValueAliasRule, ...]:
         for lane_count in (1, *NATIVE_ORDINARY_VECTOR_LANE_COUNTS)
     )
     for lanes in (0, 1, *NATIVE_ORDINARY_VECTOR_LANE_COUNTS):
-        rules.extend(bfloat_narrow_rules(lanes))
-        rules.extend(bfloat_widen_rules(lanes))
-    rules.extend(float_width_widen_rules())
+        rules.extend(float_width_narrow_rules(lanes))
+        rules.extend(float_width_widen_rules(lanes))
     rules.extend(
         integer_to_boolean_rule(scalar_conversion.scalar_trunci, scalar.source_type)
         for scalar in SIGNED_INTEGER_SCALAR_ALU_TYPES

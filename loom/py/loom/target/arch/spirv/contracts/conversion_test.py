@@ -131,7 +131,12 @@ def test_scalar_predicate_widening_needs_only_the_result_integer_width() -> None
 
 
 def test_ieee_widening_covers_all_shapes_without_integer_width_features() -> None:
-    rules = float_width_widen_rules()
+    rules = [
+        rule
+        for lanes in range(5)
+        for rule in float_width_widen_rules(lanes)
+        if rule.report_key != "exact_bfloat16_to_binary32"
+    ]
     float16 = feature_bits_value(("float16",))
     features = feature_bits_value(("vulkan_shader", "float16", "float64"))
     actual = set()

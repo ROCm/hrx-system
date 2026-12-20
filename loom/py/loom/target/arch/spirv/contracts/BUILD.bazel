@@ -16,13 +16,11 @@ iree_py_library(
     srcs = [
         "__init__.py",
         "atomic.py",
-        "bfloat.py",
         "comparison.py",
         "cooperative_matrix.py",
         "descriptor_rule.py",
         "extended_math.py",
         "extrema.py",
-        "float8.py",
         "float_width.py",
         "fused_arithmetic.py",
         "index.py",

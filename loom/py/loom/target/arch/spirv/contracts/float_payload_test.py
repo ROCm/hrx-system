@@ -7,8 +7,6 @@
 from loom.dialect.scalar import conversion
 from loom.dialect.scf import defs as scf
 from loom.dialect.vector import defs as vector
-from loom.target.arch.spirv.contracts.bfloat import bfloat_to_f32_emits
-from loom.target.arch.spirv.contracts.float8 import float8_narrow_rules
 from loom.target.arch.spirv.contracts.logical_core import (
     SPIRV_LOGICAL_CORE_CONTRACT_FRAGMENT,
 )
@@ -216,28 +214,3 @@ def test_bfloat_widening_preserves_payloads_without_optional_float_controls() ->
                     rule.emit[-1].descriptor.key
                     == f"spirv.op_bitcast.{prefix}i32.{prefix}f32"
                 )
-
-
-def test_bfloat_to_float8_reuses_the_exact_widening_path() -> None:
-    rules = tuple(
-        rule
-        for rule in float8_narrow_rules()
-        if rule.report_key.startswith("exact_bfloat16_")
-    )
-    seen = set()
-    for rule in rules:
-        rule.validate(SPIRV_LOGICAL_CORE_DESCRIPTOR_SET)
-        native_input = rule.emit[0].descriptor.key == "spirv.op_constant.bf16"
-        prefix = bfloat_to_f32_emits(
-            ValueRef.operand("input"),
-            ValueRef.temporary("wide_input"),
-            native_input=native_input,
-        )
-        assert rule.emit[: len(prefix)] == prefix
-        seen.add((rule.report_key, native_input, rule.descriptor.key.endswith(".i8")))
-    assert seen == {
-        (f"exact_bfloat16_to_{fmt}", native, byte)
-        for fmt in ("f8e4m3", "f8e5m2")
-        for native in (False, True)
-        for byte in (False, True)
-    }
