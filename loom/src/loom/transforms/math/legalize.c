@@ -621,7 +621,8 @@ static iree_status_t loom_math_partition_stores(
   for (loom_math_packet_store_t* store = stores; store; store = store->next) {
     bool changed;
     IREE_RETURN_IF_ERROR(loom_vector_packet_partition_computation_store(
-        rewriter, store->op, store->packet_bits, &read_barriers, &changed));
+        rewriter, store->op, store->packet_bits, /*view_regions=*/NULL,
+        &read_barriers, &changed));
     if (changed) {
       IREE_RETURN_IF_ERROR(loom_rewriter_propagate_value_facts(rewriter));
       loom_greedy_rewrite_result_record_change(

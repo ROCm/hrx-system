@@ -1121,7 +1121,7 @@ iree_status_t loom_vector_component_partition_stores(
     bool changed;
     IREE_RETURN_IF_ERROR(loom_vector_packet_partition_computation_store(
         context->rewriter, store, terminal->store_packet_bits,
-        &context->read_motion_barriers, &changed));
+        context->view_regions, &context->read_motion_barriers, &changed));
     if (changed) {
       ++*out_rewritten_op_count;
       if (index != LOOM_VECTOR_COMPONENT_INDEX_INVALID) {

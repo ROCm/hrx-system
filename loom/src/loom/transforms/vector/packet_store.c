@@ -1296,6 +1296,7 @@ iree_status_t loom_vector_packet_legalize_store(
 
 iree_status_t loom_vector_packet_partition_computation_store(
     loom_rewriter_t* rewriter, loom_op_t* store, uint16_t packet_bits,
+    const loom_view_region_table_t* view_regions,
     loom_motion_read_barrier_table_t** read_barriers, bool* out_rewritten) {
   const loom_target_vector_packet_policy_t policy = {
       .native_bit_counts = &packet_bits,
@@ -1309,6 +1310,7 @@ iree_status_t loom_vector_packet_partition_computation_store(
       .rewriter = rewriter,
       .fact_table = rewriter->fact_table,
       .arena = rewriter->arena,
+      .view_regions = view_regions,
       .read_motion_barriers = *read_barriers,
       .vector_packet_policy = &policy};
   iree_status_t status = loom_vector_packet_legalize_store(
