@@ -286,7 +286,7 @@ static iree_status_t loom_wasm_emit_op(void* user_data,
 
 #include "loom/target/arch/wasm/contracts/tables.inl"
 
-static const uint16_t kWasmVectorPacketBitCounts[] = {128u};
+static const uint16_t kWasmVectorPacketBitCounts[] = {128u, 64u, 32u, 16u, 8u};
 static const uint16_t kWasmVectorPacketLaneCounts[] = {16u, 8u, 4u, 2u};
 static const loom_target_vector_packet_lane_limit_t
     kWasmVectorPacketStructuralLaneLimits[] = {
@@ -318,6 +318,7 @@ static const loom_target_vector_packet_policy_t kWasmVectorPacketPolicy = {
     .offset_bit_count = 32u,
     .flags = LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_DYNAMIC_WINDOW_REPLAY |
              LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_DYNAMIC_SNAPSHOT_SELECTION |
+             LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_PREFER_NATIVE_STREAMS |
              LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_BOUNDARY_PROJECTION |
              LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_NO_PRIVATE_STAGING,
     .structural_lane_limits = kWasmVectorPacketStructuralLaneLimits,

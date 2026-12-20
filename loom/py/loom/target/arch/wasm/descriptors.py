@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from enum import IntEnum
 from pathlib import Path
 
 from loom.target.low_descriptors import (
@@ -40,6 +41,25 @@ from loom.target.low_descriptors import (
     ScheduleClassFlag,
     SpillSlotSpace,
 )
+
+
+class WasmEncodingFormat(IntEnum):
+    """Payload following the opcode in the Wasm instruction stream."""
+
+    STACK = 0
+    SLEB32 = 1
+    SLEB64 = 2
+    F32 = 3
+    F64 = 4
+    V128 = 5
+    SHUFFLE = 6
+    LANE_INDEX = 7
+    MEMARG = 8
+    LANE_MEMARG = 9
+    # Low control packets have symbolic targets. Only structured regions
+    # establish the block depths required for native control flow.
+    CONTROL = 10
+
 
 _REG_I32 = "wasm.i32"
 _REG_I64 = "wasm.i64"
@@ -328,8 +348,6 @@ def _simd_encoding_id(subopcode: int) -> int:
     return (_OP_SIMD_PREFIX << 8) | subopcode
 
 
-_OP_V128_LOAD = _simd_encoding_id(0x00)
-_OP_V128_STORE = _simd_encoding_id(0x0B)
 _OP_V128_CONST = _simd_encoding_id(0x0C)
 _OP_I8X16_SHUFFLE = _simd_encoding_id(0x0D)
 _OP_I8X16_SWIZZLE = _simd_encoding_id(0x0E)
@@ -589,20 +607,6 @@ _TARGET_BLOCK_IMMEDIATE = Immediate(
     unsigned_max=(2**32) - 1,
 )
 
-_LOAD_EFFECT = Effect(
-    EffectKind.READ,
-    memory_space=MemorySpace.WASM_MEMORY,
-    flags=(EffectFlag.DEPENDENCY,),
-    width_bits=128,
-)
-
-_STORE_EFFECT = Effect(
-    EffectKind.WRITE,
-    memory_space=MemorySpace.WASM_MEMORY,
-    flags=(EffectFlag.DEPENDENCY,),
-    width_bits=128,
-)
-
 _CONTROL_EFFECT = Effect(
     EffectKind.CONTROL,
     flags=(EffectFlag.ORDERED,),
@@ -723,6 +727,38 @@ def _float_simd_unary_descriptor(
         schedule_class=schedule_class,
         flags=(DescriptorFlag.DEAD_REMOVABLE,),
     )
+
+
+# Inputs and results occupy the low lanes. Only conversions with an F64
+# operand or result have two active lanes.
+WASM_VECTOR_FLOAT_CONVERSIONS = {
+    (source, result): _float_simd_unary_descriptor(
+        shape, schedule, operation, f"convert.{source}", _simd_encoding_id(subopcode)
+    )
+    for result, shape, schedule, forms in (
+        (
+            "f32",
+            "f32x4",
+            _SCHEDULE_SIMD_F32X4,
+            (
+                ("si32", "convert_i32x4_s", 0xFA),
+                ("ui32", "convert_i32x4_u", 0xFB),
+                ("f64", "demote_f64x2_zero", 0x5E),
+            ),
+        ),
+        (
+            "f64",
+            "f64x2",
+            _SCHEDULE_SIMD_F64X2,
+            (
+                ("si32", "convert_low_i32x4_s", 0xFE),
+                ("ui32", "convert_low_i32x4_u", 0xFF),
+                ("f32", "promote_low_f32x4", 0x5F),
+            ),
+        ),
+    )
+    for source, operation, subopcode in forms
+}
 
 
 def _float_simd_binary_descriptor(
@@ -943,7 +979,7 @@ def _float_width_descriptor(
     )
 
 
-def _scalar_memory_descriptors(
+def _memory_descriptors(
     type_name: str,
     register_class: str,
     width_bits: int,
@@ -952,12 +988,19 @@ def _scalar_memory_descriptors(
     *,
     load_suffix: str = "",
     store_suffix: str = "",
-) -> tuple[Descriptor, ...]:
+    store_lane: Immediate | None = None,
+) -> tuple[Descriptor, Descriptor]:
+    store_immediates = (
+        (store_lane, _MEMORY_OFFSET_IMMEDIATE)
+        if store_lane is not None
+        else (_MEMORY_OFFSET_IMMEDIATE,)
+    )
     return (
         Descriptor(
             key=f"wasm.{type_name}.load{load_suffix}",
             mnemonic=f"{type_name}.load{load_suffix}",
             semantic_tag=f"memory.load{load_suffix}.{type_name}",
+            encoding_format_id=WasmEncodingFormat.MEMARG,
             encoding_id=load_opcode,
             operands=(
                 Operand("dst", OperandRole.RESULT, (RegClassAlt(register_class),)),
@@ -982,13 +1025,21 @@ def _scalar_memory_descriptors(
             key=f"wasm.{type_name}.store{store_suffix}",
             mnemonic=f"{type_name}.store{store_suffix}",
             semantic_tag=f"memory.store{store_suffix}.{type_name}",
+            encoding_format_id=(
+                WasmEncodingFormat.LANE_MEMARG
+                if store_lane is not None
+                else WasmEncodingFormat.MEMARG
+            ),
             encoding_id=store_opcode,
             operands=(
                 _i32_resource("address"),
                 Operand("value", OperandRole.OPERAND, (RegClassAlt(register_class),)),
             ),
-            immediates=(_MEMORY_OFFSET_IMMEDIATE,),
-            asm_forms=_asm(operands=("address", "value"), immediates=("offset",)),
+            immediates=store_immediates,
+            asm_forms=_asm(
+                operands=("address", "value"),
+                immediates=tuple(field.field_name for field in store_immediates),
+            ),
             effects=(
                 Effect(
                     EffectKind.WRITE,
@@ -1001,6 +1052,29 @@ def _scalar_memory_descriptors(
             flags=(DescriptorFlag.SIDE_EFFECTING,),
         ),
     )
+
+
+# A partial result occupies the low bits of its v128 register. Inactive
+# bits can be copies or zeros. Each access touches exactly width_bits.
+WASM_VECTOR_TRANSFERS = {
+    width_bits: _memory_descriptors(
+        "v128",
+        _REG_V128,
+        width_bits,
+        _simd_encoding_id(load),
+        _simd_encoding_id(store),
+        load_suffix=suffix,
+        store_suffix=f"{width_bits}_lane" if lane is not None else "",
+        store_lane=lane,
+    )
+    for width_bits, suffix, load, store, lane in (
+        (128, "", 0x00, 0x0B, None),
+        (64, "64_zero", 0x5D, 0x5B, _LANE_I64X2_IMMEDIATE),
+        (32, "32_zero", 0x5C, 0x5A, _LANE_I32X4_IMMEDIATE),
+        (16, "16_splat", 0x08, 0x59, _LANE_I16X8_IMMEDIATE),
+        (8, "8_splat", 0x07, 0x58, _LANE_I8X16_IMMEDIATE),
+    )
+}
 
 
 def _select_descriptor(
@@ -1033,6 +1107,9 @@ def _float_const_descriptor(
         key=f"wasm.{type_name}.const",
         mnemonic=f"{type_name}.const",
         semantic_tag=f"float.const.{type_name}",
+        encoding_format_id=WasmEncodingFormat.F32
+        if bit_width == 32
+        else WasmEncodingFormat.F64,
         encoding_id=encoding_id,
         operands=(result,),
         op_kind=DescriptorOpKind.CONST,
@@ -1077,6 +1154,7 @@ def _lane_descriptors(
             key=f"wasm.{type_name}.extract_lane{extract_suffix}",
             mnemonic=f"{type_name}.extract_lane{extract_suffix}",
             semantic_tag=f"vector.extract.{type_name}",
+            encoding_format_id=WasmEncodingFormat.LANE_INDEX,
             encoding_id=extract,
             operands=(result, _v128_operand("source")),
             immediates=(lane,),
@@ -1090,6 +1168,7 @@ def _lane_descriptors(
             key=f"wasm.{type_name}.replace_lane",
             mnemonic=f"{type_name}.replace_lane",
             semantic_tag=f"vector.insert.{type_name}",
+            encoding_format_id=WasmEncodingFormat.LANE_INDEX,
             encoding_id=insert,
             operands=(_v128_result(), _v128_operand("dest"), value),
             immediates=(lane,),
@@ -1104,6 +1183,7 @@ def _lane_descriptors(
 
 WASM_CORE_SIMD128_DESCRIPTOR_SET = DescriptorSet(
     key="wasm.core.simd128",
+    encoding_formats=WasmEncodingFormat,
     inline_schedule_model_key="wasm.core.simd128",
     requires_structured_control_flow=True,
     target_key="wasm",
@@ -1237,6 +1317,7 @@ WASM_CORE_SIMD128_DESCRIPTOR_SET = DescriptorSet(
             key="wasm.i32.const",
             mnemonic="i32.const",
             semantic_tag="integer.const.i32",
+            encoding_format_id=WasmEncodingFormat.SLEB32,
             encoding_id=_OP_I32_CONST,
             operands=(_i32_result(),),
             op_kind=DescriptorOpKind.CONST,
@@ -1249,6 +1330,7 @@ WASM_CORE_SIMD128_DESCRIPTOR_SET = DescriptorSet(
             key="wasm.i64.const",
             mnemonic="i64.const",
             semantic_tag="integer.const.i64",
+            encoding_format_id=WasmEncodingFormat.SLEB64,
             encoding_id=_OP_I64_CONST,
             operands=(_i64_result(),),
             op_kind=DescriptorOpKind.CONST,
@@ -1473,6 +1555,7 @@ WASM_CORE_SIMD128_DESCRIPTOR_SET = DescriptorSet(
             key="wasm.v128.const",
             mnemonic="v128.const",
             semantic_tag="vector.const.v128",
+            encoding_format_id=WasmEncodingFormat.V128,
             encoding_id=_OP_V128_CONST,
             operands=(_v128_result(),),
             op_kind=DescriptorOpKind.CONST,
@@ -1485,6 +1568,7 @@ WASM_CORE_SIMD128_DESCRIPTOR_SET = DescriptorSet(
             key="wasm.i8x16.shuffle",
             mnemonic="i8x16.shuffle",
             semantic_tag="vector.shuffle.i8x16",
+            encoding_format_id=WasmEncodingFormat.SHUFFLE,
             encoding_id=_OP_I8X16_SHUFFLE,
             operands=(
                 _v128_result(),
@@ -1618,6 +1702,7 @@ WASM_CORE_SIMD128_DESCRIPTOR_SET = DescriptorSet(
             _integer_simd_extension_descriptor(instruction)
             for instruction in WASM_INTEGER_EXTENSION_INSTRUCTIONS
         ),
+        *WASM_VECTOR_FLOAT_CONVERSIONS.values(),
         *(
             _integer_simd_narrowing_descriptor(instruction)
             for instruction in WASM_INTEGER_NARROWING_INSTRUCTIONS
@@ -1741,7 +1826,7 @@ WASM_CORE_SIMD128_DESCRIPTOR_SET = DescriptorSet(
                 ("f32", _REG_F32, 32, _OP_F32_LOAD, _OP_F32_STORE),
                 ("f64", _REG_F64, 64, _OP_F64_LOAD, _OP_F64_STORE),
             )
-            for descriptor in _scalar_memory_descriptors(
+            for descriptor in _memory_descriptors(
                 type_name, register_class, width_bits, load_opcode, store_opcode
             )
         ),
@@ -1751,7 +1836,7 @@ WASM_CORE_SIMD128_DESCRIPTOR_SET = DescriptorSet(
                 (8, _OP_I32_LOAD8_U, _OP_I32_STORE8),
                 (16, _OP_I32_LOAD16_U, _OP_I32_STORE16),
             )
-            for descriptor in _scalar_memory_descriptors(
+            for descriptor in _memory_descriptors(
                 "i32",
                 _REG_I32,
                 width_bits,
@@ -1761,36 +1846,16 @@ WASM_CORE_SIMD128_DESCRIPTOR_SET = DescriptorSet(
                 store_suffix=str(width_bits),
             )
         ),
-        Descriptor(
-            key="wasm.v128.load",
-            mnemonic="v128.load",
-            semantic_tag="memory.load.v128",
-            encoding_id=_OP_V128_LOAD,
-            operands=(_v128_result(), _i32_resource("address")),
-            immediates=(_MEMORY_OFFSET_IMMEDIATE,),
-            asm_forms=_asm(
-                results=("dst",), operands=("address",), immediates=("offset",)
-            ),
-            effects=(_LOAD_EFFECT,),
-            schedule_class=_SCHEDULE_MEMORY_LOAD,
-            flags=(DescriptorFlag.SIDE_EFFECTING,),
-        ),
-        Descriptor(
-            key="wasm.v128.store",
-            mnemonic="v128.store",
-            semantic_tag="memory.store.v128",
-            encoding_id=_OP_V128_STORE,
-            operands=(_i32_resource("address"), _v128_operand("value")),
-            immediates=(_MEMORY_OFFSET_IMMEDIATE,),
-            asm_forms=_asm(operands=("address", "value"), immediates=("offset",)),
-            effects=(_STORE_EFFECT,),
-            schedule_class=_SCHEDULE_MEMORY_STORE,
-            flags=(DescriptorFlag.SIDE_EFFECTING,),
+        *(
+            descriptor
+            for transfer in WASM_VECTOR_TRANSFERS.values()
+            for descriptor in transfer
         ),
         Descriptor(
             key="wasm.br",
             mnemonic="br",
             semantic_tag="control.branch",
+            encoding_format_id=WasmEncodingFormat.CONTROL,
             encoding_id=_OP_BR,
             operands=(),
             immediates=(_TARGET_BLOCK_IMMEDIATE,),
@@ -1803,6 +1868,7 @@ WASM_CORE_SIMD128_DESCRIPTOR_SET = DescriptorSet(
             key="wasm.br_if.i32",
             mnemonic="br_if",
             semantic_tag="control.cond_branch.i32",
+            encoding_format_id=WasmEncodingFormat.CONTROL,
             encoding_id=_OP_BR_IF,
             operands=(_i32_predicate("cond"),),
             immediates=(_TARGET_BLOCK_IMMEDIATE,),
@@ -1815,6 +1881,7 @@ WASM_CORE_SIMD128_DESCRIPTOR_SET = DescriptorSet(
             key="wasm.return.v128",
             mnemonic="return",
             semantic_tag="control.return.v128",
+            encoding_format_id=WasmEncodingFormat.CONTROL,
             encoding_id=_OP_RETURN,
             operands=(_v128_operand("value"),),
             asm_forms=_asm(operands=("value",)),

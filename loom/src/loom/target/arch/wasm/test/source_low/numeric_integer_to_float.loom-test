@@ -1,5 +1,25 @@
 // RUN: emit source-low target=wasm:simd128 output=low
 
+func.def @convert_integer_packet(%words: vector<4xi32>) -> (vector<4xf32>, vector<4xf32>, vector<2xf64>, vector<2xf64>) {
+  %signed = vector.sitofp %words : vector<4xi32> to vector<4xf32>
+  %unsigned = vector.uitofp %words : vector<4xi32> to vector<4xf32>
+  %low = vector.slice %words[0] : vector<4xi32> -> vector<2xi32>
+  %signed_wide = vector.sitofp %low : vector<2xi32> to vector<2xf64>
+  %unsigned_wide = vector.uitofp %low : vector<2xi32> to vector<2xf64>
+  func.return %signed, %unsigned, %signed_wide, %unsigned_wide : vector<4xf32>, vector<4xf32>, vector<2xf64>, vector<2xf64>
+}
+
+// ----
+low.func.def target<wasm.core.simd128> abi(wasm_function) @convert_integer_packet(%low: reg<wasm.v128>) -> (reg<wasm.v128>, reg<wasm.v128>, reg<wasm.v128>, reg<wasm.v128>) asm {
+  %signed = f32x4.convert_i32x4_s %low
+  %unsigned = f32x4.convert_i32x4_u %low
+  %signed_wide = f64x2.convert_low_i32x4_s %low
+  %unsigned_wide = f64x2.convert_low_i32x4_u %low
+  return %signed, %unsigned, %signed_wide, %unsigned_wide
+}
+
+// ====
+
 func.def @convert_integer_words(%word: i32, %wide: i64) -> (f32, f64, f32, f64, f32, f64, f32, f64) {
   %signed_word_f32 = scalar.sitofp %word : i32 to f32
   %signed_word_f64 = scalar.sitofp %word : i32 to f64

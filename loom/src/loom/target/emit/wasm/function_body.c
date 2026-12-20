@@ -8,6 +8,7 @@
 
 #include <string.h>
 
+#include "iree/base/internal/math.h"
 #include "loom/codegen/low/representation_binding.h"
 #include "loom/error/error_catalog.h"
 #include "loom/error/parameter.h"
@@ -34,98 +35,15 @@ enum {
   LOOM_WASM_OPCODE_SELECT = 0x1B,
   LOOM_WASM_OPCODE_LOCAL_GET = 0x20,
   LOOM_WASM_OPCODE_LOCAL_SET = 0x21,
-  LOOM_WASM_OPCODE_I32_LOAD = 0x28,
-  LOOM_WASM_OPCODE_I64_LOAD = 0x29,
-  LOOM_WASM_OPCODE_F32_LOAD = 0x2A,
-  LOOM_WASM_OPCODE_F64_LOAD = 0x2B,
-  LOOM_WASM_OPCODE_I32_LOAD8_U = 0x2D,
-  LOOM_WASM_OPCODE_I32_LOAD16_U = 0x2F,
-  LOOM_WASM_OPCODE_I32_STORE = 0x36,
-  LOOM_WASM_OPCODE_I64_STORE = 0x37,
-  LOOM_WASM_OPCODE_F32_STORE = 0x38,
-  LOOM_WASM_OPCODE_F64_STORE = 0x39,
-  LOOM_WASM_OPCODE_I32_STORE8 = 0x3A,
-  LOOM_WASM_OPCODE_I32_STORE16 = 0x3B,
-  LOOM_WASM_OPCODE_I32_CONST = 0x41,
-  LOOM_WASM_OPCODE_I64_CONST = 0x42,
-  LOOM_WASM_OPCODE_F32_CONST = 0x43,
-  LOOM_WASM_OPCODE_F64_CONST = 0x44,
   LOOM_WASM_OPCODE_I32_EQZ = 0x45,
   LOOM_WASM_OPCODE_I32_LT_S = 0x48,
   LOOM_WASM_OPCODE_I32_LT_U = 0x49,
   LOOM_WASM_OPCODE_I32_ADD = 0x6A,
   LOOM_WASM_OPCODE_I32_SUB = 0x6B,
-  LOOM_WASM_OPCODE_SIMD_PREFIX = 0xFD,
 };
 
 enum {
   LOOM_WASM_BLOCK_TYPE_EMPTY = 0x40,
-};
-
-enum {
-  LOOM_WASM_SIMD_SUBOPCODE_V128_LOAD = 0x00,
-  LOOM_WASM_SIMD_SUBOPCODE_V128_STORE = 0x0B,
-  LOOM_WASM_SIMD_SUBOPCODE_V128_CONST = 0x0C,
-  LOOM_WASM_SIMD_SUBOPCODE_I8X16_SHUFFLE = 0x0D,
-  LOOM_WASM_SIMD_SUBOPCODE_I8X16_EXTRACT_LANE_U = 0x16,
-  LOOM_WASM_SIMD_SUBOPCODE_I8X16_REPLACE_LANE = 0x17,
-  LOOM_WASM_SIMD_SUBOPCODE_I16X8_EXTRACT_LANE_U = 0x19,
-  LOOM_WASM_SIMD_SUBOPCODE_I16X8_REPLACE_LANE = 0x1A,
-  LOOM_WASM_SIMD_SUBOPCODE_I32X4_EXTRACT_LANE = 0x1B,
-  LOOM_WASM_SIMD_SUBOPCODE_I32X4_REPLACE_LANE = 0x1C,
-  LOOM_WASM_SIMD_SUBOPCODE_F32X4_EXTRACT_LANE = 0x1F,
-  LOOM_WASM_SIMD_SUBOPCODE_F32X4_REPLACE_LANE = 0x20,
-  LOOM_WASM_SIMD_SUBOPCODE_I64X2_EXTRACT_LANE = 0x1D,
-  LOOM_WASM_SIMD_SUBOPCODE_I64X2_REPLACE_LANE = 0x1E,
-  LOOM_WASM_SIMD_SUBOPCODE_F64X2_EXTRACT_LANE = 0x21,
-  LOOM_WASM_SIMD_SUBOPCODE_F64X2_REPLACE_LANE = 0x22,
-};
-
-enum {
-  LOOM_WASM_ENCODING_V128_LOAD =
-      (LOOM_WASM_OPCODE_SIMD_PREFIX << 8) | LOOM_WASM_SIMD_SUBOPCODE_V128_LOAD,
-  LOOM_WASM_ENCODING_V128_STORE =
-      (LOOM_WASM_OPCODE_SIMD_PREFIX << 8) | LOOM_WASM_SIMD_SUBOPCODE_V128_STORE,
-  LOOM_WASM_ENCODING_V128_CONST =
-      (LOOM_WASM_OPCODE_SIMD_PREFIX << 8) | LOOM_WASM_SIMD_SUBOPCODE_V128_CONST,
-  LOOM_WASM_ENCODING_I8X16_SHUFFLE = (LOOM_WASM_OPCODE_SIMD_PREFIX << 8) |
-                                     LOOM_WASM_SIMD_SUBOPCODE_I8X16_SHUFFLE,
-  LOOM_WASM_ENCODING_I8X16_EXTRACT_LANE_U =
-      (LOOM_WASM_OPCODE_SIMD_PREFIX << 8) |
-      LOOM_WASM_SIMD_SUBOPCODE_I8X16_EXTRACT_LANE_U,
-  LOOM_WASM_ENCODING_I8X16_REPLACE_LANE =
-      (LOOM_WASM_OPCODE_SIMD_PREFIX << 8) |
-      LOOM_WASM_SIMD_SUBOPCODE_I8X16_REPLACE_LANE,
-  LOOM_WASM_ENCODING_I16X8_EXTRACT_LANE_U =
-      (LOOM_WASM_OPCODE_SIMD_PREFIX << 8) |
-      LOOM_WASM_SIMD_SUBOPCODE_I16X8_EXTRACT_LANE_U,
-  LOOM_WASM_ENCODING_I16X8_REPLACE_LANE =
-      (LOOM_WASM_OPCODE_SIMD_PREFIX << 8) |
-      LOOM_WASM_SIMD_SUBOPCODE_I16X8_REPLACE_LANE,
-  LOOM_WASM_ENCODING_I32X4_EXTRACT_LANE =
-      (LOOM_WASM_OPCODE_SIMD_PREFIX << 8) |
-      LOOM_WASM_SIMD_SUBOPCODE_I32X4_EXTRACT_LANE,
-  LOOM_WASM_ENCODING_I32X4_REPLACE_LANE =
-      (LOOM_WASM_OPCODE_SIMD_PREFIX << 8) |
-      LOOM_WASM_SIMD_SUBOPCODE_I32X4_REPLACE_LANE,
-  LOOM_WASM_ENCODING_F32X4_EXTRACT_LANE =
-      (LOOM_WASM_OPCODE_SIMD_PREFIX << 8) |
-      LOOM_WASM_SIMD_SUBOPCODE_F32X4_EXTRACT_LANE,
-  LOOM_WASM_ENCODING_F32X4_REPLACE_LANE =
-      (LOOM_WASM_OPCODE_SIMD_PREFIX << 8) |
-      LOOM_WASM_SIMD_SUBOPCODE_F32X4_REPLACE_LANE,
-  LOOM_WASM_ENCODING_I64X2_EXTRACT_LANE =
-      (LOOM_WASM_OPCODE_SIMD_PREFIX << 8) |
-      LOOM_WASM_SIMD_SUBOPCODE_I64X2_EXTRACT_LANE,
-  LOOM_WASM_ENCODING_I64X2_REPLACE_LANE =
-      (LOOM_WASM_OPCODE_SIMD_PREFIX << 8) |
-      LOOM_WASM_SIMD_SUBOPCODE_I64X2_REPLACE_LANE,
-  LOOM_WASM_ENCODING_F64X2_EXTRACT_LANE =
-      (LOOM_WASM_OPCODE_SIMD_PREFIX << 8) |
-      LOOM_WASM_SIMD_SUBOPCODE_F64X2_EXTRACT_LANE,
-  LOOM_WASM_ENCODING_F64X2_REPLACE_LANE =
-      (LOOM_WASM_OPCODE_SIMD_PREFIX << 8) |
-      LOOM_WASM_SIMD_SUBOPCODE_F64X2_REPLACE_LANE,
 };
 
 typedef struct loom_wasm_local_layout_t {
@@ -314,376 +232,146 @@ IREE_ATTRIBUTE_NOINLINE static iree_status_t loom_wasm_emit_local_set(
                                         loom_wasm_local_index(state, value_id));
 }
 
-static iree_status_t loom_wasm_emit_memarg(loom_wasm_emit_state_t* state,
-                                           uint32_t alignment_exponent,
-                                           uint32_t offset) {
+// Memargs use the natural alignment of the access even for unaligned
+// addresses. Wasm treats it as a hint. A lane access encodes its lane byte
+// after the optional unsigned displacement, which defaults to zero.
+static iree_status_t loom_wasm_emit_memarg(
+    loom_wasm_emit_state_t* state, const loom_low_descriptor_layout_t* layout,
+    loom_named_attr_slice_t attrs) {
+  state->flags |= LOOM_WASM_FUNCTION_BODY_FLAG_USES_MEMORY;
+  const loom_low_descriptor_set_t* descriptor_set =
+      loom_wasm_core_simd128_descriptor_set();
+  const uint32_t width_bytes =
+      descriptor_set->effects[layout->effect_start].width_bits / 8u;
+  const bool has_lane =
+      layout->encoding_format_id == WASM_CORE_SIMD128_FORMAT_LANE_MEMARG;
+  const loom_attribute_t offset =
+      has_lane ? loom_wasm_core_simd128_format_lane_memarg_offset(attrs)
+               : loom_wasm_core_simd128_format_memarg_offset(attrs);
+  IREE_RETURN_IF_ERROR(loom_wasm_binary_write_u32_leb(
+      &state->writer, iree_math_count_trailing_zeros_u32(width_bytes)));
   IREE_RETURN_IF_ERROR(
-      loom_wasm_binary_write_u32_leb(&state->writer, alignment_exponent));
-  return loom_wasm_binary_write_u32_leb(&state->writer, offset);
-}
-
-// Low verification establishes packet shapes and numeric immediate domains.
-// Named readers map canonical dictionary fields to Wasm wire payloads.
-// Memory offsets are the sole optional field of their packets.
-static iree_status_t loom_wasm_emit_i32_const(
-    loom_wasm_emit_state_t* state, const loom_op_t* op,
-    const loom_low_descriptor_t* descriptor) {
-  const int64_t value =
-      loom_wasm_core_simd128_i32_const_i32_value(loom_low_const_attrs(op)).i64;
-  IREE_RETURN_IF_ERROR(
-      loom_wasm_write_opcode(&state->writer, descriptor->encoding_id));
-  IREE_RETURN_IF_ERROR(
-      loom_wasm_binary_write_i32_leb(&state->writer, (int32_t)(uint32_t)value));
-  return loom_wasm_emit_local_set(state, loom_low_const_result(op));
-}
-
-static iree_status_t loom_wasm_emit_i64_const(
-    loom_wasm_emit_state_t* state, const loom_op_t* op,
-    const loom_low_descriptor_t* descriptor) {
-  const int64_t value =
-      loom_wasm_core_simd128_i64_const_i64_value(loom_low_const_attrs(op)).i64;
-  IREE_RETURN_IF_ERROR(
-      loom_wasm_write_opcode(&state->writer, descriptor->encoding_id));
-  IREE_RETURN_IF_ERROR(loom_wasm_binary_write_i64_leb(&state->writer, value));
-  return loom_wasm_emit_local_set(state, loom_low_const_result(op));
-}
-
-static iree_status_t loom_wasm_emit_float_const(
-    loom_wasm_emit_state_t* state, const loom_op_t* op,
-    const loom_low_descriptor_t* descriptor) {
-  const loom_named_attr_slice_t attrs = loom_low_const_attrs(op);
-  const loom_attribute_t bits_attr =
-      descriptor->encoding_id == LOOM_WASM_OPCODE_F32_CONST
-          ? loom_wasm_core_simd128_f32_const_bits(attrs)
-          : loom_wasm_core_simd128_f64_const_bits(attrs);
-  const uint64_t bits = (uint64_t)bits_attr.i64;
-  IREE_RETURN_IF_ERROR(
-      loom_wasm_write_opcode(&state->writer, descriptor->encoding_id));
-  if (descriptor->encoding_id == LOOM_WASM_OPCODE_F32_CONST) {
-    IREE_RETURN_IF_ERROR(
-        loom_wasm_binary_write_u32_le(&state->writer, (uint32_t)bits));
-  } else {
-    IREE_RETURN_IF_ERROR(loom_wasm_binary_write_u64_le(&state->writer, bits));
+      loom_wasm_binary_write_u32_leb(&state->writer, (uint32_t)offset.i64));
+  if (has_lane) {
+    IREE_RETURN_IF_ERROR(loom_wasm_binary_write_u8(
+        &state->writer,
+        (uint8_t)loom_wasm_core_simd128_format_lane_memarg_lane(attrs).i64));
   }
-  return loom_wasm_emit_local_set(state, loom_low_const_result(op));
+  return iree_ok_status();
 }
 
-static iree_status_t loom_wasm_emit_v128_const(
-    loom_wasm_emit_state_t* state, const loom_op_t* op,
-    const loom_low_descriptor_t* descriptor) {
-  // The wire payload is little-endian lo, hi.
-  const loom_named_attr_slice_t attrs = loom_low_const_attrs(op);
-  IREE_RETURN_IF_ERROR(
-      loom_wasm_write_opcode(&state->writer, descriptor->encoding_id));
-  IREE_RETURN_IF_ERROR(loom_wasm_binary_write_u64_le(
-      &state->writer,
-      (uint64_t)loom_wasm_core_simd128_v128_const_lo64(attrs).i64));
-  IREE_RETURN_IF_ERROR(loom_wasm_binary_write_u64_le(
-      &state->writer,
-      (uint64_t)loom_wasm_core_simd128_v128_const_hi64(attrs).i64));
-  return loom_wasm_emit_local_set(state, loom_low_const_result(op));
-}
-
-// Immediate-free value descriptors map directly to the Wasm value stack:
-// descriptor operand order is stack operand order and their single result is
-// assigned to its prepared local. Low verification has already established the
-// packet arity and register classes.
-static iree_status_t loom_wasm_emit_stack_value_op(
-    loom_wasm_emit_state_t* state, const loom_op_t* op,
-    const loom_low_descriptor_t* descriptor) {
-  loom_value_slice_t operands = loom_low_op_operands(op);
-  loom_value_slice_t results = loom_low_op_results(op);
-  for (iree_host_size_t i = 0; i < operands.count; ++i) {
-    IREE_RETURN_IF_ERROR(loom_wasm_emit_local_get(state, operands.values[i]));
-  }
-  IREE_RETURN_IF_ERROR(
-      loom_wasm_write_opcode(&state->writer, descriptor->encoding_id));
-  return loom_wasm_emit_local_set(state, results.values[0]);
-}
-
-static iree_status_t loom_wasm_emit_lane_stack_op(
-    loom_wasm_emit_state_t* state, const loom_op_t* op,
-    const loom_low_descriptor_t* descriptor, uint8_t lane) {
-  loom_value_slice_t operands = loom_low_op_operands(op);
-  loom_value_slice_t results = loom_low_op_results(op);
-  for (iree_host_size_t i = 0; i < operands.count; ++i) {
-    IREE_RETURN_IF_ERROR(loom_wasm_emit_local_get(state, operands.values[i]));
-  }
-  IREE_RETURN_IF_ERROR(
-      loom_wasm_write_opcode(&state->writer, descriptor->encoding_id));
-  IREE_RETURN_IF_ERROR(loom_wasm_binary_write_u8(&state->writer, lane));
-  return loom_wasm_emit_local_set(state, results.values[0]);
-}
-
-static iree_status_t loom_wasm_emit_i8x16_shuffle(
-    loom_wasm_emit_state_t* state, const loom_op_t* op,
-    const loom_low_descriptor_t* descriptor) {
-  loom_value_slice_t operands = loom_low_op_operands(op);
-  loom_value_slice_t results = loom_low_op_results(op);
-  IREE_RETURN_IF_ERROR(loom_wasm_emit_local_get(state, operands.values[0]));
-  IREE_RETURN_IF_ERROR(loom_wasm_emit_local_get(state, operands.values[1]));
-  IREE_RETURN_IF_ERROR(
-      loom_wasm_write_opcode(&state->writer, descriptor->encoding_id));
-  const loom_named_attr_slice_t attrs = loom_low_op_attrs(op);
+// The canonical dictionary sorts lane10 before lane2. The binary mask is
+// always in numeric lane order.
+static iree_status_t loom_wasm_emit_shuffle(loom_wasm_binary_writer_t* writer,
+                                            loom_named_attr_slice_t attrs) {
   const uint8_t lanes[] = {
-      (uint8_t)loom_wasm_core_simd128_i8x16_shuffle_lane0(attrs).i64,
-      (uint8_t)loom_wasm_core_simd128_i8x16_shuffle_lane1(attrs).i64,
-      (uint8_t)loom_wasm_core_simd128_i8x16_shuffle_lane2(attrs).i64,
-      (uint8_t)loom_wasm_core_simd128_i8x16_shuffle_lane3(attrs).i64,
-      (uint8_t)loom_wasm_core_simd128_i8x16_shuffle_lane4(attrs).i64,
-      (uint8_t)loom_wasm_core_simd128_i8x16_shuffle_lane5(attrs).i64,
-      (uint8_t)loom_wasm_core_simd128_i8x16_shuffle_lane6(attrs).i64,
-      (uint8_t)loom_wasm_core_simd128_i8x16_shuffle_lane7(attrs).i64,
-      (uint8_t)loom_wasm_core_simd128_i8x16_shuffle_lane8(attrs).i64,
-      (uint8_t)loom_wasm_core_simd128_i8x16_shuffle_lane9(attrs).i64,
-      (uint8_t)loom_wasm_core_simd128_i8x16_shuffle_lane10(attrs).i64,
-      (uint8_t)loom_wasm_core_simd128_i8x16_shuffle_lane11(attrs).i64,
-      (uint8_t)loom_wasm_core_simd128_i8x16_shuffle_lane12(attrs).i64,
-      (uint8_t)loom_wasm_core_simd128_i8x16_shuffle_lane13(attrs).i64,
-      (uint8_t)loom_wasm_core_simd128_i8x16_shuffle_lane14(attrs).i64,
-      (uint8_t)loom_wasm_core_simd128_i8x16_shuffle_lane15(attrs).i64,
+      (uint8_t)loom_wasm_core_simd128_format_shuffle_lane0(attrs).i64,
+      (uint8_t)loom_wasm_core_simd128_format_shuffle_lane1(attrs).i64,
+      (uint8_t)loom_wasm_core_simd128_format_shuffle_lane2(attrs).i64,
+      (uint8_t)loom_wasm_core_simd128_format_shuffle_lane3(attrs).i64,
+      (uint8_t)loom_wasm_core_simd128_format_shuffle_lane4(attrs).i64,
+      (uint8_t)loom_wasm_core_simd128_format_shuffle_lane5(attrs).i64,
+      (uint8_t)loom_wasm_core_simd128_format_shuffle_lane6(attrs).i64,
+      (uint8_t)loom_wasm_core_simd128_format_shuffle_lane7(attrs).i64,
+      (uint8_t)loom_wasm_core_simd128_format_shuffle_lane8(attrs).i64,
+      (uint8_t)loom_wasm_core_simd128_format_shuffle_lane9(attrs).i64,
+      (uint8_t)loom_wasm_core_simd128_format_shuffle_lane10(attrs).i64,
+      (uint8_t)loom_wasm_core_simd128_format_shuffle_lane11(attrs).i64,
+      (uint8_t)loom_wasm_core_simd128_format_shuffle_lane12(attrs).i64,
+      (uint8_t)loom_wasm_core_simd128_format_shuffle_lane13(attrs).i64,
+      (uint8_t)loom_wasm_core_simd128_format_shuffle_lane14(attrs).i64,
+      (uint8_t)loom_wasm_core_simd128_format_shuffle_lane15(attrs).i64,
   };
-  IREE_RETURN_IF_ERROR(
-      loom_wasm_binary_write_bytes(&state->writer, lanes, sizeof(lanes)));
-  return loom_wasm_emit_local_set(state, results.values[0]);
+  return loom_wasm_binary_write_bytes(writer, lanes, sizeof(lanes));
 }
 
-static iree_status_t loom_wasm_emit_memory_load(
-    loom_wasm_emit_state_t* state, const loom_op_t* op,
-    const loom_low_descriptor_t* descriptor, uint8_t alignment_exponent,
-    uint32_t offset) {
-  loom_value_slice_t operands = loom_low_op_operands(op);
-  loom_value_slice_t results = loom_low_op_results(op);
-  IREE_RETURN_IF_ERROR(loom_wasm_emit_local_get(state, operands.values[0]));
-  IREE_RETURN_IF_ERROR(
-      loom_wasm_write_opcode(&state->writer, descriptor->encoding_id));
-  IREE_RETURN_IF_ERROR(
-      loom_wasm_emit_memarg(state, alignment_exponent, offset));
-  return loom_wasm_emit_local_set(state, results.values[0]);
-}
-
-static iree_status_t loom_wasm_emit_memory_store(
-    loom_wasm_emit_state_t* state, const loom_op_t* op,
-    const loom_low_descriptor_t* descriptor, uint8_t alignment_exponent,
-    uint32_t offset) {
-  loom_value_slice_t operands = loom_low_op_operands(op);
-  IREE_RETURN_IF_ERROR(loom_wasm_emit_local_get(state, operands.values[0]));
-  IREE_RETURN_IF_ERROR(loom_wasm_emit_local_get(state, operands.values[1]));
-  IREE_RETURN_IF_ERROR(
-      loom_wasm_write_opcode(&state->writer, descriptor->encoding_id));
-  return loom_wasm_emit_memarg(state, alignment_exponent, offset);
+// The descriptor determines the wire format. Its generated field readers
+// only exist when every instruction in that format agrees on the schema.
+static iree_status_t loom_wasm_emit_immediates(
+    loom_wasm_emit_state_t* state, const loom_low_descriptor_layout_t* layout,
+    loom_named_attr_slice_t attrs) {
+  loom_wasm_binary_writer_t* writer = &state->writer;
+  switch (layout->encoding_format_id) {
+    case WASM_CORE_SIMD128_FORMAT_SLEB32:
+      return loom_wasm_binary_write_i32_leb(
+          writer, (int32_t)(uint32_t)
+                      loom_wasm_core_simd128_format_sleb32_i32_value(attrs)
+                          .i64);
+    case WASM_CORE_SIMD128_FORMAT_SLEB64:
+      return loom_wasm_binary_write_i64_leb(
+          writer, loom_wasm_core_simd128_format_sleb64_i64_value(attrs).i64);
+    case WASM_CORE_SIMD128_FORMAT_F32:
+      return loom_wasm_binary_write_u32_le(
+          writer, (uint32_t)loom_wasm_core_simd128_format_f32_bits(attrs).i64);
+    case WASM_CORE_SIMD128_FORMAT_F64:
+      return loom_wasm_binary_write_u64_le(
+          writer, (uint64_t)loom_wasm_core_simd128_format_f64_bits(attrs).i64);
+    case WASM_CORE_SIMD128_FORMAT_V128: {
+      IREE_RETURN_IF_ERROR(loom_wasm_binary_write_u64_le(
+          writer,
+          (uint64_t)loom_wasm_core_simd128_format_v128_lo64(attrs).i64));
+      return loom_wasm_binary_write_u64_le(
+          writer, (uint64_t)loom_wasm_core_simd128_format_v128_hi64(attrs).i64);
+    }
+    case WASM_CORE_SIMD128_FORMAT_LANE_INDEX:
+      return loom_wasm_binary_write_u8(
+          writer,
+          (uint8_t)loom_wasm_core_simd128_format_lane_index_lane(attrs).i64);
+    case WASM_CORE_SIMD128_FORMAT_SHUFFLE:
+      return loom_wasm_emit_shuffle(writer, attrs);
+    case WASM_CORE_SIMD128_FORMAT_MEMARG:
+    case WASM_CORE_SIMD128_FORMAT_LANE_MEMARG:
+      return loom_wasm_emit_memarg(state, layout, attrs);
+    default:
+      IREE_ASSERT_UNREACHABLE("instruction has no immediate payload");
+      IREE_BUILTIN_UNREACHABLE();
+  }
 }
 
 static iree_status_t loom_wasm_emit_descriptor_packet(
-    loom_wasm_emit_state_t* state, const loom_op_t* op,
-    const loom_low_descriptor_t* descriptor) {
-  uint8_t lane;
-  switch (descriptor->encoding_id) {
-    case LOOM_WASM_OPCODE_I32_CONST:
-      return loom_wasm_emit_i32_const(state, op, descriptor);
-    case LOOM_WASM_OPCODE_I64_CONST:
-      return loom_wasm_emit_i64_const(state, op, descriptor);
-    case LOOM_WASM_OPCODE_F32_CONST:
-    case LOOM_WASM_OPCODE_F64_CONST:
-      return loom_wasm_emit_float_const(state, op, descriptor);
-    case LOOM_WASM_ENCODING_V128_CONST:
-      return loom_wasm_emit_v128_const(state, op, descriptor);
-    case LOOM_WASM_ENCODING_I8X16_SHUFFLE:
-      return loom_wasm_emit_i8x16_shuffle(state, op, descriptor);
-    case LOOM_WASM_ENCODING_I8X16_EXTRACT_LANE_U:
-      lane = (uint8_t)loom_wasm_core_simd128_i8x16_extract_lane_u_lane(
-                 loom_low_op_attrs(op))
-                 .i64;
-      break;
-    case LOOM_WASM_ENCODING_I8X16_REPLACE_LANE:
-      lane = (uint8_t)loom_wasm_core_simd128_i8x16_replace_lane_lane(
-                 loom_low_op_attrs(op))
-                 .i64;
-      break;
-    case LOOM_WASM_ENCODING_I16X8_EXTRACT_LANE_U:
-      lane = (uint8_t)loom_wasm_core_simd128_i16x8_extract_lane_u_lane(
-                 loom_low_op_attrs(op))
-                 .i64;
-      break;
-    case LOOM_WASM_ENCODING_I16X8_REPLACE_LANE:
-      lane = (uint8_t)loom_wasm_core_simd128_i16x8_replace_lane_lane(
-                 loom_low_op_attrs(op))
-                 .i64;
-      break;
-    case LOOM_WASM_ENCODING_I64X2_EXTRACT_LANE:
-      lane = (uint8_t)loom_wasm_core_simd128_i64x2_extract_lane_lane(
-                 loom_low_op_attrs(op))
-                 .i64;
-      break;
-    case LOOM_WASM_ENCODING_I64X2_REPLACE_LANE:
-      lane = (uint8_t)loom_wasm_core_simd128_i64x2_replace_lane_lane(
-                 loom_low_op_attrs(op))
-                 .i64;
-      break;
-    case LOOM_WASM_ENCODING_F64X2_EXTRACT_LANE:
-      lane = (uint8_t)loom_wasm_core_simd128_f64x2_extract_lane_lane(
-                 loom_low_op_attrs(op))
-                 .i64;
-      break;
-    case LOOM_WASM_ENCODING_F64X2_REPLACE_LANE:
-      lane = (uint8_t)loom_wasm_core_simd128_f64x2_replace_lane_lane(
-                 loom_low_op_attrs(op))
-                 .i64;
-      break;
-    case LOOM_WASM_ENCODING_I32X4_EXTRACT_LANE:
-      lane = (uint8_t)loom_wasm_core_simd128_i32x4_extract_lane_lane(
-                 loom_low_op_attrs(op))
-                 .i64;
-      break;
-    case LOOM_WASM_ENCODING_F32X4_EXTRACT_LANE:
-      lane = (uint8_t)loom_wasm_core_simd128_f32x4_extract_lane_lane(
-                 loom_low_op_attrs(op))
-                 .i64;
-      break;
-    case LOOM_WASM_ENCODING_I32X4_REPLACE_LANE:
-      lane = (uint8_t)loom_wasm_core_simd128_i32x4_replace_lane_lane(
-                 loom_low_op_attrs(op))
-                 .i64;
-      break;
-    case LOOM_WASM_ENCODING_F32X4_REPLACE_LANE:
-      lane = (uint8_t)loom_wasm_core_simd128_f32x4_replace_lane_lane(
-                 loom_low_op_attrs(op))
-                 .i64;
-      break;
-    case LOOM_WASM_OPCODE_I32_LOAD8_U:
-      return loom_wasm_emit_memory_load(
-          state, op, descriptor, /*alignment_exponent=*/0,
-          (uint32_t)loom_wasm_core_simd128_i32_load8_u_offset(
-              loom_low_op_attrs(op))
-              .i64);
-    case LOOM_WASM_OPCODE_I32_LOAD16_U:
-      return loom_wasm_emit_memory_load(
-          state, op, descriptor, /*alignment_exponent=*/1,
-          (uint32_t)loom_wasm_core_simd128_i32_load16_u_offset(
-              loom_low_op_attrs(op))
-              .i64);
-    case LOOM_WASM_OPCODE_I32_LOAD:
-      return loom_wasm_emit_memory_load(
-          state, op, descriptor, /*alignment_exponent=*/2,
-          (uint32_t)loom_wasm_core_simd128_i32_load_offset(
-              loom_low_op_attrs(op))
-              .i64);
-    case LOOM_WASM_OPCODE_F32_LOAD:
-      return loom_wasm_emit_memory_load(
-          state, op, descriptor, /*alignment_exponent=*/2,
-          (uint32_t)loom_wasm_core_simd128_f32_load_offset(
-              loom_low_op_attrs(op))
-              .i64);
-    case LOOM_WASM_OPCODE_I64_LOAD:
-      return loom_wasm_emit_memory_load(
-          state, op, descriptor, /*alignment_exponent=*/3,
-          (uint32_t)loom_wasm_core_simd128_i64_load_offset(
-              loom_low_op_attrs(op))
-              .i64);
-    case LOOM_WASM_OPCODE_F64_LOAD:
-      return loom_wasm_emit_memory_load(
-          state, op, descriptor, /*alignment_exponent=*/3,
-          (uint32_t)loom_wasm_core_simd128_f64_load_offset(
-              loom_low_op_attrs(op))
-              .i64);
-    case LOOM_WASM_OPCODE_I32_STORE8:
-      return loom_wasm_emit_memory_store(
-          state, op, descriptor, /*alignment_exponent=*/0,
-          (uint32_t)loom_wasm_core_simd128_i32_store8_offset(
-              loom_low_op_attrs(op))
-              .i64);
-    case LOOM_WASM_OPCODE_I32_STORE16:
-      return loom_wasm_emit_memory_store(
-          state, op, descriptor, /*alignment_exponent=*/1,
-          (uint32_t)loom_wasm_core_simd128_i32_store16_offset(
-              loom_low_op_attrs(op))
-              .i64);
-    case LOOM_WASM_OPCODE_I32_STORE:
-      return loom_wasm_emit_memory_store(
-          state, op, descriptor, /*alignment_exponent=*/2,
-          (uint32_t)loom_wasm_core_simd128_i32_store_offset(
-              loom_low_op_attrs(op))
-              .i64);
-    case LOOM_WASM_OPCODE_F32_STORE:
-      return loom_wasm_emit_memory_store(
-          state, op, descriptor, /*alignment_exponent=*/2,
-          (uint32_t)loom_wasm_core_simd128_f32_store_offset(
-              loom_low_op_attrs(op))
-              .i64);
-    case LOOM_WASM_OPCODE_I64_STORE:
-      return loom_wasm_emit_memory_store(
-          state, op, descriptor, /*alignment_exponent=*/3,
-          (uint32_t)loom_wasm_core_simd128_i64_store_offset(
-              loom_low_op_attrs(op))
-              .i64);
-    case LOOM_WASM_OPCODE_F64_STORE:
-      return loom_wasm_emit_memory_store(
-          state, op, descriptor, /*alignment_exponent=*/3,
-          (uint32_t)loom_wasm_core_simd128_f64_store_offset(
-              loom_low_op_attrs(op))
-              .i64);
-    case LOOM_WASM_ENCODING_V128_LOAD:
-      return loom_wasm_emit_memory_load(
-          state, op, descriptor, /*alignment_exponent=*/4,
-          (uint32_t)loom_wasm_core_simd128_v128_load_offset(
-              loom_low_op_attrs(op))
-              .i64);
-    case LOOM_WASM_ENCODING_V128_STORE:
-      return loom_wasm_emit_memory_store(
-          state, op, descriptor, /*alignment_exponent=*/4,
-          (uint32_t)loom_wasm_core_simd128_v128_store_offset(
-              loom_low_op_attrs(op))
-              .i64);
-    default: {
-      const loom_low_descriptor_layout_t* layout = loom_low_descriptor_layout(
-          loom_wasm_core_simd128_descriptor_set(), descriptor);
-      if (layout->op_kind == LOOM_LOW_DESCRIPTOR_OP_KIND_OP &&
-          descriptor->result_count == 1 && layout->immediate_count == 0 &&
-          layout->effect_count == 0 &&
-          !loom_low_descriptor_has_variadic_operands(descriptor)) {
-        return loom_wasm_emit_stack_value_op(state, op, descriptor);
-      }
-      const loom_low_descriptor_set_t* descriptor_set =
-          loom_wasm_core_simd128_descriptor_set();
-      iree_string_view_t key = loom_low_descriptor_set_string(
-          descriptor_set,
-          loom_low_descriptor_key_string_ref(descriptor_set, descriptor));
-      state->accepted = false;
-      const loom_diagnostic_param_t params[] = {
-          loom_param_string(state->function->name),
-          loom_param_string(key),
-          loom_param_string(IREE_SV("wasm.core.simd128")),
-          loom_param_string(IREE_SV("wasm-binary")),
-      };
-      return iree_diagnostic_emit(
-          state->diagnostic_emitter,
-          &(loom_diagnostic_emission_t){.op = op,
-                                        .error = LOOM_ERR_TARGET_053,
-                                        .params = params,
-                                        .param_count = IREE_ARRAYSIZE(params)});
-    }
-  }
-  return loom_wasm_emit_lane_stack_op(state, op, descriptor, lane);
-}
-
-static void loom_wasm_record_descriptor_flags(
-    loom_wasm_emit_state_t* state, const loom_low_descriptor_t* descriptor) {
+    loom_wasm_emit_state_t* state, const loom_low_descriptor_packet_t* packet) {
+  const loom_op_t* op = packet->op;
+  const loom_low_descriptor_t* descriptor = packet->descriptor;
   const loom_low_descriptor_set_t* descriptor_set =
       loom_wasm_core_simd128_descriptor_set();
-  const loom_low_descriptor_view_t* descriptor_view =
-      loom_low_descriptor_set_descriptor_view(descriptor_set, descriptor);
-  if (descriptor_view->schedule_class_id == LOOM_LOW_SCHEDULE_CLASS_NONE) {
-    return;
+  const loom_low_descriptor_layout_t* layout =
+      loom_low_descriptor_layout(descriptor_set, descriptor);
+  if (layout->encoding_format_id == WASM_CORE_SIMD128_FORMAT_CONTROL) {
+    iree_string_view_t key = loom_low_descriptor_set_string(
+        descriptor_set,
+        loom_low_descriptor_key_string_ref(descriptor_set, descriptor));
+    state->accepted = false;
+    const loom_diagnostic_param_t params[] = {
+        loom_param_string(state->function->name),
+        loom_param_string(key),
+        loom_param_string(IREE_SV("wasm.core.simd128")),
+        loom_param_string(IREE_SV("wasm-binary")),
+    };
+    return iree_diagnostic_emit(
+        state->diagnostic_emitter,
+        &(loom_diagnostic_emission_t){.op = op,
+                                      .error = LOOM_ERR_TARGET_053,
+                                      .params = params,
+                                      .param_count = IREE_ARRAYSIZE(params)});
   }
-  const loom_low_schedule_class_t* schedule_class =
-      loom_low_schedule_model_schedule_class(state->function->schedule_model,
-                                             descriptor_view);
-  const loom_low_schedule_class_flags_t memory_flags =
-      LOOM_LOW_SCHEDULE_CLASS_FLAG_MAY_LOAD |
-      LOOM_LOW_SCHEDULE_CLASS_FLAG_MAY_STORE;
-  if (iree_any_bit_set(schedule_class->flags, memory_flags)) {
-    state->flags |= LOOM_WASM_FUNCTION_BODY_FLAG_USES_MEMORY;
+
+  // Verified packet operands follow stack order. Every instruction has at
+  // most one result, assigned to its prepared Wasm local.
+  const loom_value_id_t* operands = loom_op_operands(op);
+  for (uint16_t i = 0; i < op->operand_count; ++i) {
+    IREE_RETURN_IF_ERROR(loom_wasm_emit_local_get(state, operands[i]));
   }
+  IREE_RETURN_IF_ERROR(
+      loom_wasm_write_opcode(&state->writer, descriptor->encoding_id));
+  if (layout->encoding_format_id != WASM_CORE_SIMD128_FORMAT_STACK) {
+    IREE_RETURN_IF_ERROR(loom_wasm_emit_immediates(
+        state, layout, loom_low_descriptor_packet_attrs(op, packet->kind)));
+  }
+  if (descriptor->result_count) {
+    IREE_RETURN_IF_ERROR(
+        loom_wasm_emit_local_set(state, loom_op_results(op)[0]));
+  }
+  return iree_ok_status();
 }
 
 static iree_status_t loom_wasm_emit_low_func_call(loom_wasm_emit_state_t* state,
@@ -1188,8 +876,7 @@ static iree_status_t loom_wasm_emit_op(loom_wasm_emit_state_t* state,
   if (packet.kind == LOOM_LOW_DESCRIPTOR_PACKET_NONE) {
     return loom_wasm_emit_structural_op(state, op);
   }
-  loom_wasm_record_descriptor_flags(state, packet.descriptor);
-  return loom_wasm_emit_descriptor_packet(state, op, packet.descriptor);
+  return loom_wasm_emit_descriptor_packet(state, &packet);
 }
 
 static iree_status_t loom_wasm_emit_local_declarations(

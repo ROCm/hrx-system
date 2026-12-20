@@ -7,41 +7,28 @@ func.def @scalar_extf_f8e4m3_to_f32(%input: f8E4M3) -> (f32) {
 
 // ----
 low.func.def target<amdgpu.gfx11.generic.core> abi(hal_kernel) @scalar_extf_f8e4m3_to_f32(%input: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
-  %65 = v_and_b32_lit %input, 255
-  %66 = v_and_b32_lit %65, 128
-  %67 = v_lshlrev_b32_src0_inline %66, 24
-  %68 = s_mov_b32 120
-  %69 = v_and_b32_lit %65, 120
-  %70 = v_lshrrev_b32_src0_inline %69, 3
-  %71 = v_and_b32_src0_inline %65, 7
-  %72 = v_add_u32 %68, %70
-  %73 = s_mov_b32 23
-  %74 = v_lshlrev_b32_src0_inline %72, 23
-  %75 = v_lshlrev_b32_src0_inline %71, 20
-  %76 = v_or_b32 %67, %74
-  %77 = v_or_b32 %76, %75
-  %80 = v_and_b32_src0_inline %71, 2
-  %81 = v_cmp_ne_i32_src1_inline %80 {rhs = 0}
-  %83 = v_cndmask_b32_src0_lit_src1_inline %81 {imm32 = 0, true_value = 1}
-  %84 = v_and_b32_src0_inline %71, 4
-  %85 = v_cmp_ne_i32_src1_inline %84 {rhs = 0}
-  %86 = v_cndmask_b32_src1_inline %83, %85 {true_value = 2}
-  %87 = s_mov_b32 118
-  %88 = v_add_u32 %87, %86
-  %89 = v_lshlrev_b32_src0_inline %88, 23
-  %90 = v_sub_nc_u32 %73, %86
-  %91 = v_lshlrev_b32 %90, %71
-  %92 = v_and_b32_lit %91, 8388607
-  %93 = v_or_b32 %67, %89
-  %94 = v_or_b32 %93, %92
-  %95 = v_cmp_eq_i32_src1_inline %71 {rhs = 0}
-  %96 = v_cndmask_b32 %94, %67, %95
-  %97 = v_cmp_eq_i32_src1_inline %70 {rhs = 0}
-  %98 = v_cndmask_b32 %77, %96, %97
-  %99 = v_cmp_eq_i32_src1_inline %70 {rhs = 15}
-  %101 = v_cmp_eq_i32_src1_inline %71 {rhs = 7}
-  %102 = s_and_b64 %99, %101
-  %converted = v_cndmask_b32_src1_lit %98, %102, 2143289344
+  %34 = v_bfe_i32_offset_width_inline %input {offset = 0, width = 8}
+  %35 = s_mov_b32 127
+  %36 = v_and_b32_lit %34, 127
+  %37 = v_add_u32 %36, %36
+  %38 = s_mov_b32 4294967288
+  %39 = v_add_u32 %38, %37
+  %40 = v_min_i32 %36, %39
+  %41 = v_add_u32 %40, %40
+  %42 = v_min_i32 %40, %41
+  %43 = v_add_u32 %42, %42
+  %44 = s_mov_b32 8
+  %45 = v_add_u32 %44, %43
+  %46 = v_min_i32 %42, %45
+  %47 = s_mov_b32 1006632960
+  %48 = v_lshlrev_b32_src0_inline %46, 20
+  %49 = v_add_u32 %47, %48
+  %51 = v_cmp_eq_i32_src1_inline %36 {rhs = 0}
+  %52 = v_cndmask_b32_src1_inline %49, %51 {true_value = 0}
+  %53 = v_and_b32_lit %34, 2147483648
+  %54 = v_or_b32 %52, %53
+  %56 = v_cmp_eq_i32 %36, %35
+  %converted = v_cndmask_b32_src1_lit %54, %56, 2143289344
   return %converted
 }
 
@@ -54,37 +41,12 @@ func.def @scalar_extf_f8e5m2_to_f32(%input: f8E5M2) -> (f32) {
 
 // ----
 low.func.def target<amdgpu.gfx11.generic.core> abi(hal_kernel) @scalar_extf_f8e5m2_to_f32(%input: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
-  %59 = v_and_b32_lit %input, 255
-  %60 = v_and_b32_lit %59, 128
-  %61 = v_lshlrev_b32_src0_inline %60, 24
-  %62 = v_and_b32_lit %59, 124
-  %63 = v_lshrrev_b32_src0_inline %62, 2
-  %64 = v_and_b32_src0_inline %59, 3
-  %65 = s_mov_b32 112
-  %66 = v_add_u32 %65, %63
-  %67 = s_mov_b32 23
-  %68 = v_lshlrev_b32_src0_inline %66, 23
-  %69 = v_lshlrev_b32_src0_inline %64, 21
-  %70 = v_or_b32 %61, %68
-  %71 = v_or_b32 %70, %69
-  %73 = v_and_b32_src0_inline %64, 2
-  %74 = v_cmp_ne_i32_src1_inline %73 {rhs = 0}
-  %76 = v_cndmask_b32_src0_lit_src1_inline %74 {imm32 = 0, true_value = 1}
-  %77 = s_mov_b32 111
-  %78 = v_add_u32 %77, %76
-  %79 = v_lshlrev_b32_src0_inline %78, 23
-  %80 = v_sub_nc_u32 %67, %76
-  %81 = v_lshlrev_b32 %80, %64
-  %82 = v_and_b32_lit %81, 8388607
-  %83 = v_or_b32 %61, %79
-  %84 = v_or_b32 %83, %82
-  %85 = v_cmp_eq_i32_src1_inline %64 {rhs = 0}
-  %86 = v_cndmask_b32 %84, %61, %85
-  %87 = v_cmp_eq_i32_src1_inline %63 {rhs = 0}
-  %88 = v_cndmask_b32 %71, %86, %87
-  %89 = v_cmp_eq_i32_src1_inline %63 {rhs = 31}
-  %91 = v_or_b32_lit %61, 2139095040
-  %92 = v_cndmask_b32_src0_lit %91, %85, 2143289344
-  %converted = v_cndmask_b32 %88, %92, %89
+  %19 = v_bfe_i32_offset_width_inline %input {offset = 0, width = 8}
+  %20 = v_and_b32_lit %19, 127
+  %21 = s_mov_b32 124
+  %22 = v_lshlrev_b32_src0_inline %19, 8
+  %24 = v_cmp_gt_i32 %20, %21
+  %25 = v_cndmask_b32_src1_lit %22, %24, 32256
+  %converted = v_cvt_f32_f16 %25
   return %converted
 }

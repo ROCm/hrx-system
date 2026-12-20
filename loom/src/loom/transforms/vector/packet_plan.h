@@ -158,8 +158,8 @@ typedef enum loom_vector_packet_selection_flag_bits_e {
   // Keep a short native prefix together. Clear this when a full packet
   // needs further arithmetic legalization.
   LOOM_VECTOR_PACKET_SELECTION_FLAG_STATIC_PREFIX = 1u << 5,
-  // The target groups independent reads and full packets compute natively.
-  LOOM_VECTOR_PACKET_SELECTION_FLAG_GROUP_READS = 1u << 6,
+  // The target groups packets and each full packet computes natively.
+  LOOM_VECTOR_PACKET_SELECTION_FLAG_NATIVE_GROUP = 1u << 6,
   // All full-width loads and stores in the group are native transfers.
   LOOM_VECTOR_PACKET_SELECTION_FLAG_NATIVE_TRANSFERS = 1u << 7,
 } loom_vector_packet_selection_flag_bits_t;

@@ -754,17 +754,18 @@ def test_partial_integer_carriers_have_complete_bitwise_rules() -> None:
 
 
 def test_numeric_memory_shapes_share_exact_v128_accesses() -> None:
-    for source_op, field, descriptor_key in (
-        (vector.vector_load, "result", "wasm.v128.load"),
-        (vector.vector_store, "value", "wasm.v128.store"),
+    for source_op, field in (
+        (vector.vector_load, "result"),
+        (vector.vector_store, "value"),
     ):
         counts = {}
         for rule in WASM_CORE_SIMD128_CONTRACT_FRAGMENT.cases:
             if not isinstance(rule, DescriptorRule) or rule.source_op is not source_op:
                 continue
-            assert rule.descriptor.key == descriptor_key
             memory = rule.emit[-1].source_memory
-            assert memory.element_byte_count * memory.vector_lane_count == 16
+            width_bits = rule.descriptor.effects[0].width_bits
+            if source_op is vector.vector_store and width_bits < 128:
+                assert rule.emit[-1].immediates["lane"] == 0
             assert memory.vector_lane_byte_stride == memory.element_byte_count
             assert memory.byte_offset_bit_count == 32
             if memory.static_byte_offset_minimum < 0:
@@ -779,9 +780,16 @@ def test_numeric_memory_shapes_share_exact_v128_accesses() -> None:
                 assert memory.dynamic_term_count_minimum == 1
                 assert memory.dynamic_offset_unsigned_bit_count == 32
             for shape in _numeric_vector_shapes(rule, field):
+                assert shape[1] * memory.element_byte_count * 8 == width_bits
+                assert memory.vector_lane_count in (None, shape[1])
                 counts[shape] = counts.get(shape, 0) + 1
         # Static and dynamic unsigned immediates, plus complete register offsets.
-        assert counts == {shape: 3 for shape in _expected_numeric_vector_shapes()}
+        assert counts == {
+            (element, lanes): 3
+            for element, capacity in _expected_numeric_vector_shapes()
+            for lanes in (1, 2, 4, 8, 16)
+            if lanes <= capacity
+        }
 
 
 def test_static_and_dynamic_insert_cover_every_native_numeric_shape() -> None:

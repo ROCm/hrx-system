@@ -5,6 +5,7 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 from dataclasses import replace
+from enum import IntEnum
 
 import pytest
 
@@ -118,6 +119,20 @@ def test_attr_names_reject_c_identifier_collisions():
     descriptor = _descriptor("same.name", "same_name")
     with pytest.raises(ValueError, match="collides between"):
         attr_indices.emit_attr_accessors("TEST", ((descriptor.key, descriptor.immediates),), target_key="test")
+
+
+def test_encoding_formats_only_expose_fields_with_a_shared_position():
+    class Encoding(IntEnum):
+        WORD = 1
+
+    first = replace(_descriptor("alpha", "zeta"), encoding_format_id=Encoding.WORD)
+    second = replace(_descriptor("alpha", "middle", "zeta"), key="test.second", mnemonic="second", encoding_format_id=Encoding.WORD)
+    spec = replace(TEST_LOW_CORE_DESCRIPTOR_SET, descriptors=(first, second), encoding_formats=Encoding)
+    header = generate_descriptor_set(spec).header
+    assert "TEST_LOW_CORE_FORMAT_WORD = 1u" in header
+    assert _reader("loom_test_low_core_format_word_alpha", 0) in header
+    assert "loom_test_low_core_format_word_middle" not in header
+    assert "loom_test_low_core_format_word_zeta" not in header
 
 
 def test_attr_reader_macros_preserve_optional_presence():

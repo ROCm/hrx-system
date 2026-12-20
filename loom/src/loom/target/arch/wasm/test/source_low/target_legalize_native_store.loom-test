@@ -92,8 +92,8 @@ func.def target(@target) @preserve_terminal_window_rejection(%packet: vector<16x
 // ====
 // RUN: pass target=wasm:simd128 target-legalize{mode=eager},canonicalize,dce
 
-// The loaded halfword can convert directly. After a packed operation, the
-// SIMD lane extension supplies the zero bits required by unsigned conversion.
+// Convert both the original halfword and its masked copy as unsigned values.
+// Inactive bits of the register do not contribute to either conversion.
 func.def @stored_unsigned_halfword(%input: view<1xi16>, %output: view<2xf32>) {
   %value = vector.load %input[0] : view<1xi16> -> vector<1xi16>
   %direct = vector.uitofp %value : vector<1xi16> to vector<1xf32>
@@ -107,15 +107,11 @@ func.def @stored_unsigned_halfword(%input: view<1xi16>, %output: view<2xf32>) {
 
 // ----
 func.def @stored_unsigned_halfword(%input: view<1xi16>, %output: view<2xf32>) {
-  %16 = view.subview %input[0] : view<1xi16> -> view<1xi16>
-  %17 = view.bitcast %16 : view<1xi16> -> view<1xi16>
-  %18 = view.load %17[0] : view<1xi16> -> i16
-  %value = vector.splat %18 : vector<1xi16>
-  %10 = scalar.uitofp %18 : i16 to f32
-  %12 = view.subview %output[0] : view<2xf32> -> view<1xf32>
-  %20 = scalar.bitcast %10 : f32 to i32
-  %15 = view.bitcast %12 : view<1xf32> -> view<1xi32>
-  view.store %20, %15[0] : i32, view<1xi32>
+  %value = vector.load %input[0] : view<1xi16> -> vector<1xi16>
+  %9 = vector.extract %value[0] : vector<1xi16> -> i16
+  %10 = scalar.uitofp %9 : i16 to f32
+  %direct = vector.splat %10 : vector<1xf32>
+  vector.store %direct, %output[0] : vector<1xf32>, view<2xf32>
   %low_byte = vector.splati 255 : vector<1xi16>
   %masked = vector.andi %value, %low_byte : vector<1xi16>
   %7 = vector.extui %masked : vector<1xi16> to vector<1xi32>

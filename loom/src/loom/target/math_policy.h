@@ -452,6 +452,8 @@ typedef struct loom_target_math_policy_table_t {
   // Required FMA forms composed in a wider floating-point format. Neither
   // set authorizes contracting an ordinary multiply and add.
   loom_scalar_type_set_t wide_fma_types;
+  // Encodings with a cheaper, exact extension to F32 through F16.
+  loom_scalar_type_set_t f16_extension_types;
   // Lanes in a widening integer packet for exact F32 multiplication.
   // Zero leaves ordinary products to native or scalar selection.
   uint8_t integer_product_packet_lanes;
@@ -540,6 +542,8 @@ struct loom_target_math_policy_t {
   uint8_t f32_recipe_lanes;
   // Preferred F64 accumulator width in lanes. Zero keeps all lanes together.
   uint8_t f64_recipe_lanes;
+  // Additional requirement for the table's exact extensions through F16.
+  uint8_t f16_extension_feature_class;
   // Per-thread limits for one input. Zero uses the preferred SIMD widths.
   loom_target_math_capture_t unary_capture;
   // Per-thread limits when two input vectors must stay live together.
@@ -608,6 +612,12 @@ loom_target_math_policy_registry_lookup_for_bundle(
 bool loom_target_math_policy_match_features(
     const loom_target_math_policy_t* policy,
     const loom_target_bundle_t* target_bundle, uint8_t feature_class);
+
+// Selects an arithmetic word for a floating-point integer encoding. Targets
+// without byte or halfword arithmetic compute those encodings in I32.
+loom_scalar_type_t loom_target_math_policy_encoding_word(
+    const loom_target_math_policy_t* policy,
+    const loom_target_bundle_t* target_bundle, loom_scalar_type_t integer_type);
 
 // Applies |policy| to |query|.
 void loom_target_math_policy_query(

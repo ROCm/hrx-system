@@ -13,6 +13,13 @@
 extern "C" {
 #endif
 
+// Narrow F16 or BF16 to FP8 when the target can better execute both
+// conversions in F32 lanes. Extension is exact before the single rounding.
+iree_status_t loom_conversion_narrow_vector_through_f32(
+    const loom_target_legalizer_entry_t* entry,
+    loom_target_legalization_context_t* context, loom_op_t* op,
+    loom_target_legalizer_result_t* out_result);
+
 // Returns reference decompositions shared by scalar and vector conversions.
 // Compose after target providers so directly supported conversions retain their
 // native lowering. Intermediate formats preserve the original rounding result.

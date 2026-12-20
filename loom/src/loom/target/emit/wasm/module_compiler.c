@@ -440,7 +440,6 @@ static iree_status_t loom_wasm_program_project_function_allocation(
   loom_low_allocation_release_value_scratch(&value_scratch);
   iree_arena_checkpoint_restore(&checkpoint);
 
-  function->schedule_model = allocation->target.schedule_model;
   function->value_ids = allocation->liveness.value_ids;
   function->locals_by_value_ordinal = locals_by_value_ordinal;
   function->local_indices = local_indices;

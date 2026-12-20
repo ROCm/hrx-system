@@ -13,6 +13,9 @@ low.func.def target<wasm.core.simd128>(@target) abi(wasm_function) @offset_forms
   i32.store8 %address, %byte {offset = 255}
   %word = i32.load16_u %address {offset = 129}
   i32.store16 %address, %word {offset = 257}
+  %half = v128.load64_zero %address {offset = 133}
+  v128.store16_lane %address, %half {lane = 3, offset = 258}
+  v128.store8_lane %address, %half {lane = 7}
   return %scalar
 }
 
@@ -51,6 +54,15 @@ Disassembly of section CODE:
   local.get  0
   local.get  3
   i32.store16  257
+  local.get  0
+  v128.load64_zero  133
+  local.set  2
+  local.get  0
+  local.get  2
+  v128.store16_lane  258, 3
+  local.get  0
+  local.get  2
+  v128.store8_lane  0, 7
   local.get  1
   return
   end

@@ -121,12 +121,21 @@ TEST(LowLegalizerRegistryTest, TargetProvidersPrecedeGenericProviders) {
             LOOM_TARGET_LEGALIZER_ENTRY_FLAG_REWRITE_LEGAL);
   EXPECT_EQ(extf_entries[0].legalize, &TargetLegalize);
   EXPECT_TRUE(iree_string_view_equal(extf_entries[1].provider->name,
-                                     IREE_SV("scalar")));
+                                     IREE_SV("conversion")));
   EXPECT_EQ(extf_entries[1].provider->strategy,
             LOOM_TARGET_LEGALIZER_STRATEGY_REFERENCE);
   EXPECT_EQ(extf_entries[1].first_operand_element_types,
             LOOM_SCALAR_TYPE_SET_FLOAT_LE16);
   EXPECT_NE(extf_entries[1].match, nullptr);
+
+  // A smaller native packet must win over the shared widening recipe.
+  const auto vector_extf =
+      loom_target_legalizer_registry_lookup_kind(registry, LOOM_OP_VECTOR_EXTF);
+  ASSERT_GE(vector_extf.entry_count, 2u);
+  const auto* vector_entries = &registry->entries[vector_extf.entry_start];
+  EXPECT_EQ(vector_entries[0].provider->strategy,
+            LOOM_TARGET_LEGALIZER_STRATEGY_TARGET);
+  EXPECT_EQ(vector_entries[1].provider, extf_entries[1].provider);
 
   ExpectReferenceProvider(registry, LOOM_OP_BUFFER_COPY, IREE_SV("buffer"));
   ExpectReferenceProvider(registry, LOOM_OP_INDEX_MIN, IREE_SV("index"));

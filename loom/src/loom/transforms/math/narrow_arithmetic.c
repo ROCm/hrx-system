@@ -160,25 +160,6 @@ static iree_status_t loom_math_narrow_select(
 // halves. Keep those temporaries local to one 512-bit packet.
 #define LOOM_MATH_EXTREMUM_DOUBLEWORD_LANES 8u
 
-// A target may expose narrow storage without arithmetic of the same width.
-static loom_scalar_type_t loom_math_extremum_word(
-    const loom_rewriter_t* rewriter, loom_scalar_type_t bits) {
-  const loom_target_math_policy_t* policy = rewriter->math_policy;
-  if (!policy || !policy->table) {
-    return bits;
-  }
-  const uint8_t feature_class =
-      bits == LOOM_SCALAR_TYPE_I8    ? policy->table->encoded_i8_feature_class
-      : bits == LOOM_SCALAR_TYPE_I16 ? policy->table->encoded_i16_feature_class
-                                     : 0;
-  if (feature_class &&
-      !loom_target_math_policy_match_features(
-          policy, rewriter->math_target_bundle, feature_class)) {
-    return LOOM_SCALAR_TYPE_I32;
-  }
-  return bits;
-}
-
 // Place every NaN at one end of the sign-magnitude order. For minimum,
 // a negative NaN wins and a positive NaN loses to every number. Maximum
 // reverses those roles. Both sentinels have an all-ones magnitude, so
@@ -381,8 +362,9 @@ iree_status_t loom_math_build_encoded_extremum(loom_rewriter_t* rewriter,
   loom_builder_t* builder = &rewriter->builder;
   loom_numeric_float_encoding_t encoding;
   loom_numeric_float_encoding(loom_type_element_type(type), &encoding);
-  const loom_scalar_type_t word =
-      loom_math_extremum_word(rewriter, encoding.integer_type);
+  const loom_scalar_type_t word = loom_target_math_policy_encoding_word(
+      rewriter->math_policy, rewriter->math_target_bundle,
+      encoding.integer_type);
   if (loom_vector_reduce_isa(op)) {
     return loom_math_extremum_reduce(builder, op, type, &encoding, word,
                                      reduction_packet_width, out_result);

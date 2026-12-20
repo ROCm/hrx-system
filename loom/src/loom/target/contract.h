@@ -174,6 +174,9 @@ typedef enum loom_target_vector_packet_policy_flag_bits_e {
   // result cannot stay live together, let the store retire one group at
   // a time. Keep a unary read in flight within its group.
   LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_GROUP_NATIVE_READS = 1u << 11,
+  // Prefer a loop of native packets to a large straight-line computation
+  // feeding one store. Independent of read-ahead when capturing a snapshot.
+  LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_PREFER_NATIVE_STREAMS = 1u << 12,
 } loom_target_vector_packet_policy_flag_bits_t;
 typedef uint16_t loom_target_vector_packet_policy_flags_t;
 

@@ -13,6 +13,7 @@ from enum import Enum, unique
 
 from loom.target.arch.spirv.features import feature_bits_value
 from loom.target.arch.spirv.scalar_alu import (
+    BYTE_FLOAT_TYPES,
     INTEGER_SCALAR_ALU_TYPE_PAIRS,
     WORD_PAYLOAD_TYPES,
 )
@@ -71,7 +72,7 @@ class OrdinaryVectorComponentType:
         if self.suffix == "i32":
             return (*self.source_types, *WORD_PAYLOAD_TYPES)
         if self.suffix == "i8":
-            return (*self.source_types, "f8E4M3", "f8E5M2")
+            return (*self.source_types, *BYTE_FLOAT_TYPES)
         return self.source_types
 
     @property

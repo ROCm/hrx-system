@@ -24,6 +24,7 @@ enum loom_x86_math_feature_class_e {
   LOOM_X86_MATH_FEATURE_CLASS_AVX512 = 2,
   LOOM_X86_MATH_FEATURE_CLASS_TARGET_FP16 = 3,
   LOOM_X86_MATH_FEATURE_CLASS_TARGET_FP16_VL = 4,
+  LOOM_X86_MATH_FEATURE_CLASS_TARGET_F16C = 5,
 };
 
 static const loom_target_math_policy_feature_bits_t
@@ -36,6 +37,7 @@ static const loom_target_math_policy_feature_bits_t
             LOOM_X86_MATH_POLICY_FEATURE_TARGET_FP16,
         [LOOM_X86_MATH_FEATURE_CLASS_TARGET_FP16_VL - 1] =
             LOOM_X86_MATH_POLICY_FEATURE_TARGET_FP16,
+        [LOOM_X86_MATH_FEATURE_CLASS_TARGET_F16C - 1] = 0,
 };
 
 static const uint64_t kX86MathTargetFeatureMasks[] = {
@@ -45,6 +47,7 @@ static const uint64_t kX86MathTargetFeatureMasks[] = {
         LOOM_X86_FEATURE_AVX512_FP16,
     [LOOM_X86_MATH_FEATURE_CLASS_TARGET_FP16_VL - 1] =
         LOOM_X86_FEATURE_AVX512_FP16 | LOOM_X86_FEATURE_AVX512_VL,
+    [LOOM_X86_MATH_FEATURE_CLASS_TARGET_F16C - 1] = LOOM_X86_FEATURE_F16C,
 };
 
 #define LOOM_X86_MATH_CONSTRAINTS(_)                                         \
@@ -727,6 +730,7 @@ static const loom_target_math_policy_table_t kX86MathPolicyTable = {
     .fma_form_count = IREE_ARRAYSIZE(kX86MathFmaForms),
     .integer_fma_types = LOOM_SCALAR_TYPE_SET_8BIT_FLOAT,
     .wide_fma_types = LOOM_SCALAR_TYPE_SET_16BIT_FLOAT,
+    .f16_extension_types = LOOM_SCALAR_TYPE_SET_F8E5M2,
     .default_constraint = LOOM_X86_MATH_CONSTRAINT_OP_SUPPORTED,
     .constraints = kX86MathConstraints,
     .constraint_strings =
@@ -746,6 +750,7 @@ static const loom_target_math_policy_t kX86Avx2MathPolicy = {
     .recipe_shape = LOOM_TARGET_MATH_RECIPE_SHAPE_POWER_OF_TWO,
     .f32_recipe_lanes = 8,
     .f64_recipe_lanes = 4,
+    .f16_extension_feature_class = LOOM_X86_MATH_FEATURE_CLASS_TARGET_F16C,
 };
 
 static const loom_target_math_policy_t kX86Avx512MathPolicy = {

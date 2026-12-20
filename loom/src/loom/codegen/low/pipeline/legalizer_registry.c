@@ -28,12 +28,12 @@ iree_status_t loom_low_legalizer_registry_storage_initialize(
       // generic index/scalar providers split them into separate operations.
       loom_scalar_wide_division_legalizer_provider(),
       loom_buffer_target_legalizer_provider(),
-      loom_conversion_target_legalizer_provider(),
       loom_index_target_legalizer_provider(),
       loom_kernel_target_legalizer_provider(),
-      // Grouped results must share packet boundaries before the reference
-      // math provider expands a wide operation into independent primitives.
+      // Try native packet widths before expanding conversions or shared
+      // math results into independent reference operations.
       loom_vector_grouped_packet_legalizer_provider(),
+      loom_conversion_target_legalizer_provider(),
       loom_math_target_legalizer_provider(),
       loom_scalar_target_legalizer_provider(),
       loom_scf_lookup_legalizer_provider(),

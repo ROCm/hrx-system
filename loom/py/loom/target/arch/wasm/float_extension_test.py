@@ -33,17 +33,14 @@ def _rules() -> tuple[DescriptorRule, ...]:
     return float_extension_rules(_descriptor, _type_guard)
 
 
-def _rule(source_element: str) -> DescriptorRule:
-    report_key = f"wasm.float_extension.exact_{source_element.lower()}_to_f32"
+def _rule(source_element: str, *, packed: bool = True) -> DescriptorRule:
+    name = "exact" if packed else "scalar_exact"
+    report_key = f"wasm.float_extension.{name}_{source_element.lower()}_to_f32"
     return next(rule for rule in _rules() if rule.report_key == report_key)
 
 
-def _scalar_f16_rule() -> DescriptorRule:
-    return next(
-        rule
-        for rule in _rules()
-        if rule.report_key == "wasm.float_extension.scalar_exact_f16_to_f32"
-    )
+def _f32_value(bits: int) -> float:
+    return struct.unpack("<f", struct.pack("<I", bits))[0]
 
 
 def _evaluate_lane(rule: DescriptorRule, input_bits: int) -> int:
@@ -57,39 +54,35 @@ def _evaluate_lane(rule: DescriptorRule, input_bits: int) -> int:
         elif key == "i32.const":
             result = emit.immediates["i32_value"] & 0xFFFFFFFF
         elif ".extend_low_" in key:
-            result = operands["input"]
+            width = int(key.split("extend_low_i")[1].split("x")[0])
+            result = operands["input"] & ((1 << width) - 1)
+            if key.endswith("_s") and result & (1 << (width - 1)):
+                result -= 1 << width
         elif key == "v128.and" or key == "i32.and":
             result = operands["lhs"] & operands["rhs"]
         elif key == "v128.or" or key == "i32.or":
             result = operands["lhs"] | operands["rhs"]
         elif key == "i32x4.add" or key == "i32.add":
             result = operands["lhs"] + operands["rhs"]
-        elif key == "i32x4.sub" or key == "i32.sub":
-            result = operands["lhs"] - operands["rhs"]
-        elif key == "i32x4.eq":
-            result = 0xFFFFFFFF if operands["lhs"] == operands["rhs"] else 0
-        elif key == "i32.eq":
-            result = 1 if operands["lhs"] == operands["rhs"] else 0
-        elif key == "i32x4.lt_u":
-            result = 0xFFFFFFFF if operands["lhs"] < operands["rhs"] else 0
-        elif key == "i32.clz":
-            value = operands["input"]
-            result = 32 if value == 0 else 32 - value.bit_length()
+        elif key in ("f32.sub", "f32x4.sub"):
+            result = _f32_bits(
+                _f32_value(operands["lhs"]) - _f32_value(operands["rhs"])
+            )
+        elif key in ("i32.lt_s", "i32x4.lt_s"):
+            lhs = operands["lhs"] ^ 0x80000000
+            rhs = operands["rhs"] ^ 0x80000000
+            result = (0xFFFFFFFF if key == "i32x4.lt_s" else 1) if lhs < rhs else 0
         elif key == "i32x4.shl":
             result = operands["value"] << (operands["count"] & 31)
         elif key == "i32.shl":
             result = operands["lhs"] << (operands["rhs"] & 31)
-        elif key == "i32x4.shr_u":
-            result = operands["value"] >> (operands["count"] & 31)
-        elif key == "i32.shr_u":
-            result = operands["lhs"] >> (operands["rhs"] & 31)
         elif key == "i32.select":
             result = (
                 operands["true_value"]
                 if operands["condition"]
                 else operands["false_value"]
             )
-        elif key == "f32.reinterpret_i32":
+        elif key in ("f32.reinterpret_i32", "i32.reinterpret_f32"):
             result = operands["input"]
         else:
             assert key == "v128.bitselect"
@@ -187,42 +180,25 @@ def test_rules_cover_the_complete_narrow_to_f32_packet_family():
             for emit in rule.emit
         )
 
-    assert {rule.report_key: len(rule.emit) for rule in rules} == {
-        "wasm.float_extension.exact_f8e4m3_to_f32": 53,
-        "wasm.float_extension.exact_f8e5m2_to_f32": 47,
-        "wasm.float_extension.exact_f16_to_f32": 69,
-        "wasm.float_extension.exact_bf16_to_f32": 3,
-    }
 
-
-def test_scalar_f16_widening_uses_scalar_integer_normalization():
-    rule = _scalar_f16_rule()
-    type_guards = {
-        guard.field: guard.type_pattern
-        for guard in rule.guards
-        if guard.kind is GuardKind.VALUE_TYPE
-    }
-
-    assert rule.source_op.name == "scalar.extf"
-    assert type_guards["input"].elements == ("f16",)
-    assert type_guards["result"].elements == ("f32",)
-    assert rule.emit[-1].descriptor.key == "wasm.f32.reinterpret_i32"
-    assert any(emit.descriptor.key == "wasm.i32.clz" for emit in rule.emit)
-    assert all(
-        not emit.descriptor.key.startswith(
-            (
-                "wasm.v128.",
-                "wasm.i8x16.",
-                "wasm.i16x8.",
-                "wasm.i32x4.",
+def test_scalar_widening_consumes_only_the_low_storage_bits():
+    for element, mask in (
+        ("f8E4M3", 0xFF),
+        ("f8E5M2", 0xFF),
+        ("f16", 0xFFFF),
+        ("bf16", 0xFFFF),
+    ):
+        rule = _rule(element, packed=False)
+        assert rule.source_op.name == "scalar.extf"
+        for bits in (0, 1, mask >> 1, (mask >> 1) + 1, mask):
+            assert _evaluate_lane(rule, 0xFFFFFFFF ^ mask | bits) == _evaluate_lane(
+                rule, bits
             )
-        )
-        for emit in rule.emit
-    )
 
 
 def test_bf16_widening_is_one_extension_and_one_shift():
     rule = _rule("bf16")
+    scalar = _rule("bf16", packed=False)
 
     assert [emit.descriptor.key for emit in rule.emit] == [
         "wasm.i32x4.extend_low_i16x8_u",
@@ -231,14 +207,16 @@ def test_bf16_widening_is_one_extension_and_one_shift():
     ]
     for input_bits in (0x0000, 0x0001, 0x3F80, 0x7F80, 0x7FC1, 0x8000, 0xFFFF):
         assert _evaluate_lane(rule, input_bits) == input_bits << 16
+        assert _evaluate_lane(scalar, input_bits) == input_bits << 16
 
 
-def test_fp8_widening_programs_match_every_encoding():
+@pytest.mark.parametrize("packed", [False, True])
+def test_fp8_widening_programs_match_every_encoding(packed):
     for source_element, exponent_bits, mantissa_bits, has_infinity in (
         ("f8E4M3", 4, 3, False),
         ("f8E5M2", 5, 2, True),
     ):
-        rule = _rule(source_element)
+        rule = _rule(source_element, packed=packed)
         for input_bits in range(1 << 8):
             assert _evaluate_lane(rule, input_bits) == _reference_fp8(
                 input_bits,
@@ -248,8 +226,9 @@ def test_fp8_widening_programs_match_every_encoding():
             ), (source_element, hex(input_bits))
 
 
-def test_f16_widening_program_matches_boundary_encodings():
-    rule = _rule("f16")
+@pytest.mark.parametrize("packed", [False, True])
+def test_f16_widening_program_matches_boundary_encodings(packed):
+    rule = _rule("f16", packed=packed)
     values = {
         0x0000,
         0x0001,
@@ -273,17 +252,9 @@ def test_f16_widening_program_matches_boundary_encodings():
 
 
 @pytest.mark.exhaustive
-def test_f16_widening_program_matches_every_encoding():
-    rule = _rule("f16")
-    for input_bits in range(1 << 16):
-        assert _evaluate_lane(rule, input_bits) == _reference_f16(input_bits), hex(
-            input_bits
-        )
-
-
-@pytest.mark.exhaustive
-def test_scalar_f16_widening_program_matches_every_encoding():
-    rule = _scalar_f16_rule()
+@pytest.mark.parametrize("packed", [False, True])
+def test_f16_widening_program_matches_every_encoding(packed):
+    rule = _rule("f16", packed=packed)
     for input_bits in range(1 << 16):
         assert _evaluate_lane(rule, input_bits) == _reference_f16(input_bits), hex(
             input_bits

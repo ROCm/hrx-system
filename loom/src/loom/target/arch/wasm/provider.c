@@ -13,7 +13,6 @@
 #include "loom/target/arch/wasm/descriptors/descriptors.h"
 #include "loom/target/arch/wasm/descriptors/low_registry.h"
 #include "loom/target/arch/wasm/legalization_float.h"
-#include "loom/target/arch/wasm/legalization_memory.h"
 #include "loom/target/arch/wasm/low_verify.h"
 #include "loom/target/arch/wasm/lower/lower.h"
 #include "loom/target/arch/wasm/lower/vector_carrier.h"
@@ -21,6 +20,7 @@
 #include "loom/target/arch/wasm/ops/ops.h"
 #include "loom/target/arch/wasm/ops/registry.h"
 #include "loom/target/arch/wasm/records/target_records.h"
+#include "loom/transforms/conversion/target_legalization.h"
 #include "loom/transforms/vector/grouped_packet_legalization.h"
 #include "loom/transforms/vector/packet_insert_legalization.h"
 #include "loom/transforms/vector/packet_legalization.h"
@@ -117,68 +117,6 @@ static const loom_low_verify_provider_t* const kLoomWasmLowVerifyProviders[] = {
     &loom_wasm_low_verify_provider,
 };
 
-static uint64_t loom_wasm_vector_type_payload_bit_count(loom_type_t type) {
-  uint64_t lane_count = 0;
-  if (!loom_type_is_vector(type) || !loom_type_is_all_static(type) ||
-      !loom_type_static_element_count(type, &lane_count)) {
-    return 0;
-  }
-  const int32_t element_bit_count =
-      loom_scalar_type_bitwidth(loom_type_element_type(type));
-  uint64_t payload_bit_count = 0;
-  if (element_bit_count <= 0) {
-    return 0;
-  }
-  if (!iree_checked_mul_u64(lane_count, (uint32_t)element_bit_count,
-                            &payload_bit_count)) {
-    return UINT64_MAX;
-  }
-  return payload_bit_count;
-}
-
-static iree_status_t loom_wasm_legalize_vector_load(
-    const loom_target_legalizer_entry_t* entry,
-    loom_target_legalization_context_t* context, loom_op_t* op,
-    loom_target_legalizer_result_t* out_result) {
-  (void)entry;
-  *out_result = (loom_target_legalizer_result_t){
-      .action = LOOM_TARGET_LEGALIZER_ACTION_NO_COMMENT,
-  };
-  bool rewritten = false;
-  IREE_RETURN_IF_ERROR(
-      loom_vector_static_shape_memory_rewrite_op(context, op, &rewritten));
-  if (rewritten) {
-    out_result->action = LOOM_TARGET_LEGALIZER_ACTION_REWRITTEN;
-    return iree_ok_status();
-  }
-  const loom_type_t result_type =
-      loom_module_value_type(context->module, loom_vector_load_result(op));
-  const uint64_t payload_bit_count =
-      loom_wasm_vector_type_payload_bit_count(result_type);
-  if (payload_bit_count != 0 && payload_bit_count < 128u) {
-    IREE_RETURN_IF_ERROR(
-        loom_wasm_partial_vector_memory_rewrite_op(context, op, &rewritten));
-    if (!rewritten) {
-      IREE_RETURN_IF_ERROR(loom_vector_to_scalar_rewrite_op(
-          context->pass, context->rewriter, op, &rewritten));
-    }
-  } else if (payload_bit_count <= 128u) {
-    return iree_ok_status();
-  } else if (context->mode != LOOM_TARGET_LEGALIZATION_MODE_FINAL) {
-    IREE_RETURN_IF_ERROR(
-        loom_vector_packet_project_deferred_load(context, op, &rewritten));
-    out_result->action = LOOM_TARGET_LEGALIZER_ACTION_DEFER;
-  } else {
-    IREE_RETURN_IF_ERROR(loom_vector_packet_legalize_load(
-        context, op, context->vector_packet_policy,
-        /*require_native_memory=*/false, &rewritten));
-  }
-  if (rewritten) {
-    out_result->action = LOOM_TARGET_LEGALIZER_ACTION_REWRITTEN;
-  }
-  return iree_ok_status();
-}
-
 // Block arguments already carry the value. Other operands can stay packed
 // when their defining operation has a native lowering.
 static iree_status_t loom_wasm_value_can_remain_packed(
@@ -200,11 +138,51 @@ static iree_status_t loom_wasm_value_can_remain_packed(
   return iree_ok_status();
 }
 
-static iree_status_t loom_wasm_legalize_vector_store(
+// A numeric payload can fit a v128 even when its memory extent needs
+// multiple transfers. For this access only, partition the extent down to
+// single lanes while preserving the register containing the complete value.
+static iree_status_t loom_wasm_legalize_partial_transfer(
+    loom_target_legalization_context_t* context, loom_op_t* op, bool load,
+    bool* out_rewritten) {
+  loom_target_vector_packet_policy_t policy = *context->vector_packet_policy;
+  policy.maximum_unpacketized_bit_count = 0;
+  policy.singleton_vector_elements =
+      LOOM_SCALAR_TYPE_SET_INTEGER_PAYLOAD | LOOM_SCALAR_TYPE_SET_FLOAT;
+  if (load) {
+    IREE_RETURN_IF_ERROR(loom_vector_packet_legalize_load(
+        context, op, &policy, /*require_native_memory=*/true, out_rewritten));
+    if (!*out_rewritten) {
+      IREE_RETURN_IF_ERROR(loom_vector_to_scalar_rewrite_op(
+          context->pass, context->rewriter, op, out_rewritten));
+    }
+    return iree_ok_status();
+  }
+
+  IREE_RETURN_IF_ERROR(
+      loom_vector_packet_legalize_store(context, op, &policy, out_rewritten));
+  if (*out_rewritten) {
+    return iree_ok_status();
+  }
+  // A strided destination may need separate scalar writes. Preserve the
+  // value snapshot when the producer has a direct packed lowering.
+  bool can_remain_packed = false;
+  IREE_RETURN_IF_ERROR(loom_wasm_value_can_remain_packed(
+      context, loom_vector_store_value(op), &can_remain_packed));
+  if (can_remain_packed) {
+    return loom_vector_store_captured_to_scalar_rewrite_op(
+        context->pass, context->rewriter, op, out_rewritten);
+  }
+  if (context->mode == LOOM_TARGET_LEGALIZATION_MODE_FINAL) {
+    return loom_vector_store_to_scalar_rewrite_op(
+        context->pass, context->rewriter, op, out_rewritten);
+  }
+  return iree_ok_status();
+}
+
+static iree_status_t loom_wasm_legalize_vector_memory(
     const loom_target_legalizer_entry_t* entry,
     loom_target_legalization_context_t* context, loom_op_t* op,
     loom_target_legalizer_result_t* out_result) {
-  (void)entry;
   *out_result = (loom_target_legalizer_result_t){
       .action = LOOM_TARGET_LEGALIZER_ACTION_NO_COMMENT,
   };
@@ -215,44 +193,39 @@ static iree_status_t loom_wasm_legalize_vector_store(
     out_result->action = LOOM_TARGET_LEGALIZER_ACTION_REWRITTEN;
     return iree_ok_status();
   }
-  const loom_type_t value_type =
-      loom_module_value_type(context->module, loom_vector_store_value(op));
-  const uint64_t payload_bit_count =
-      loom_wasm_vector_type_payload_bit_count(value_type);
-  if (payload_bit_count != 0 && payload_bit_count < 128u) {
-    bool can_remain_packed = false;
-    IREE_RETURN_IF_ERROR(loom_wasm_value_can_remain_packed(
-        context, loom_vector_store_value(op), &can_remain_packed));
-    if (can_remain_packed) {
-      IREE_RETURN_IF_ERROR(
-          loom_wasm_partial_vector_memory_rewrite_op(context, op, &rewritten));
-      if (!rewritten) {
-        IREE_RETURN_IF_ERROR(loom_vector_store_captured_to_scalar_rewrite_op(
-            context->pass, context->rewriter, op, &rewritten));
-      }
-    } else if (context->mode != LOOM_TARGET_LEGALIZATION_MODE_FINAL) {
-      out_result->action = LOOM_TARGET_LEGALIZER_ACTION_DEFER;
-      return iree_ok_status();
-    } else {
-      IREE_RETURN_IF_ERROR(
-          loom_wasm_partial_vector_memory_rewrite_op(context, op, &rewritten));
-      if (!rewritten) {
-        IREE_RETURN_IF_ERROR(loom_vector_store_to_scalar_rewrite_op(
-            context->pass, context->rewriter, op, &rewritten));
-      }
-    }
-  } else if (payload_bit_count <= 128u) {
+
+  const bool load = entry->root_kind == LOOM_OP_VECTOR_LOAD;
+  const loom_type_t type = loom_module_value_type(
+      context->module,
+      load ? loom_vector_load_result(op) : loom_vector_store_value(op));
+  uint64_t lane_count = 0;
+  if (!loom_type_static_element_count(type, &lane_count) || !lane_count) {
     return iree_ok_status();
-  } else {
+  }
+  const uint32_t capacity =
+      LOOM_WASM_VECTOR_CARRIER_PACKET_BYTE_COUNT * 8u /
+      (uint32_t)loom_scalar_type_bitwidth(loom_type_element_type(type));
+  if (lane_count == capacity) {
+    return iree_ok_status();
+  }
+  if (lane_count < capacity) {
+    IREE_RETURN_IF_ERROR(
+        loom_wasm_legalize_partial_transfer(context, op, load, &rewritten));
+  } else if (!load) {
     IREE_RETURN_IF_ERROR(loom_vector_packet_legalize_store(
         context, op, context->vector_packet_policy, &rewritten));
-  }
-  if (!rewritten && context->mode != LOOM_TARGET_LEGALIZATION_MODE_FINAL) {
-    out_result->action = LOOM_TARGET_LEGALIZER_ACTION_DEFER;
-    return iree_ok_status();
+  } else if (context->mode != LOOM_TARGET_LEGALIZATION_MODE_FINAL) {
+    IREE_RETURN_IF_ERROR(
+        loom_vector_packet_project_deferred_load(context, op, &rewritten));
+  } else {
+    IREE_RETURN_IF_ERROR(loom_vector_packet_legalize_load(
+        context, op, context->vector_packet_policy,
+        /*require_native_memory=*/false, &rewritten));
   }
   if (rewritten) {
     out_result->action = LOOM_TARGET_LEGALIZER_ACTION_REWRITTEN;
+  } else if (context->mode != LOOM_TARGET_LEGALIZATION_MODE_FINAL) {
+    out_result->action = LOOM_TARGET_LEGALIZER_ACTION_DEFER;
   }
   return iree_ok_status();
 }
@@ -400,6 +373,12 @@ static bool loom_wasm_match_stored_integer_to_float(
 }
 
 static const loom_target_legalizer_rule_t kLoomWasmLegalizerRules[] = {
+    {
+        .flags = LOOM_TARGET_LEGALIZER_ENTRY_FLAG_REQUIRE_CONTRACT_REJECTION,
+        .root_kind = LOOM_OP_VECTOR_FPTRUNC,
+        .first_operand_element_types = LOOM_SCALAR_TYPE_SET_16BIT_FLOAT,
+        .legalize = loom_conversion_narrow_vector_through_f32,
+    },
     LOOM_VECTOR_UNROLL_LANES_RULE(SITOFP, LOOM_SCALAR_TYPE_SET_INTEGER_PAYLOAD,
                                   loom_wasm_match_stored_integer_to_float),
     LOOM_VECTOR_UNROLL_LANES_RULE(UITOFP, LOOM_SCALAR_TYPE_SET_INTEGER_PAYLOAD,
@@ -476,13 +455,13 @@ static const loom_target_legalizer_rule_t kLoomWasmLegalizerRules[] = {
         .root_kind = LOOM_OP_VECTOR_LOAD,
         .first_operand_element_types =
             LOOM_SCALAR_TYPE_SET_INTEGER_PAYLOAD | LOOM_SCALAR_TYPE_SET_FLOAT,
-        .legalize = loom_wasm_legalize_vector_load,
+        .legalize = loom_wasm_legalize_vector_memory,
     },
     {
         .root_kind = LOOM_OP_VECTOR_STORE,
         .first_operand_element_types =
             LOOM_SCALAR_TYPE_SET_INTEGER_PAYLOAD | LOOM_SCALAR_TYPE_SET_FLOAT,
-        .legalize = loom_wasm_legalize_vector_store,
+        .legalize = loom_wasm_legalize_vector_memory,
     },
     {
         .root_kind = LOOM_OP_VECTOR_EXTRACT,

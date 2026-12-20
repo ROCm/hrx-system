@@ -223,9 +223,9 @@ func.def @read_strided_bytes() -> (i8, i8) {
   %data = buffer.constant bytes("010203") : buffer
   %base = index.constant 0 : offset
   %bytes = buffer.view %data[%base] : buffer -> view<2xi8, #encoding.layout.strided<strides=[2]>>
-  %9 = view.load %bytes[0] : view<2xi8, #encoding.layout.strided<strides=[2]>> -> i8
-  %10 = view.load %bytes[1] : view<2xi8, #encoding.layout.strided<strides=[2]>> -> i8
-  func.return %9, %10 : i8, i8
+  %first = view.load %bytes[0] : view<2xi8, #encoding.layout.strided<strides=[2]>> -> i8
+  %second = view.load %bytes[1] : view<2xi8, #encoding.layout.strided<strides=[2]>> -> i8
+  func.return %first, %second : i8, i8
 }
 
 // ====
@@ -236,7 +236,7 @@ func.def @negative_origin(%storage: buffer, %position: index) {
   %origin = index.constant 0 : offset
   %bytes = buffer.view %storage[%origin] : buffer -> view<4xi8>
   %start = index.assume %position [range(%position, -1, 2)] : index
-  // ERROR@+1: SUBRANGE/023 {op_name="view.load"}
+  // ERROR@+1: SUBRANGE/009 {op_name="vector.load"}
   %pair = vector.load %bytes[%start] : view<4xi8> -> vector<2xi8>
   vector.store %pair, %bytes[2] : vector<2xi8>, view<4xi8>
   func.return
