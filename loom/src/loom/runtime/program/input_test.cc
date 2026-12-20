@@ -25,6 +25,10 @@ namespace {
 
 constexpr iree_vm_buffer_access_flags_t kReadWrite =
     IREE_VM_BUFFER_ACCESS_FLAG_READ | IREE_VM_BUFFER_ACCESS_FLAG_WRITE;
+constexpr uint32_t kAllowShortBuffer =
+    LOOM_RUNTIME_INPUT_ENCODE_FLAG_ALLOW_SHORT_BUFFER;
+// Request a complete context without padding the result to that size.
+constexpr int kContextCapacity = 16384;
 
 class InputTest : public ::testing::TestWithParam<bool> {
  protected:
@@ -178,22 +182,32 @@ TEST_P(InputTest, MarkedRangesSelectOnlyWholeRawMatchesInThePrefix) {
   // copy is literal user text. Select two separate intervals after it.
   std::string text = "é" + std::string(520, 'z') + "<bos><eos>bzz";
   uint32_t prefix = GetParam() ? 1 : 0;
-  for (int64_t capacity : {-1, 0, 4, 270}) {
+  for (int64_t capacity : {-1, 0, 4, 270, kContextCapacity}) {
     SCOPED_TRACE(capacity);
+    const bool short_buffer = capacity == kContextCapacity;
+    const uint32_t flags = IREE_TOKENIZER_ENCODE_FLAG_ADD_SPECIAL_TOKENS |
+                           (short_buffer ? kAllowShortBuffer : 0);
     iree_vm_variant_t arguments[] = {
         Text(iree_make_string_view(text.data(), text.size())),
-        iree_vm_variant_from_i32(IREE_TOKENIZER_ENCODE_FLAG_ADD_SPECIAL_TOKENS),
-        iree_vm_variant_from_i64(capacity),
+        iree_vm_variant_from_i32(flags), iree_vm_variant_from_i64(capacity),
         Words({5, 0, 2, 6, 3, 1, 7, 4, 2, 8, 6, 516, 9, 522, 10, 10, 533, 2},
               kReadWrite)};
     iree_vm_variant_t results[3] = {};
     IREE_ASSERT_OK(Invoke(IREE_SV("marked"),
                           iree_vm_variant_span_from_array(arguments),
                           iree_vm_variant_span_from_array(results)));
-    const bool complete = capacity == -1 || capacity == 270;
+    const bool complete = capacity == -1 || capacity >= 270;
     int64_t count = 0;
     IREE_ASSERT_OK(iree_vm_i64_from_variant(results[1], &count));
     EXPECT_EQ(count, complete ? 265 + 2 * prefix : capacity);
+    if (short_buffer) {
+      // Reserving even one ID per byte would overstate this run of raw tokens.
+      iree_vm_buffer_t* ids = nullptr;
+      IREE_ASSERT_OK(
+          iree_vm_buffer_ptr_from_variant_borrowed(&types, results[0], &ids));
+      EXPECT_GE(iree_vm_buffer_length(ids) / 4, count);
+      EXPECT_LT(iree_vm_buffer_length(ids) / 4, text.size());
+    }
     const uint32_t expected[][3] = {
         {5, 0, 0},  // Ordinary model token.
         {6, 0, 0},  // Starts inside a spelling.
@@ -242,6 +256,51 @@ TEST_P(InputTest, UnmatchedMarkerPreservesWordBoundary) {
   EXPECT_EQ(iree_unaligned_load_le_u32(iree_vm_buffer_const_data(ids)), 0u);
   iree_vm_variant_span_reset(iree_vm_variant_span_from_array(arguments));
   iree_vm_variant_span_reset(iree_vm_variant_span_from_array(results));
+}
+
+TEST_P(InputTest, ShortBufferCanGrowWithinARawRun) {
+  // The first range contains eight ordinary IDs. Treating both ranges as
+  // raw "zz" initially makes room for ten IDs, splitting the second range.
+  for (int64_t capacity : {-1, 11, 12, 128}) {
+    SCOPED_TRACE(capacity);
+    iree_vm_variant_t arguments[] = {
+        Text(IREE_SV("bbbbbbbbzzzzzzzzzzzz")),
+        iree_vm_variant_from_i32(kAllowShortBuffer),
+        iree_vm_variant_from_i64(capacity),
+        Words({2, 0, 8, 3, 8, 12}, kReadWrite)};
+    iree_vm_variant_t results[3] = {};
+    IREE_ASSERT_OK(Invoke(IREE_SV("marked"),
+                          iree_vm_variant_span_from_array(arguments),
+                          iree_vm_variant_span_from_array(results)));
+    int64_t count = 0;
+    IREE_ASSERT_OK(iree_vm_i64_from_variant(results[1], &count));
+    EXPECT_EQ(count, capacity < 0 ? 14 : iree_min(capacity, 14));
+    iree_vm_buffer_t* ids = nullptr;
+    IREE_ASSERT_OK(
+        iree_vm_buffer_ptr_from_variant_borrowed(&types, results[0], &ids));
+    iree_const_byte_span_t bytes;
+    const int64_t retained = capacity < 0 ? 0 : count;
+    IREE_ASSERT_OK(
+        iree_vm_buffer_map_read(ids, 0, iree_vm_buffer_length(ids), &bytes));
+    const int64_t slots = bytes.data_length / 4;
+    ASSERT_GE(slots, retained);
+    ASSERT_LE(slots, iree_max(0, capacity));
+    for (int64_t i = 0; i < slots; ++i) {
+      EXPECT_EQ(iree_unaligned_load_le_u32(bytes.data + i * 4),
+                i >= retained ? 0u : (i < 8 ? 1u : 3u));
+    }
+    iree_vm_buffer_t* ranges = nullptr;
+    IREE_ASSERT_OK(
+        iree_vm_buffer_ptr_from_variant_borrowed(&types, results[2], &ranges));
+    IREE_ASSERT_OK(iree_vm_buffer_map_read(ranges, 0, 24, &bytes));
+    EXPECT_EQ(iree_unaligned_load_le_u32(bytes.data + 8), 0u);
+    EXPECT_EQ(iree_unaligned_load_le_u32(bytes.data + 16),
+              count == 14 ? 8u : 0u);
+    EXPECT_EQ(iree_unaligned_load_le_u32(bytes.data + 20),
+              count == 14 ? 6u : 0u);
+    iree_vm_variant_span_reset(iree_vm_variant_span_from_array(arguments));
+    iree_vm_variant_span_reset(iree_vm_variant_span_from_array(results));
+  }
 }
 
 TEST_P(InputTest, RejectsInvalidMarkerTablesBeforeEncoding) {
@@ -295,11 +354,13 @@ TEST_P(InputTest, PrefixesAndMeasurementMatchCompleteTokenizer) {
           iree_tokenizer_make_token_output(expected, nullptr, nullptr,
                                            IREE_ARRAYSIZE(expected)),
           host_allocator, &expected_count));
-      for (int64_t capacity : {-1, 0, 1, 3, 4, 8}) {
+      for (int64_t capacity : {-1, 0, 1, 3, 4, 8, kContextCapacity}) {
         SCOPED_TRACE(::testing::Message() << "flags=" << flags << " text="
                                           << text << " capacity=" << capacity);
+        const bool short_buffer = capacity == kContextCapacity;
+        const uint32_t options = flags | (short_buffer ? kAllowShortBuffer : 0);
         iree_vm_variant_t arguments[] = {Text(iree_make_cstring_view(text)),
-                                         iree_vm_variant_from_i32(flags),
+                                         iree_vm_variant_from_i32(options),
                                          iree_vm_variant_from_i64(capacity)};
         iree_vm_variant_t results[2] = {};
         IREE_ASSERT_OK(Invoke(IREE_SV("tokens"),
@@ -316,8 +377,13 @@ TEST_P(InputTest, PrefixesAndMeasurementMatchCompleteTokenizer) {
         iree_const_byte_span_t bytes = iree_const_byte_span_empty();
         IREE_ASSERT_OK(iree_vm_buffer_map_read(
             buffer, 0, iree_vm_buffer_length(buffer), &bytes));
-        ASSERT_EQ(bytes.data_length, capacity < 0 ? 0 : capacity * 4);
-        for (int64_t i = 0; i < capacity; ++i) {
+        if (short_buffer) {
+          ASSERT_GE(bytes.data_length, count * 4);
+          ASSERT_LE(bytes.data_length, sizeof(expected));
+        } else {
+          ASSERT_EQ(bytes.data_length, capacity < 0 ? 0 : capacity * 4);
+        }
+        for (int64_t i = 0; i < (int64_t)bytes.data_length / 4; ++i) {
           EXPECT_EQ(iree_unaligned_load_le_u32(bytes.data + i * 4),
                     i < count ? (uint32_t)expected[i] : 0u);
         }
@@ -337,10 +403,14 @@ TEST_P(InputTest, ComposedExpansionUsesOnlyRequestedPrefixCapacity) {
       std::string(32, 'c') +
       R"("}]},"model":{"type":"BPE","vocab":{"c":1},"merges":[]}})";
   LoadTokenizer(configuration);
-  for (int64_t capacity : {-1, 0, 1, 31, 4096, 8192, 8193}) {
+  for (int64_t capacity : {-1, 0, 1, 31, 4096, 8192, 8193, kContextCapacity}) {
     SCOPED_TRACE(capacity);
+    // Repeated growth from eight slots fits exactly at 8192. Reaching the
+    // end of the stream must not require another, entirely unused doubling.
+    const bool short_buffer = capacity == kContextCapacity;
+    const uint32_t flags = short_buffer ? kAllowShortBuffer : 0;
     iree_vm_variant_t arguments[] = {Text(IREE_SV("aaaaaaaa")),
-                                     iree_vm_variant_from_i32(0),
+                                     iree_vm_variant_from_i32(flags),
                                      iree_vm_variant_from_i64(capacity)};
     iree_vm_variant_t results[2] = {};
     IREE_ASSERT_OK(Invoke(IREE_SV("tokens"),
@@ -355,8 +425,9 @@ TEST_P(InputTest, ComposedExpansionUsesOnlyRequestedPrefixCapacity) {
     iree_const_byte_span_t bytes = iree_const_byte_span_empty();
     IREE_ASSERT_OK(iree_vm_buffer_map_read(
         buffer, 0, iree_vm_buffer_length(buffer), &bytes));
-    ASSERT_EQ(bytes.data_length, capacity < 0 ? 0 : capacity * 4);
-    for (int64_t i = 0; i < capacity; ++i) {
+    const int64_t slots = short_buffer ? 8192 : iree_max(0, capacity);
+    ASSERT_EQ(bytes.data_length, slots * 4);
+    for (int64_t i = 0; i < slots; ++i) {
       EXPECT_EQ(iree_unaligned_load_le_u32(bytes.data + i * 4),
                 i < count ? 1u : 0u);
     }
@@ -506,7 +577,7 @@ TEST_P(InputTest, InputRejectionPreservesLongAuthoredDiagnostic) {
 }
 
 TEST_P(InputTest, UnsupportedFlagsLeaveInvocationReusable) {
-  for (int32_t flags : {1, 2, 6, -1, 0}) {
+  for (int32_t flags : {1, 2, 6, 1 << 17, -1, 0}) {
     iree_vm_variant_t arguments[] = {Text(IREE_SV("a")),
                                      iree_vm_variant_from_i32(flags),
                                      iree_vm_variant_from_i64(4)};

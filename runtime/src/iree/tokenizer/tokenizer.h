@@ -501,11 +501,13 @@ iree_status_t iree_tokenizer_decode_batch(
 iree_status_t iree_tokenizer_encode_state_calculate_size(
     const iree_tokenizer_t* tokenizer, iree_host_size_t* out_size);
 
-// Whether the transform buffer can be sized for the largest gap between
-// expected raw tokens. Raw matches bypass the buffer. Use the entire text
-// when either matching stage needs surrounding word or whitespace context.
-// The size is a hint only. An unmatched range can still require growth.
-bool iree_tokenizer_can_size_by_raw_token_gaps(
+// Returns the shortest raw spelling in bytes, or zero if raw matching is
+// disabled, absent, or either matching stage needs surrounding context.
+// With a nonzero hint, callers can size the transform buffer for the largest
+// gap between expected raw matches and divide the total matched byte length
+// by the hint to estimate their ID count. Both buffers may require growth if
+// the text does not match.
+iree_host_size_t iree_tokenizer_raw_token_size_hint(
     const iree_tokenizer_t* tokenizer, iree_tokenizer_encode_flags_t flags);
 
 // Calculates the recommended transform buffer size for encoding text.
