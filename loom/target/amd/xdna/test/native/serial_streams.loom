@@ -1,9 +1,9 @@
 // Four passes exchange external buffers and carry a doubling offset in
 // the parent FIFO. Each child uses 40 KiB of the same tile, so the
 // complete schedule fits only when private storage is reused at joins.
-pipeline.def @init() run(%state: channel<tile<1xi32>>, %x: buffer) {
+pipeline.def @init(%column: index) run(%state: channel<tile<1xi32>>, %x: buffer) {
   %origin = index.constant 0 : offset
-  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+  pipeline.strand workers([%column, 2], [1, 1], [1, 1]) {
     %initial = buffer.view %x[%origin] : buffer -> view<1xi32>
     %write, %slot = channel.reserve %state : channel<tile<1xi32>> -> (write<tile<1xi32>>, view<1xi32>)
     %copy = kernel.async.copy %initial to %slot {cache_scope = workgroup, cache_temporal = regular, direction = global_to_workgroup} : view<1xi32> to view<1xi32> -> kernel.async.token
@@ -51,8 +51,8 @@ func.def @accumulate(%factor: index, %state: channel<tile<1xi32>>, %inputs: chan
   func.return
 }
 
-pipeline.def @apply(%scale: index) run(%state: channel<tile<1xi32>>, %input: buffer, %output: buffer) {
-  %memory = pipeline.memory<workgroup>[0, 2] : pool
+pipeline.def @apply(%column: index, %scale: index) run(%state: channel<tile<1xi32>>, %input: buffer, %output: buffer) {
+  %memory = pipeline.memory<workgroup>[%column, 2] : pool
   %origin = index.constant 0 : offset
   %bytes = index.constant 20480 : offset
   %begin = index.constant 0 : index
@@ -65,7 +65,7 @@ pipeline.def @apply(%scale: index) run(%state: channel<tile<1xi32>>, %input: buf
   %out = buffer.view %b[%origin] : buffer -> view<1x5120xi32>
   %inputs = channel.bind<fifo> %in, %c1 : view<1x5120xi32>, index -> channel<tile<5120xi32>>
   %outputs = channel.bind<fifo> %out, %c1 : view<1x5120xi32>, index -> channel<tile<5120xi32>>
-  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+  pipeline.strand workers([%column, 2], [1, 1], [1, 1]) {
     scf.for %i = [%begin to %records step %c1] {
       %index = index.mul %i, %stride : index
       %offset = index.cast %index : index to offset
@@ -77,11 +77,11 @@ pipeline.def @apply(%scale: index) run(%state: channel<tile<1xi32>>, %input: buf
       channel.publish %write : write<tile<5120xi32>>
     }
   }
-  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+  pipeline.strand workers([%column, 2], [1, 1], [1, 1]) {
     func.call @accumulate(%scale, %state, %inputs, %outputs) : (index, channel<tile<1xi32>>, channel<tile<5120xi32>>, channel<tile<5120xi32>>)
   }
   // AIE2P uses a neighboring core to retire the external writes.
-  pipeline.strand workers([0, 3], [1, 1], [1, 1]) {
+  pipeline.strand workers([%column, 3], [1, 1], [1, 1]) {
     scf.for %i = [%begin to %records step %c1] {
       %index = index.mul %i, %stride : index
       %offset = index.cast %index : index to offset
@@ -95,28 +95,34 @@ pipeline.def @apply(%scale: index) run(%state: channel<tile<1xi32>>, %input: buf
   }
 }
 
-pipeline.def<kernel> public retain @advance() run(%source: buffer, %scratch: buffer, %result: buffer) {
-  %a, %b, %c = buffer.assume.noalias %source, %scratch, %result : buffer, buffer, buffer
-  %x, %temporary, %y = buffer.assume.alignment %a, %b, %c {minimum_alignment = 64} : buffer, buffer, buffer
-  %memory = pipeline.memory<workgroup>[0, 2] : pool
+func.def inline @carry(%memory: pool) -> (channel<tile<1xi32>>) {
   %origin = index.constant 0 : offset
   %bytes = index.constant 8 : offset
   %slots = index.constant 2 : index
   %storage = buffer.alloca<workgroup> pool(%memory) align(4) %bytes : buffer
   %ring = buffer.view %storage[%origin] : buffer -> view<2x1xi32>
   %state = channel.bind<fifo> %ring, %slots : view<2x1xi32>, index -> channel<tile<1xi32>>
+  func.return %state : channel<tile<1xi32>>
+}
+
+pipeline.def<kernel> public retain @advance() run(%source: buffer, %scratch: buffer, %result: buffer) {
+  %a, %b, %c = buffer.assume.noalias %source, %scratch, %result : buffer, buffer, buffer
+  %x, %temporary, %y = buffer.assume.alignment %a, %b, %c {minimum_alignment = 64} : buffer, buffer, buffer
+  %memory = pipeline.memory<workgroup>[0, 2] : pool
+  %state = func.call @carry(%memory) : (pool) -> (channel<tile<1xi32>>)
   // The initial application uses the seed unchanged. Three applications of
   // the same child double it. Each factor also selects a loop schedule.
+  %column = index.constant 0 : index
   %single = index.constant 1 : index
   %twice = index.constant 2 : index
   pipeline.serial {
-    pipeline.compose @init(%state, %x) : (channel<tile<1xi32>>, buffer)
-    pipeline.compose @apply[%single](%state, %x, %temporary) : [index](channel<tile<1xi32>>, buffer, buffer)
+    pipeline.compose @init[%column](%state, %x) : [index](channel<tile<1xi32>>, buffer)
+    pipeline.compose @apply[%column, %single](%state, %x, %temporary) : [index, index](channel<tile<1xi32>>, buffer, buffer)
     pipeline.serial {
-      pipeline.compose @apply[%twice](%state, %temporary, %y) : [index](channel<tile<1xi32>>, buffer, buffer)
-      pipeline.compose @apply[%twice](%state, %y, %temporary) : [index](channel<tile<1xi32>>, buffer, buffer)
+      pipeline.compose @apply[%column, %twice](%state, %temporary, %y) : [index, index](channel<tile<1xi32>>, buffer, buffer)
+      pipeline.compose @apply[%column, %twice](%state, %y, %temporary) : [index, index](channel<tile<1xi32>>, buffer, buffer)
     }
-    pipeline.compose @apply[%twice](%state, %temporary, %y) : [index](channel<tile<1xi32>>, buffer, buffer)
+    pipeline.compose @apply[%column, %twice](%state, %temporary, %y) : [index, index](channel<tile<1xi32>>, buffer, buffer)
   }
 }
 
@@ -152,6 +158,70 @@ check.scenario @repeated_passes {
     %output = check.generate.fill value(0) : tensor<15360xi32>
     check.compare<@advance, @reference>(%input, %temporary, %output) : (tensor<15360xi32>, tensor<15360xi32>, tensor<15360xi32>) -> () {
       check.expect.bitwise actual(%temporary) expected(%temporary) : tensor<15360xi32>
+      check.expect.bitwise actual(%output) expected(%output) : tensor<15360xi32>
+    }
+  }
+  check.return
+}
+
+// Four passes run on one column while the other runs one. The last pass
+// needs the external result of the long branch and the local state left
+// by the short one. It reuses the short branch's core, rings, and DMA.
+pipeline.def<kernel> public retain @handoff() run(%source: buffer, %scratch: buffer, %long: buffer, %short: buffer, %result: buffer) {
+  %a, %b, %c, %d, %e = buffer.assume.noalias %source, %scratch, %long, %short, %result : buffer, buffer, buffer, buffer, buffer
+  %x, %temporary, %left, %right, %y = buffer.assume.alignment %a, %b, %c, %d, %e {minimum_alignment = 64} : buffer, buffer, buffer, buffer, buffer
+  %column = index.constant 1 : index
+  %twice = index.constant 2 : index
+  %memory = pipeline.memory<workgroup>[%column, 2] : pool
+  %state = func.call @carry(%memory) : (pool) -> (channel<tile<1xi32>>)
+  pipeline.serial {
+    pipeline.concurrent {
+      pipeline.compose @advance(%x, %temporary, %left) : (buffer, buffer, buffer)
+      pipeline.serial {
+        pipeline.compose @init[%column](%state, %x) : [index](channel<tile<1xi32>>, buffer)
+        pipeline.compose @apply[%column, %twice](%state, %x, %right) : [index, index](channel<tile<1xi32>>, buffer, buffer)
+      }
+    }
+    pipeline.compose @apply[%column, %twice](%state, %left, %y) : [index, index](channel<tile<1xi32>>, buffer, buffer)
+  }
+}
+
+func.def @handoff_reference(%source: buffer, %scratch: buffer, %long: buffer, %short: buffer, %result: buffer) {
+  func.call @reference(%source, %scratch, %long) : (buffer, buffer, buffer)
+  %origin = index.constant 0 : offset
+  %x = buffer.view %source[%origin] : buffer -> view<15360xi32>
+  %left = buffer.view %long[%origin] : buffer -> view<15360xi32>
+  %right = buffer.view %short[%origin] : buffer -> view<15360xi32>
+  %y = buffer.view %result[%origin] : buffer -> view<15360xi32>
+  %seed = view.load %x[0] : view<15360xi32> -> i32
+  %first = scalar.addi %seed, %seed : i32
+  %second = scalar.addi %first, %first : i32
+  %begin = index.constant 0 : index
+  %unit = index.constant 1 : index
+  %end = index.constant 15360 : index
+  scf.for %i = [%begin to %end step %unit] {
+    %initial = view.load %x[%i] : view<15360xi32> -> i32
+    %early = scalar.addi %initial, %first : i32
+    view.store %early, %right[%i] : i32, view<15360xi32>
+    %late = view.load %left[%i] : view<15360xi32> -> i32
+    %combined = scalar.addi %late, %second : i32
+    view.store %combined, %y[%i] : i32, view<15360xi32>
+  }
+  func.return
+}
+
+check.scenario @independent_then_dependent {
+  check.trial[3](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %input = check.generate.random.uniform seed(%seed) range(1 to 1000000) : tensor<15360xi32>
+    %temporary = check.generate.fill value(-1) : tensor<15360xi32>
+    %long = check.generate.fill value(-2) : tensor<15360xi32>
+    %short = check.generate.fill value(-3) : tensor<15360xi32>
+    %output = check.generate.fill value(-4) : tensor<15360xi32>
+    check.compare<@handoff, @handoff_reference>(%input, %temporary, %long, %short, %output) : (tensor<15360xi32>, tensor<15360xi32>, tensor<15360xi32>, tensor<15360xi32>, tensor<15360xi32>) -> () {
+      check.expect.bitwise actual(%temporary) expected(%temporary) : tensor<15360xi32>
+      check.expect.bitwise actual(%long) expected(%long) : tensor<15360xi32>
+      check.expect.bitwise actual(%short) expected(%short) : tensor<15360xi32>
       check.expect.bitwise actual(%output) expected(%output) : tensor<15360xi32>
     }
   }

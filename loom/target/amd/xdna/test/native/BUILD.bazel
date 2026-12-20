@@ -89,7 +89,6 @@ _VM_REFERENCE_COMPATIBLE_WITH = loom_config_compatible_with([
         "packed_float_remainder",
         "scalar_conversion",
         "segmented_streams",
-        "serial_streams",
         "strided_records",
         "vector_lanes",
         "vector_slices",
@@ -231,6 +230,13 @@ loom_test(
 loom_test(
     name = "matrix_partition_execution_test",
     srcs = ["matrix_partition.loom"],
+    benchmark_smoke = False,
+    execution_profiles = [_XDNA_TWO_COLUMN_PROFILE],
+)
+
+loom_test(
+    name = "serial_streams_execution_test",
+    srcs = ["serial_streams.loom"],
     benchmark_smoke = False,
     execution_profiles = [_XDNA_TWO_COLUMN_PROFILE],
 )
