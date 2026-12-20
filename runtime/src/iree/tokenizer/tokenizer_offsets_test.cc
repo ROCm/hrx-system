@@ -228,6 +228,55 @@ TEST(TokenizerOffsetsTest, UnigramReclaimsAnOpenWordInCallerStorage) {
   EXPECT_FALSE(iree_tokenizer_encode_state_has_pending(storage.state()));
 }
 
+TEST(TokenizerOffsetsTest, OverlongWordsKeepTheirOriginalSpan) {
+  for (const char* model :
+       {R"("type":"WordLevel")",
+        R"("type":"WordPiece","max_input_chars_per_word":2)"}) {
+    SCOPED_TRACE(model);
+    std::string json =
+        std::string(
+            R"({"pre_tokenizer":{"type":"WhitespaceSplit"},"model":{)") +
+        model + R"(,"unk_token":"?","vocab":{"?":0,"a":1}}})";
+    iree_tokenizer_t* tokenizer = nullptr;
+    IREE_ASSERT_OK(iree_tokenizer_from_huggingface_json(
+        iree_make_cstring_view(json.c_str()), iree_allocator_system(),
+        &tokenizer));
+    iree::tokenizer::testing::TokenizerPtr owner(tokenizer);
+    auto flags = IREE_TOKENIZER_ENCODE_FLAG_TRACK_OFFSETS;
+    IREE_ASSERT_OK_AND_ASSIGN(
+        auto storage, iree::tokenizer::testing::EncodeStateStorage::Allocate(
+                          tokenizer, 16, 0, flags, iree_allocator_null()));
+    int32_t id;
+    iree_tokenizer_offset_t span;
+    auto output = iree_tokenizer_make_token_output(&id, &span, nullptr, 1);
+    size_t consumed = 0, count = 0;
+    // Cancel after releasing bytes but before learning the word's end.
+    auto word = IREE_SV("aaaaaaaaaaaaaaaaa");
+    IREE_ASSERT_OK(iree_tokenizer_encode_state_feed(storage.state(), word,
+                                                    output, &consumed, &count));
+    EXPECT_EQ(consumed, word.size);
+    EXPECT_EQ(count, 0u);
+    IREE_ASSERT_OK(iree_tokenizer_encode_state_reset(storage.state(), flags));
+
+    // One ID per call. The last 'a' of the long word could match alone.
+    auto text = IREE_SV("a aaaaaaaaaaaaaaaaa a ");
+    const iree_tokenizer_offset_t expected[] = {{0, 1}, {2, 19}, {20, 21}};
+    for (const auto& range : expected) {
+      IREE_ASSERT_OK(iree_tokenizer_encode_state_feed(
+          storage.state(), text, output, &consumed, &count));
+      text = iree_string_view_remove_prefix(text, consumed);
+      ASSERT_EQ(count, 1u);
+      EXPECT_EQ(id, range.start == 2 ? 0 : 1);
+      EXPECT_EQ(span.start, range.start);
+      EXPECT_EQ(span.end, range.end);
+    }
+    EXPECT_EQ(text.size, 0u);
+    IREE_ASSERT_OK(
+        iree_tokenizer_encode_state_finalize(storage.state(), output, &count));
+    EXPECT_EQ(count, 0u);
+  }
+}
+
 TEST(TokenizerOffsetsTest, UnresolvedUnigramPathOutlivesInitialBuffer) {
   auto json = IREE_SV(R"({"model":{"type":"Unigram","unk_id":0,
     "byte_fallback":false,"vocab":[["<unk>",0],["a",-1],["aa",-1.5]]}})");

@@ -316,20 +316,40 @@ TEST_F(WordPieceModelTest, MultibyteContinuationPrefix) {
 TEST_F(WordPieceModelTest, MaxInputCharsCountsCharactersNotBytes) {
   // max_input_chars_per_word counts Unicode characters, not bytes.
   ScopedVocabBuilder builder;
-  builder.AddToken(0, "\xc3\xa9");  // é (2 bytes, 1 char)
-  builder.AddToken(1, "##\xc3\xa9");
+  builder.AddToken(0, "é");
+  builder.AddToken(1, "##水");
   builder.AddToken(2, "[UNK]");
   builder.SetSpecialToken(IREE_TOKENIZER_SPECIAL_TOKEN_UNK, 2);
 
   // Max 2 characters.
   CreateModel(builder, IREE_SV("##"), /*max_chars=*/2);
 
-  // "éé" is 2 chars (4 bytes) — should work.
-  TestEncode(model(), "\xc3\xa9\xc3\xa9", {0, 1},
-             /*expect_pending_after_encode=*/false);
+  // The first two bytes of 水 decode individually to U+FFFD if treated
+  // as final. The partial word can still fit the two-character limit.
+  ScopedModelState state(model());
+  auto word = IREE_SV("é水");
+  iree_tokenizer_segment_t segment = {0, word.size - 1};
+  auto segments = iree_tokenizer_make_segment_list(&segment, 1);
+  segments.last_is_partial = true;
+  int32_t ids[2];
+  auto output = iree_tokenizer_make_token_output(ids, nullptr, nullptr, 2);
+  size_t consumed = 0, count = 0;
+  IREE_ASSERT_OK(iree_tokenizer_model_state_encode(
+      state.get(), iree_make_const_byte_span(word.data, segment.end), segments,
+      output, &consumed, &count));
+  EXPECT_EQ(state.get()->input_position, 0u);
+  EXPECT_EQ(count, 0u);
+  segment.end = word.size;
+  segments.last_is_partial = false;
+  IREE_ASSERT_OK(iree_tokenizer_model_state_encode(
+      state.get(), iree_make_const_byte_span(word.data, word.size), segments,
+      output, &consumed, &count));
+  ASSERT_EQ(count, 2u);
+  EXPECT_EQ(ids[0], 0);
+  EXPECT_EQ(ids[1], 1);
 
-  // "ééé" is 3 chars (6 bytes) — exceeds max of 2.
-  TestEncode(model(), "\xc3\xa9\xc3\xa9\xc3\xa9", {2},
+  // Three individually matchable characters still force a single unknown.
+  TestEncode(model(), "é水水", {2},
              /*expect_pending_after_encode=*/false);
 }
 

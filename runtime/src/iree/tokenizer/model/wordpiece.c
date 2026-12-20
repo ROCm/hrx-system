@@ -52,6 +52,8 @@ typedef struct iree_tokenizer_wordpiece_model_t {
 typedef struct iree_tokenizer_wordpiece_state_t {
   // Borrows the immutable model.
   iree_tokenizer_model_state_t base;
+  // Logical start of an overlong open word, or IREE_HOST_SIZE_MAX.
+  iree_host_size_t unknown_start;
   // First unwritten byte relative to a fully verified, unconsumed word.
   // Zero starts a new word.
   iree_host_size_t next_byte;
@@ -62,6 +64,30 @@ typedef struct iree_tokenizer_wordpiece_state_t {
 //===----------------------------------------------------------------------===//
 // Word Matching
 //===----------------------------------------------------------------------===//
+
+// The scalar count is between ceil(length / 4) and length. Only decode
+// near the limit. A truncated scalar in open input may still become one
+// character even when decoding those bytes alone yields several U+FFFDs.
+static bool iree_tokenizer_wordpiece_exceeds_limit(const uint8_t* data,
+                                                   iree_host_size_t length,
+                                                   iree_host_size_t limit,
+                                                   bool partial) {
+  if (length <= limit) {
+    return false;
+  }
+  if ((length - 1) / IREE_UNICODE_UTF8_MAX_BYTE_LENGTH >= limit) {
+    return true;
+  }
+  if (partial) {
+    iree_host_size_t tail =
+        iree_unicode_utf8_incomplete_tail_length((const char*)data, length);
+    if (tail) {
+      length -= tail - 1;
+    }
+  }
+  return iree_unicode_utf8_codepoint_count(
+             iree_make_string_view((const char*)data, length)) > limit;
+}
 
 // Backs up one UTF-8 character from |position| in |data|.
 // Returns the byte offset of the previous character's start.
@@ -210,7 +236,10 @@ static void iree_tokenizer_wordpiece_model_destroy(
 
 static void iree_tokenizer_wordpiece_state_reset(
     iree_tokenizer_model_state_t* base_state) {
-  ((iree_tokenizer_wordpiece_state_t*)base_state)->next_byte = 0;
+  iree_tokenizer_wordpiece_state_t* state =
+      (iree_tokenizer_wordpiece_state_t*)base_state;
+  state->unknown_start = IREE_HOST_SIZE_MAX;
+  state->next_byte = 0;
 }
 
 static void iree_tokenizer_wordpiece_state_initialize(
@@ -221,7 +250,7 @@ static void iree_tokenizer_wordpiece_state_initialize(
       (const iree_tokenizer_wordpiece_model_t*)base_model;
   iree_tokenizer_wordpiece_state_t* state = storage;
   state->base.model = base_model;
-  state->next_byte = 0;
+  iree_tokenizer_wordpiece_state_reset(&state->base);
   if (model->prefix_length && model->prefix_length < model->max_token_length) {
     memcpy(state->lookup, model->prefix, model->prefix_length);
   }
@@ -243,15 +272,9 @@ static iree_status_t iree_tokenizer_wordpiece_state_encode(
   const iree_tokenizer_wordpiece_model_t* model =
       (const iree_tokenizer_wordpiece_model_t*)base_state->model;
 
-  *out_segments_consumed = 0;
-  *out_token_count = 0;
-  iree_host_size_t segment_count = segments.count;
-  if (segments.last_is_partial && segment_count) {
-    base_state->input_position = segments.values[--segment_count].start;
-  }
   iree_host_size_t index = 0, count = 0;
   iree_status_t status = iree_ok_status();
-  while (index < segment_count && count < output.capacity) {
+  while (index < segments.count && count < output.capacity) {
     const iree_tokenizer_segment_t* segment = &segments.values[index];
     if (segment->start < segments.buffer_offset ||
         segment->start > segment->end ||
@@ -264,19 +287,31 @@ static iree_status_t iree_tokenizer_wordpiece_state_encode(
                            transform_buffer.data_length);
       break;
     }
-    if (segment->start == segment->end) {
+    const bool partial =
+        segments.last_is_partial && index + 1 == segments.count;
+    const bool rejected = state->unknown_start != IREE_HOST_SIZE_MAX;
+    if (segment->start == segment->end && !rejected && !partial) {
       ++index;
       continue;
     }
-    const uint8_t* data =
-        transform_buffer.data + (segment->start - segments.buffer_offset);
     iree_host_size_t length = segment->end - segment->start;
+    const uint8_t* data = length ? transform_buffer.data +
+                                       (segment->start - segments.buffer_offset)
+                                 : NULL;
     iree_host_size_t position = state->next_byte;
     bool verified = position != 0;
-    bool matched =
-        verified || length <= model->max_input_chars_per_word ||
-        iree_unicode_utf8_codepoint_count(iree_make_string_view(
-            (const char*)data, length)) <= model->max_input_chars_per_word;
+    bool matched = verified ||
+                   (!rejected && !iree_tokenizer_wordpiece_exceeds_limit(
+                                     data, length,
+                                     model->max_input_chars_per_word, partial));
+    if (partial) {
+      // Once over limit only the original start and true end matter.
+      if (!matched && !rejected) {
+        state->unknown_start = segment->start;
+      }
+      base_state->input_position = matched ? segment->start : segment->end;
+      break;
+    }
 
     // Verify past the end of the caller's buffer on the first pass only.
     // A late miss replaces all provisional IDs with one unknown token.
@@ -321,14 +356,16 @@ static iree_status_t iree_tokenizer_wordpiece_state_encode(
             (iree_tokenizer_offset_t){end - width, end};
         end -= width;
       }
-      output.token_offsets[word_start] =
-          (iree_tokenizer_offset_t){segment->start + state->next_byte, end};
+      output.token_offsets[word_start] = (iree_tokenizer_offset_t){
+          rejected ? state->unknown_start : segment->start + state->next_byte,
+          end};
     }
     if (written_end < length) {
       state->next_byte = written_end;
       break;  // The caller retains and resubmits the same complete segment.
     }
     state->next_byte = 0;
+    state->unknown_start = IREE_HOST_SIZE_MAX;
     ++index;
   }
 
