@@ -22,6 +22,8 @@ from loom.target.arch.amd.xdna.aie.schedule import (
     pipeline_uses,
 )
 from loom.target.low_descriptors import (
+    Descriptor,
+    DescriptorSet,
     EventSeparation,
     Immediate,
     ImmediateEncodingSlice,
@@ -185,3 +187,39 @@ def event_separations(
         else:
             continue
         yield EventSeparation(before, after, distance, ModelQuality.EXACT)
+
+
+def validate_jump_predicates(spec: DescriptorSet, jumps: Iterable[Descriptor]) -> None:
+    """A ready word test can never move ahead of a write to its predicate."""
+    # The scalar banks name explicit atomic units, including restricted and
+    # pair views. Linear banks have their own disjoint storage.
+    registers = {r.name: r.atomic_units for r in spec.physical_registers}
+    units = {
+        bank.name: {u for r in bank.physical_registers for u in registers[r]}
+        for bank in spec.reg_classes
+    }
+    writers = {
+        (alt.reg_class, operand.write_event)
+        for descriptor in spec.descriptors
+        for operand in descriptor.operands
+        if operand.write_event is not None
+        for alt in operand.reg_alts
+    }
+    positive = {
+        (s.producer_event, s.consumer_event)
+        for s in spec.event_separations
+        if s.minimum_issue_separation_cycles > 0
+    }
+    for jump in jumps:
+        for operand in jump.operands:
+            if operand.read_event is None or operand.write_event is not None:
+                raise ValueError(f"{jump.key}: jump needs a read-only predicate")
+            for alt in operand.reg_alts:
+                predicate = units[alt.reg_class]
+                if not predicate:
+                    raise ValueError(f"{jump.key}: expected explicit word registers")
+                for bank, write in writers:
+                    if (write, operand.read_event) not in positive and (
+                        predicate & units[bank]
+                    ):
+                        raise ValueError(f"{jump.key}: predicate must follow {write}")

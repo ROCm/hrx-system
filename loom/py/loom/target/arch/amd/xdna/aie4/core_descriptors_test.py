@@ -4,8 +4,51 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+from dataclasses import replace
+
+import pytest
+
 from loom.target import low_descriptors as d
-from loom.target.arch.amd.xdna.aie4.core_descriptors import AIE4_CORE_DESCRIPTOR_SET
+from loom.target.arch.amd.xdna.aie4.core_descriptors import (
+    AIE4_CORE_DESCRIPTOR_SET,
+    AIE4_CORE_INSTRUCTIONS,
+    _validate_jump_timing,
+)
+
+
+def test_jump_cannot_cross_a_write_through_a_restricted_bank() -> None:
+    spec = AIE4_CORE_DESCRIPTOR_SET
+    ops = {op.mnemonic: op for op in spec.descriptors}
+    write = ops["add.f"].operands[0].write_event
+    read = ops["jz"].operands[0].read_event
+    changed = tuple(
+        replace(row, minimum_issue_separation_cycles=0)
+        if (row.producer_event, row.consumer_event) == (write, read)
+        else row
+        for row in spec.event_separations
+    )
+    with pytest.raises(ValueError, match="predicate must follow"):
+        _validate_jump_timing(
+            replace(spec, event_separations=changed), AIE4_CORE_INSTRUCTIONS
+        )
+
+
+def test_first_delay_slot_cannot_take_the_odd_jump_port_early() -> None:
+    spec = AIE4_CORE_DESCRIPTOR_SET
+    row = next(
+        row for row in spec.schedule_classes if row.name == "ii_popcount_ere_ero"
+    )
+    uses = tuple(
+        replace(use, stage=0) if use.resource == "ro_rx_port" else use
+        for use in row.issue_uses
+    )
+    changed = tuple(
+        replace(r, issue_uses=uses) if r is row else r for r in spec.schedule_classes
+    )
+    with pytest.raises(ValueError, match="stage-zero use of a jump port"):
+        _validate_jump_timing(
+            replace(spec, schedule_classes=changed), AIE4_CORE_INSTRUCTIONS
+        )
 
 
 def test_fixed_state_uses_disjoint_physical_registers() -> None:

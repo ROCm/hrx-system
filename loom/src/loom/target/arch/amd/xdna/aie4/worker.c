@@ -16,8 +16,8 @@
 #include "loom/ops/low/ops.h"
 #include "loom/target/arch/amd/xdna/aie/branch.h"
 #include "loom/target/arch/amd/xdna/aie/bundle.h"
+#include "loom/target/arch/amd/xdna/aie/control_issue.h"
 #include "loom/target/arch/amd/xdna/aie/instruction.h"
-#include "loom/target/arch/amd/xdna/aie/loop_issue.h"
 #include "loom/target/arch/amd/xdna/aie/program_capacity.h"
 #include "loom/target/arch/amd/xdna/aie/spill.h"
 #include "loom/target/arch/amd/xdna/aie4/call_abi.h"
@@ -329,6 +329,8 @@ typedef struct loom_aie4_core_program_t {
   uint32_t count;
   // First cycle at which all results and delay slots have completed.
   uint32_t end;
+  // First packet that can be delayed as part of an ordered suffix.
+  uint32_t first_movable_cycle;
   // Bytes from occupied slots and loop control above one NOP per cycle.
   uint32_t extra_bytes;
 } loom_aie4_core_program_t;
@@ -386,6 +388,8 @@ static iree_status_t loom_aie4_issue(loom_aie4_core_program_t* program,
   }
   IREE_RETURN_IF_ERROR(
       loom_low_physical_issue_commit(&program->issue, &instruction, 1, cycle));
+  loom_aie_update_branch_tail(&program->issue, cycle,
+                              &program->first_movable_cycle);
   if (program->writes && form->write_mask) {
     loom_aie4_call_record_writes(program->frame->target.descriptor_set,
                                  form->write_mask, registers, program->writes);
@@ -461,6 +465,9 @@ static iree_status_t loom_aie4_issue_packet(
                                       .symbol = loom_attr_as_symbol(address),
                                       .cycle = *cycle};
       program->data_sites = site;
+      // Data relocations retain absolute issue cycles through final linking.
+      program->first_movable_cycle =
+          iree_max(program->first_movable_cycle, *cycle + 1);
       return iree_ok_status();
     }
   }
@@ -702,9 +709,26 @@ static iree_status_t loom_aie4_end_block(loom_aie4_core_program_t* program,
   for (uint8_t i = 0; i < layout->branches.count; ++i) {
     const uint32_t ordinal = layout->branches.values[i].descriptor_ordinal;
     const uint32_t window = 1u + kForms[ordinal].delay_slots;
-    uint32_t cycle = iree_max(first + window, program->end) - window;
+    const uint32_t retire = program->end;
+    const uint32_t issued = program->count;
+    uint32_t cycle = iree_max(first + window, retire) - window;
     IREE_RETURN_IF_ERROR(
         loom_aie4_issue(program, ordinal, &predicate, 0, &cycle));
+    if (cycle == issued) {
+      const loom_low_physical_instruction_t jump = {
+          .descriptor_ordinal = ordinal, .physical_registers = &predicate};
+      const uint32_t earlier = loom_aie_branch_tail_cycle(
+          &program->issue, &jump, iree_max(first, program->first_movable_cycle),
+          retire, window, cycle);
+      if (earlier < cycle) {
+        const loom_aie4_cycle_t transfer = program->cycles[cycle];
+        memmove(&program->cycles[earlier + 1], &program->cycles[earlier],
+                (cycle - earlier) * sizeof(*program->cycles));
+        program->cycles[earlier] = transfer;
+        cycle = earlier;
+        program->end = cycle + window;
+      }
+    }
     layout->jump_cycles[i] = cycle;
     first = program->end;
   }

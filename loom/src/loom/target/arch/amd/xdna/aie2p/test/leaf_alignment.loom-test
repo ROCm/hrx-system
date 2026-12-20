@@ -279,7 +279,8 @@ fixup: section=0 offset=32 kind=1 symbol=0 addend=16
 // RUN: emit aie2p-leaf @observe_predicate report=code
 
 // Both paths read the normalized predicate. Each visit, including the
-// final one, must still materialize it in the header.
+// final one, must still materialize it in the header. The unconditional
+// backedge runs the store and the decrement together in its first delay slot.
 aie2p.target<core> @target
 
 low.func.def target<amd.xdna.aie2p.core>(@target) @observe_predicate(%input: reg<aie2p.er>, %output: reg<aie2p.ep>) asm {
@@ -297,6 +298,33 @@ low.func.def target<amd.xdna.aie2p.core>(@target) @observe_predicate(%input: reg
 }
 
 // ----
-code: 18 f0 02 10 84 01 00 00 00 08 00 00 00 00 00 00 00 00 00 00 5c fe 03 30 86 00 84 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 5c 00 50 30 86 02 00 00 00 00 00 00 00 00 00 00
+code: 18 f0 02 10 84 01 00 00 00 08 00 00 00 00 00 00 00 00 00 00 84 00 00 00 00 00 5c fe 03 30 86 00 00 00 00 00 00 00 00 00 5c 00 50 30 86 02 00 00 00 00 00 00 00 00 00 00
 fixup: section=0 offset=4 kind=1 symbol=0 addend=32
-fixup: section=0 offset=26 kind=1 symbol=0 addend=0
+fixup: section=0 offset=20 kind=1 symbol=0 addend=0
+
+// ====
+
+// RUN: emit aie2p-leaf @tally_after_decrement report=code
+
+// The backedge reads the decremented word. POPCOUNT and the addition run
+// in its first two delay slots, including when the word has reached zero.
+aie2p.target<core> @target
+
+low.func.def target<amd.xdna.aie2p.core>(@target) @tally_after_decrement(%count: reg<aie2p.er>, %seed: reg<aie2p.er>, %output: reg<aie2p.ep>) asm {
+  low.br ^test(%count: reg<aie2p.er>, %seed: reg<aie2p.er>)
+^test(%remaining: reg<aie2p.er>, %sum: reg<aie2p.er>):
+  low.cond_br %remaining, ^body, ^exit : reg<aie2p.er>
+^body:
+  %next = add %remaining, -1
+  %bits = popcount %next
+  %total = add.rr %sum, %bits
+  low.br ^test(%next: reg<aie2p.er>, %total: reg<aie2p.er>)
+^exit:
+  st %sum, %output, 0
+  return
+}
+
+// ----
+code: 84 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 18 ff 01 10 84 01 40 00 00 00 18 30 05 10 98 20 42 10 00 00 00 00 ba 00 00 00 00 00 00 f0 2c 00 5c 00 50 30 86 00 00 00 00 00 00 00 00 00 00 00
+fixup: section=0 offset=0 kind=1 symbol=0 addend=48
+fixup: section=0 offset=20 kind=1 symbol=0 addend=16
