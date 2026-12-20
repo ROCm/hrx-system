@@ -38,6 +38,7 @@ from loom.error.wasm import (
 )
 from loom.target.arch.wasm.descriptors import (
     WASM_CORE_SIMD128_DESCRIPTOR_SET,
+    WASM_VECTOR_FLOAT_CONVERSIONS,
     WASM_VECTOR_TRANSFERS,
     WasmEncodingFormat,
 )
@@ -410,20 +411,7 @@ def _binary_rule(
 def _unary_rule(
     source_op: Op, type_pattern: TypePattern, descriptor_key: str
 ) -> DescriptorRule:
-    descriptor = _descriptor(descriptor_key)
-    return DescriptorRule(
-        source_op=source_op,
-        descriptor=descriptor,
-        guards=_typed_guards(("input", "result"), type_pattern),
-        emit=(
-            EmitDescriptorOp(
-                descriptor=descriptor,
-                operands={"input": ValueRef.operand("input")},
-                results={"dst": ValueRef.result("result")},
-                form=DescriptorEmitForm.OP,
-            ),
-        ),
-    )
+    return _conversion_rule(source_op, type_pattern, type_pattern, descriptor_key)
 
 
 def _vector_float_extrema_recipe_rules() -> tuple[RecipeRule, ...]:
@@ -616,9 +604,29 @@ def _conversion_rule(
                 descriptor=descriptor,
                 operands={"input": ValueRef.operand("input")},
                 results={"dst": ValueRef.result("result")},
+                form=DescriptorEmitForm.OP,
             ),
         ),
     )
+
+
+def _vector_float_conversion_rules() -> Iterable[DescriptorRule]:
+    sources = {
+        "si32": (vector.vector_sitofp, "i32"),
+        "ui32": (vector.vector_uitofp, "i32"),
+        "f32": (vector.vector_extf, "f32"),
+        "f64": (vector.vector_fptrunc, "f64"),
+    }
+    for (source, result), descriptor in WASM_VECTOR_FLOAT_CONVERSIONS.items():
+        operation, element = sources[source]
+        lanes = 2 if "f64" in (element, result) else 4
+        yield _conversion_rule(
+            operation,
+            Vector(element, minimum_lanes=1, maximum_lanes=lanes),
+            Vector(result, minimum_lanes=1, maximum_lanes=lanes),
+            descriptor.key,
+            guards=(Guard.value_static_element_count_eq("input", "result"),),
+        )
 
 
 def _narrow_integer_to_float_rule(
@@ -1752,9 +1760,8 @@ WASM_CORE_SIMD128_CONTRACT_FRAGMENT = ContractFragment(
         _conversion_alias_rule(
             scalar_conversion.scalar_bitcast, _WORD_STORAGE, _WORD_STORAGE
         ),
-        # The structural planner owns every vector.bitcast whose source and
-        # result use equal carrier payloads. Every other vector cast enters the
-        # shared lane-wise reference legalization family.
+        # Equal-payload bitcasts belong to the structural planner. Casts
+        # outside the native packet rules use shared vector legalization.
         *(UnsupportedRule(source_op=source_op) for source_op in vector.VECTOR_CAST_OPS),
         *(
             rule
@@ -1853,6 +1860,7 @@ WASM_CORE_SIMD128_CONTRACT_FRAGMENT = ContractFragment(
             )
         ),
         *_vector_float_extrema_recipe_rules(),
+        *_vector_float_conversion_rules(),
         *float_extension_rules(_descriptor, _value_type),
         *integer_arithmetic_rules(_descriptor, _value_type),
         *integer_dot_rules(_descriptor),

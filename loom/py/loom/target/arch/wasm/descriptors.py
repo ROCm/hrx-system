@@ -729,6 +729,38 @@ def _float_simd_unary_descriptor(
     )
 
 
+# Inputs and results occupy the low lanes. Only conversions with an F64
+# operand or result have two active lanes.
+WASM_VECTOR_FLOAT_CONVERSIONS = {
+    (source, result): _float_simd_unary_descriptor(
+        shape, schedule, operation, f"convert.{source}", _simd_encoding_id(subopcode)
+    )
+    for result, shape, schedule, forms in (
+        (
+            "f32",
+            "f32x4",
+            _SCHEDULE_SIMD_F32X4,
+            (
+                ("si32", "convert_i32x4_s", 0xFA),
+                ("ui32", "convert_i32x4_u", 0xFB),
+                ("f64", "demote_f64x2_zero", 0x5E),
+            ),
+        ),
+        (
+            "f64",
+            "f64x2",
+            _SCHEDULE_SIMD_F64X2,
+            (
+                ("si32", "convert_low_i32x4_s", 0xFE),
+                ("ui32", "convert_low_i32x4_u", 0xFF),
+                ("f32", "promote_low_f32x4", 0x5F),
+            ),
+        ),
+    )
+    for source, operation, subopcode in forms
+}
+
+
 def _float_simd_binary_descriptor(
     shape: str,
     schedule_class: str,
@@ -1670,6 +1702,7 @@ WASM_CORE_SIMD128_DESCRIPTOR_SET = DescriptorSet(
             _integer_simd_extension_descriptor(instruction)
             for instruction in WASM_INTEGER_EXTENSION_INSTRUCTIONS
         ),
+        *WASM_VECTOR_FLOAT_CONVERSIONS.values(),
         *(
             _integer_simd_narrowing_descriptor(instruction)
             for instruction in WASM_INTEGER_NARROWING_INSTRUCTIONS
