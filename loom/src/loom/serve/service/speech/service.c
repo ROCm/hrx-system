@@ -974,11 +974,11 @@ static loom_serve_speech_row_t* loom_serve_speech_free_row(
   return NULL;
 }
 
-static void loom_serve_speech_assign(loom_serve_speech_service_t* service,
-                                     loom_serve_speech_row_t* row,
-                                     loom_serve_speech_pending_t pending) {
-  row->consumer = pending.consumer;
-  row->job = pending.job;
+static void loom_serve_speech_assign(
+    loom_serve_speech_service_t* service, loom_serve_speech_row_t* row,
+    const loom_serve_speech_pending_t* pending) {
+  row->consumer = pending->consumer;
+  row->job = pending->job;
   row->phase = SPEECH_ROW_QUEUED;
   ++service->occupied_count;
 }
@@ -989,10 +989,33 @@ static void loom_serve_speech_fill_rows(loom_serve_speech_service_t* service) {
   loom_serve_speech_row_t* row = NULL;
   while (service->pending_count &&
          (row = loom_serve_speech_free_row(service)) != NULL) {
-    loom_serve_speech_assign(service, row, service->pending[0]);
+    loom_serve_speech_assign(service, row, &service->pending[0]);
     --service->pending_count;
     memmove(service->pending, service->pending + 1,
             service->pending_count * sizeof(*service->pending));
+  }
+}
+
+// Older requests take idle rows first. Only this owner admits work, so
+// the row or pending slot remains available until enqueue or rejection.
+static bool loom_serve_speech_can_admit(loom_serve_speech_service_t* service,
+                                        loom_serve_speech_row_t** out_row) {
+  loom_serve_speech_fill_rows(service);
+  *out_row = loom_serve_speech_free_row(service);
+  return *out_row || service->pending_count < service->options.pending_capacity;
+}
+
+static void loom_serve_speech_enqueue(loom_serve_speech_service_t* service,
+                                      loom_serve_speech_row_t* row,
+                                      loom_serve_speech_pending_t* pending) {
+  if (!pending->job.uploading) {
+    pending->job.statistics.sample_rate = service->generator.format.sample_rate;
+    pending->job.statistics.channels = service->generator.format.channels;
+  }
+  if (row) {
+    loom_serve_speech_assign(service, row, pending);
+  } else {
+    service->pending[service->pending_count++] = *pending;
   }
 }
 
@@ -1004,9 +1027,8 @@ iree_status_t loom_serve_speech_service_try_open(
     return iree_make_status(IREE_STATUS_UNAVAILABLE,
                             "speech service is stopping");
   }
-  loom_serve_speech_fill_rows(service);
-  loom_serve_speech_row_t* row = loom_serve_speech_free_row(service);
-  if (!row && service->pending_count == service->options.pending_capacity) {
+  loom_serve_speech_row_t* row = NULL;
+  if (!loom_serve_speech_can_admit(service, &row)) {
     return iree_ok_status();
   }
   loom_serve_speech_pending_t pending = {0};
@@ -1020,20 +1042,12 @@ iree_status_t loom_serve_speech_service_try_open(
     loom_serve_speech_job_deinitialize(service, &pending.job);
     return status;
   }
-  pending.job = (loom_serve_speech_job_t){
-      .arrival_time = iree_time_now(),
-      .voice = pending.job.voice,
-      .request = *request,
-      .statistics = {.sample_rate = service->generator.format.sample_rate,
-                     .channels = service->generator.format.channels}};
+  pending.job.arrival_time = iree_time_now();
+  pending.job.request = *request;
   *request = (loom_serve_speech_request_t){0};
   pending.job.id = loom_service_telemetry_request_begin(
       &service->telemetry, pending.job.arrival_time);
-  if (row) {
-    loom_serve_speech_assign(service, row, pending);
-  } else {
-    service->pending[service->pending_count++] = pending;
-  }
+  loom_serve_speech_enqueue(service, row, &pending);
   return iree_ok_status();
 }
 
@@ -1046,9 +1060,8 @@ iree_status_t loom_serve_speech_service_try_upload_voice(
     return iree_make_status(IREE_STATUS_UNAVAILABLE,
                             "speech service is stopping");
   }
-  loom_serve_speech_fill_rows(service);
-  loom_serve_speech_row_t* row = loom_serve_speech_free_row(service);
-  if (!row && service->pending_count == service->options.pending_capacity) {
+  loom_serve_speech_row_t* row = NULL;
+  if (!loom_serve_speech_can_admit(service, &row)) {
     return iree_ok_status();
   }
   loom_serve_speech_pending_t pending = {.job = {.uploading = true}};
@@ -1071,11 +1084,7 @@ iree_status_t loom_serve_speech_service_try_upload_voice(
   *request = (loom_serve_speech_voice_request_t){0};
   pending.job.id = loom_service_telemetry_request_begin(
       &service->telemetry, pending.job.arrival_time);
-  if (row) {
-    loom_serve_speech_assign(service, row, pending);
-  } else {
-    service->pending[service->pending_count++] = pending;
-  }
+  loom_serve_speech_enqueue(service, row, &pending);
   return iree_ok_status();
 }
 
@@ -1151,10 +1160,9 @@ static void loom_serve_speech_accept_voice(
     status = loom_serve_speech_voice_http_parse(request, service->options.name,
                                                 service->host_allocator,
                                                 &pending->job.upload);
-    loom_serve_speech_fill_rows(service);
-    loom_serve_speech_row_t* row = loom_serve_speech_free_row(service);
-    if (iree_status_is_ok(status) && !row &&
-        service->pending_count == service->options.pending_capacity) {
+    loom_serve_speech_row_t* row = NULL;
+    if (iree_status_is_ok(status) &&
+        !loom_serve_speech_can_admit(service, &row)) {
       loom_serve_speech_job_deinitialize(service, &pending->job);
       loom_serve_speech_decline(service, claim, &pending->job,
                                 LOOM_SERVE_HTTP_STATUS_SERVICE_UNAVAILABLE,
@@ -1180,11 +1188,7 @@ static void loom_serve_speech_accept_voice(
           service->host_allocator, &pending->consumer);
     }
     if (iree_status_is_ok(status)) {
-      if (row) {
-        loom_serve_speech_assign(service, row, *pending);
-      } else {
-        service->pending[service->pending_count++] = *pending;
-      }
+      loom_serve_speech_enqueue(service, row, pending);
       iree_status_free(status);
       return;
     }
@@ -1260,9 +1264,8 @@ static void loom_serve_speech_accept(void* self, loom_serve_http_claim_t* claim,
                                       LOOM_SERVICE_WORK_DECLINED, status);
     return;
   }
-  loom_serve_speech_fill_rows(service);
-  loom_serve_speech_row_t* row = loom_serve_speech_free_row(service);
-  if (!row && service->pending_count == service->options.pending_capacity) {
+  loom_serve_speech_row_t* row = NULL;
+  if (!loom_serve_speech_can_admit(service, &row)) {
     loom_serve_speech_job_deinitialize(service, &pending.job);
     loom_serve_speech_decline(service, claim, &pending.job,
                               LOOM_SERVE_HTTP_STATUS_SERVICE_UNAVAILABLE,
@@ -1282,13 +1285,7 @@ static void loom_serve_speech_accept(void* self, loom_serve_http_claim_t* claim,
                                       status);
     return;
   }
-  pending.job.statistics.sample_rate = service->generator.format.sample_rate;
-  pending.job.statistics.channels = service->generator.format.channels;
-  if (row) {
-    loom_serve_speech_assign(service, row, pending);
-  } else {
-    service->pending[service->pending_count++] = pending;
-  }
+  loom_serve_speech_enqueue(service, row, &pending);
   iree_status_free(status);
 }
 
