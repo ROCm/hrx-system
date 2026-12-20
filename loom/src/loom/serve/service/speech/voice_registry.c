@@ -134,6 +134,51 @@ iree_status_t loom_serve_speech_voice_registry_capture(
   return iree_ok_status();
 }
 
+iree_status_t loom_serve_speech_voice_registry_capture_all(
+    loom_serve_speech_voice_registry_t* registry,
+    const loom_serve_speech_request_t* request,
+    loom_serve_speech_voice_captures_t* out_captures) {
+  *out_captures = (loom_serve_speech_voice_captures_t){0};
+  const iree_host_size_t count = loom_serve_speech_voice_count(request);
+  if (!registry->release || !count) {
+    return iree_ok_status();
+  }
+  if (count > 1) {
+    IREE_RETURN_IF_ERROR(iree_allocator_malloc_array(
+        registry->host_allocator, count, sizeof(*out_captures->entries),
+        (void**)&out_captures->entries));
+  }
+  out_captures->count = count;
+  loom_serve_speech_voice_t** entries =
+      count == 1 ? &out_captures->single : out_captures->entries;
+  iree_status_t status = iree_ok_status();
+  for (iree_host_size_t i = 0; i < count && iree_status_is_ok(status); ++i) {
+    status = loom_serve_speech_voice_registry_capture(
+        registry, loom_serve_speech_voice_id(request, i), &entries[i]);
+    if (!iree_status_is_ok(status) && count > 1) {
+      status = iree_status_annotate_f(status, "voice at index %zu", i);
+    }
+  }
+  if (!iree_status_is_ok(status)) {
+    loom_serve_speech_voice_registry_release_all(registry, out_captures);
+  }
+  return status;
+}
+
+void loom_serve_speech_voice_registry_release_all(
+    loom_serve_speech_voice_registry_t* registry,
+    loom_serve_speech_voice_captures_t* captures) {
+  if (captures->count == 1) {
+    loom_serve_speech_voice_registry_release(registry, captures->single);
+  } else if (captures->count > 1) {
+    for (iree_host_size_t i = 0; i < captures->count; ++i) {
+      loom_serve_speech_voice_registry_release(registry, captures->entries[i]);
+    }
+    iree_allocator_free(registry->host_allocator, captures->entries);
+  }
+  *captures = (loom_serve_speech_voice_captures_t){0};
+}
+
 static void loom_serve_speech_voice_registry_erase(
     loom_serve_speech_voice_registry_t* registry, iree_host_size_t index) {
   loom_serve_speech_voice_t* voice = registry->names[index];

@@ -191,12 +191,14 @@ static iree_status_t loom_serve_speech_http_encode_events(
     const loom_serve_speech_block_t* block) {
   if (block->frame_count) {
     iree_const_byte_span_t samples = block->samples;
-    iree_string_builder_reset(&consumer->event_storage);
-    IREE_RETURN_IF_ERROR(
-        loom_serve_speech_encode_pcm16(samples, &consumer->event_storage));
-    const iree_string_view_t pcm =
-        iree_string_builder_view(&consumer->event_storage);
-    samples = iree_make_const_byte_span(pcm.data, pcm.size);
+    if (!block->pcm16) {
+      iree_string_builder_reset(&consumer->event_storage);
+      IREE_RETURN_IF_ERROR(
+          loom_serve_speech_encode_pcm16(samples, &consumer->event_storage));
+      const iree_string_view_t pcm =
+          iree_string_builder_view(&consumer->event_storage);
+      samples = iree_make_const_byte_span(pcm.data, pcm.size);
+    }
     IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
         &consumer->response,
         "event: speech.audio.delta\ndata: {\"position\":%" PRIu64
@@ -215,6 +217,15 @@ static iree_status_t loom_serve_speech_http_encode_events(
         &consumer->event_storage,
         "event: speech.audio.done\ndata: {\"frames\":%" PRIu64,
         block->position + block->frame_count));
+    if (block->context_capacity) {
+      IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
+          &consumer->event_storage,
+          ",\"finish_reason\":\"%s\",\"usage\":{\"prompt_positions\":%" PRIu64
+          ",\"generated_positions\":%" PRIu64 ",\"context_capacity\":%" PRIu64
+          "}",
+          block->context_exhausted ? "length" : "stop", block->prompt_positions,
+          block->generated_positions, block->context_capacity));
+    }
     IREE_RETURN_IF_ERROR(
         iree_string_builder_append_cstring(&consumer->event_storage, "}\n\n"));
   }
@@ -234,6 +245,12 @@ static iree_status_t loom_serve_speech_http_encode(
     return loom_serve_speech_http_encode_events(consumer, block);
   }
   consumer->start_ready = block->frame_count || block->complete;
+  if (block->pcm16) {
+    return iree_string_builder_append_string(
+        &consumer->response,
+        iree_make_string_view((const char*)block->samples.data,
+                              block->samples.data_length));
+  }
   return loom_serve_speech_encode_pcm16(block->samples, &consumer->response);
 }
 

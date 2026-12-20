@@ -25,6 +25,10 @@ typedef struct loom_serve_speech_voice_request_t {
   iree_string_builder_t storage;
   // Validated format and borrowed view into storage.
   iree_codec_audio_source_t audio;
+  // Optional UTF-8 words spoken in the recording, in their original order.
+  iree_string_builder_t transcript;
+  // Capture a portable conditioning record in the final upload receipt.
+  bool return_take;
 } loom_serve_speech_voice_request_t;
 
 // Copies caller bytes; success is independent of their lifetime. Failure leaves
@@ -32,6 +36,13 @@ typedef struct loom_serve_speech_voice_request_t {
 iree_status_t loom_serve_speech_voice_request_initialize(
     iree_string_view_t id, iree_string_view_t content_type,
     iree_const_byte_span_t audio, iree_allocator_t host_allocator,
+    loom_serve_speech_voice_request_t* out_request);
+
+// Includes words spoken in the recording, in the original order.
+iree_status_t loom_serve_speech_voice_request_initialize_with_transcript(
+    iree_string_view_t id, iree_string_view_t transcript,
+    iree_string_view_t content_type, iree_const_byte_span_t audio,
+    iree_allocator_t host_allocator,
     loom_serve_speech_voice_request_t* out_request);
 
 // Gathers segmented HTTP form fields directly into the request's final owned
@@ -61,6 +72,10 @@ iree_status_t loom_serve_speech_voice_upload_allocate(
 bool loom_serve_speech_voice_upload_is_complete(
     const loom_serve_speech_voice_upload_t* upload);
 iree_status_t loom_serve_speech_voice_upload_status(
+    const loom_serve_speech_voice_upload_t* upload);
+
+// Optional conditioning bytes owned by a successfully completed receipt.
+iree_const_byte_span_t loom_serve_speech_voice_upload_take(
     const loom_serve_speech_voice_upload_t* upload);
 
 // Consumes the caller handle without waiting. Closing before completion cancels

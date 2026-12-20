@@ -21,6 +21,7 @@
 #include "iree/testing/status_matchers.h"
 #include "loom/runtime/device/device.h"
 #include "loom/runtime/execution/execution.h"
+#include "loom/runtime/parameter/residency.h"
 #include "loom/runtime/telemetry/stream.h"
 #include "loom/runtime/testing/worker_gate.h"
 #include "loom/serve/server/registry.h"
@@ -87,8 +88,16 @@ class SpeechReadinessTest : public ::testing::Test {
     auto* storage_owner = loom_runtime_device_group_pool_at(group_, 0);
     IREE_ASSERT_OK(loom_runtime_device_create_execution(device, storage_owner,
                                                         &execution_));
-    IREE_ASSERT_OK(loom_runtime_execution_reserve_workspace(
-        execution_, frames * format.channels * sizeof(float) * capacity, 16));
+    // Fund the real queue transfers independently of the scripted admission
+    // outcomes. An elastic pool needs physical credit before alloca can run.
+    reservations_.fill(iree_hal_make_pool_reservation_request(
+        frames * format.channels * sizeof(float), 16));
+    IREE_ASSERT_OK(loom_runtime_residency_allocate(
+        loom_runtime_pool_residency_cache(storage_owner), execution_, 0,
+        nullptr, allocator_, &residency_));
+    IREE_ASSERT_OK(loom_runtime_residency_prepare_invocation(
+        residency_, {.count = capacity, .requests = reservations_.data()}));
+    IREE_ASSERT_OK(loom_runtime_residency_acquire_wait(residency_));
     IREE_ASSERT_OK(iree_hal_semaphore_create(
         loom_runtime_device_handle(device), IREE_HAL_QUEUE_FAMILY_AFFINITY_ANY,
         0, IREE_HAL_SEMAPHORE_FLAG_DEFAULT, &gate_));
@@ -238,6 +247,15 @@ class SpeechReadinessTest : public ::testing::Test {
               *out_frontier = {};
               return iree_ok_status();
             },
+        .try_grow =
+            [](void* self, loom_runtime_memory_admission_t* admission) {
+              auto* test = static_cast<SpeechReadinessTest*>(self);
+              ++test->backing_attempts_;
+              *admission = test->batch_.size() > test->backing_members_
+                               ? LOOM_RUNTIME_MEMORY_ADMISSION_CAPACITY
+                               : test->backing_;
+              return iree_ok_status();
+            },
     };
     loom_service_history_mode_t history_mode;
     IREE_ASSERT_OK(loom_service::testing::ConfigureHistory(
@@ -341,14 +359,26 @@ class SpeechReadinessTest : public ::testing::Test {
     if (start) {
       StartRouter();
     } else {
-      actual_.runtime.vtable->set_observer(
-          actual_.runtime.self, {[](void* self) {
-                                   iree_notification_post(
-                                       static_cast<iree_notification_t*>(self),
-                                       IREE_ALL_WAITERS);
-                                 },
-                                 loom_serve_http_server_notification(server_)});
+      SetObserver({[](void* self) {
+                     iree_notification_post(
+                         static_cast<iree_notification_t*>(self),
+                         IREE_ALL_WAITERS);
+                   },
+                   loom_serve_http_server_notification(server_)});
     }
+  }
+
+  // Manual driver turns own the same device publication and service wakeups
+  // as the router. Elastic workspace growth needs both owners to run.
+  void SetObserver(loom_runtime_wake_callback_t wake) {
+    loom_runtime_device_group_set_observer(group_, wake);
+    actual_.runtime.vtable->set_observer(actual_.runtime.self, wake);
+  }
+
+  iree_status_t Advance(loom_runtime_service_flags_t flags, bool* progress) {
+    IREE_RETURN_IF_ERROR(loom_runtime_device_group_advance(group_));
+    return actual_.runtime.vtable->advance(actual_.runtime.self, flags,
+                                           progress);
   }
 
   template <typename Predicate>
@@ -359,8 +389,7 @@ class SpeechReadinessTest : public ::testing::Test {
     while (iree_status_is_ok(status) && !ready()) {
       const auto ticket = iree_notification_prepare_wait(notification);
       bool progress = false;
-      status = actual_.runtime.vtable->advance(actual_.runtime.self, flags,
-                                               &progress);
+      status = Advance(flags, &progress);
       if (ready() || progress || !iree_status_is_ok(status)) {
         iree_notification_cancel_wait(notification);
       } else {
@@ -400,12 +429,12 @@ class SpeechReadinessTest : public ::testing::Test {
     std::array<iree_hal_transfer_region_t, 4> uploads_regions;
     std::array<iree_hal_transfer_operation_t, 4> downloads = {};
     std::array<iree_hal_transfer_region_t, 4> downloads_regions;
-    for (size_t i = 0; i < batch_.size() && iree_status_is_ok(status); ++i) {
+    std::array<iree_hal_buffer_t*, 4> buffers;
+    IREE_RETURN_IF_ERROR(loom_runtime_execution_alloca(
+        execution_, batch_.size(), reservations_.data(), buffers.data()));
+    for (size_t i = 0; i < batch_.size(); ++i) {
       auto& invocation = *batch_[i];
-      const auto reservation =
-          iree_hal_make_pool_reservation_request(invocation.input.size(), 16);
-      status = loom_runtime_execution_alloca(execution_, 1, &reservation,
-                                             &invocation.buffer);
+      invocation.buffer = buffers[i];
       held |= invocation.block == held_block_;
       uploads_regions[i] = iree_hal_transfer_region_t{
           .row_length = invocation.input.size(),
@@ -511,7 +540,7 @@ class SpeechReadinessTest : public ::testing::Test {
           LOOM_RUNTIME_SERVICE_FLAG_STOPPING);
     }
     if (service_) {
-      actual_.runtime.vtable->set_observer(actual_.runtime.self, {});
+      SetObserver({});
     }
     loom_serve_speech_service_free(service_);
     loom_runtime_telemetry_stream_free(history_);
@@ -525,6 +554,7 @@ class SpeechReadinessTest : public ::testing::Test {
     }
     if (execution_) {
       CheckStatus(loom_runtime_execution_drain(execution_));
+      loom_runtime_residency_free(residency_);
       loom_runtime_execution_release(execution_);
     }
     for (auto& invocation : invocations_) {
@@ -535,16 +565,17 @@ class SpeechReadinessTest : public ::testing::Test {
     iree_hal_semaphore_release(gate_);
   }
 
-  std::string Request(uint64_t blocks = 0,
-                      const char* voice = "positive") const {
+  std::string Request(uint64_t blocks = 0, const char* voice = "positive",
+                      const char* format = "pcm") const {
     return std::string(R"({"model":"speech","input":")") +
            std::string(blocks ? blocks : blocks_, 'a') + R"(","voice":")" +
-           voice + R"(","response_format":"pcm"})";
+           voice + R"(","response_format":")" + format + R"("})";
   }
 
   iree_status_t Send(loom_serve::testing::HttpClient* client,
-                     uint64_t blocks = 0, const char* voice = "positive") {
-    const std::string body = Request(blocks, voice);
+                     uint64_t blocks = 0, const char* voice = "positive",
+                     const char* format = "pcm") {
+    const std::string body = Request(blocks, voice, format);
     return http_.Send(
         "POST /v1/audio/speech HTTP/1.1\r\nHost: local\r\n"
         "Content-Type: application/json\r\nContent-Length: " +
@@ -562,7 +593,7 @@ class SpeechReadinessTest : public ::testing::Test {
   }
 
   static void CheckPcm(const std::string& response, size_t frames, int sign = 1,
-                       bool complete = true) {
+                       bool complete = true, size_t channels = 1) {
     ASSERT_EQ(response.find("HTTP/1.1 200"), 0u) << response;
     SpeechHttpResponse parsed;
     IREE_ASSERT_OK(ParseSpeechHttpResponse(response, !complete, &parsed));
@@ -571,7 +602,7 @@ class SpeechReadinessTest : public ::testing::Test {
     EXPECT_NE(parsed.headers.find("\r\nTrailer: Loom-Request-Metrics"),
               std::string::npos);
     EXPECT_EQ(parsed.complete, complete);
-    ASSERT_EQ(parsed.audio.size(), frames * 2);
+    ASSERT_EQ(parsed.audio.size(), frames * channels * 2);
     for (size_t i = 0; i < parsed.audio.size(); i += 2) {
       ASSERT_EQ(iree_unaligned_load_le_u16(parsed.audio.data() + i),
                 static_cast<uint16_t>(sign * 16384));
@@ -621,6 +652,10 @@ class SpeechReadinessTest : public ::testing::Test {
   loom_runtime_device_group_t* group_ = nullptr;
   // Actual queue dependencies and tracked request views.
   loom_runtime_execution_t* execution_ = nullptr;
+  // Transfer storage retained until all accepted work retires.
+  loom_runtime_residency_t* residency_ = nullptr;
+  // The largest funded cohort and the prefix submitted for each real batch.
+  std::array<iree_hal_pool_reservation_request_t, 4> reservations_;
   // Explicit device dependency held by the test's outer client thread.
   iree_hal_semaphore_t* gate_ = nullptr;
   // Outer-thread gate signal/failure has been published once.
@@ -650,6 +685,13 @@ class SpeechReadinessTest : public ::testing::Test {
   // Dependency result changed only between manually driven owner turns.
   loom_runtime_residency_admission_t admission_ =
       LOOM_RUNTIME_RESIDENCY_ADMISSION_ACQUIRED;
+  // Shared pool result observed before accepting numerical work.
+  loom_runtime_memory_admission_t backing_ =
+      LOOM_RUNTIME_MEMORY_ADMISSION_AVAILABLE;
+  // Largest selected cohort with sufficient backing in the test pool.
+  size_t backing_members_ = SIZE_MAX;
+  // Owner attempts to back a prepared cohort before submission.
+  size_t backing_attempts_ = 0;
   // Owner-only admission attempts, including deferred capacity decisions.
   size_t admission_attempts_ = 0;
   // Owner-only completion count, including unchanged readiness frontiers.
@@ -732,8 +774,7 @@ TEST_P(SpeechOutputFailureTest, RetiredFailurePreservesPeersAndRetirement) {
       },
       connections[1], iree_infinite_timeout());
   bool progress = false;
-  IREE_ASSERT_OK(
-      actual_.runtime.vtable->advance(actual_.runtime.self, 0, &progress));
+  IREE_ASSERT_OK(Advance(0, &progress));
   EXPECT_EQ(released_.load(), 0u);
   ReleaseDependency();
   ASSERT_NO_FATAL_FAILURE(AdvanceUntil([&] {
@@ -787,6 +828,95 @@ TEST_P(SpeechOutputFailureTest, FailureBeforeFirstAudioReturnsJson) {
 
 INSTANTIATE_TEST_SUITE_P(SourceAndEncoding, SpeechOutputFailureTest,
                          ::testing::Bool());
+
+TEST_F(SpeechReadinessTest, PendingBackingRetriesWithoutAdvancingSpeech) {
+  ASSERT_NO_FATAL_FAILURE(Initialize(3, 1, UINT64_MAX, 1, 1, false));
+  backing_ = LOOM_RUNTIME_MEMORY_ADMISSION_DEFERRED;
+  loom_serve::testing::HttpClient client;
+  IREE_ASSERT_OK(Send(&client));
+  loom_serve_http_claim_t* connection = nullptr;
+  const loom_serve_http_request_t* request = nullptr;
+  IREE_ASSERT_OK(http_.TakeRequest(client.get(), &connection, &request));
+  actual_.http.accept(actual_.http.self, connection, 0);
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil([&] { return backing_attempts_ != 0; }));
+  bool progress = false;
+  IREE_ASSERT_OK(Advance(0, &progress));
+  EXPECT_FALSE(progress);
+  EXPECT_EQ(submitted_.load(), 0u);
+  backing_ = LOOM_RUNTIME_MEMORY_ADMISSION_AVAILABLE;
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil([&] { return released_.load() == 1; }));
+  std::string response;
+  IREE_ASSERT_OK(http_.Read(client.release(), false, &response));
+  CheckPcm(response, 3);
+}
+
+TEST_F(SpeechReadinessTest, CancellingDeferredBackingDiscardsThePlan) {
+  ASSERT_NO_FATAL_FAILURE(Initialize(3, 1, UINT64_MAX, 1, 1, false));
+  backing_ = LOOM_RUNTIME_MEMORY_ADMISSION_DEFERRED;
+  SpeechStream stream(nullptr, loom_serve_speech_stream_close);
+  IREE_ASSERT_OK(
+      OpenSpeech(service_, IREE_SV("a"), IREE_SV("positive"), 0, &stream));
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil([&] { return backing_attempts_ != 0; }));
+  stream.reset();
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil([&] { return released_.load() == 1; }));
+  EXPECT_EQ(submitted_.load(), 0u);
+  EXPECT_TRUE(batch_.empty());
+  EXPECT_EQ(actual_.telemetry.counters->cancelled, 1u);
+}
+
+TEST_F(SpeechReadinessTest, SplitsAFullCohortWithoutLosingAnySpeech) {
+  constexpr size_t members = 3;
+  ASSERT_NO_FATAL_FAILURE(
+      Initialize(3, 4, UINT64_MAX, members, members, false));
+  backing_members_ = 1;
+  std::array<loom_serve::testing::HttpClient, members> clients;
+  for (auto& client : clients) {
+    IREE_ASSERT_OK(Send(&client, 4));
+    loom_serve_http_claim_t* connection = nullptr;
+    const loom_serve_http_request_t* request = nullptr;
+    IREE_ASSERT_OK(http_.TakeRequest(client.get(), &connection, &request));
+    actual_.http.accept(actual_.http.self, connection, 0);
+  }
+  ASSERT_NO_FATAL_FAILURE(
+      AdvanceUntil([&] { return released_.load() == members; }));
+  EXPECT_GT(backing_attempts_, submitted_.load());
+  EXPECT_EQ(largest_batch_.load(), 1u);
+  for (auto& client : clients) {
+    std::string response;
+    IREE_ASSERT_OK(http_.Read(client.release(), false, &response));
+    CheckPcm(response, 4 * 3);
+  }
+}
+
+TEST_F(SpeechReadinessTest, InsufficientBackingFailsOnlyThatRequest) {
+  ASSERT_NO_FATAL_FAILURE(Initialize(3, 1, UINT64_MAX, 1, 1, false));
+  backing_ = LOOM_RUNTIME_MEMORY_ADMISSION_CAPACITY;
+  for (unsigned request_index = 0; request_index < 2; ++request_index) {
+    loom_serve::testing::HttpClient client;
+    IREE_ASSERT_OK(Send(&client));
+    loom_serve_http_claim_t* connection = nullptr;
+    const loom_serve_http_request_t* request = nullptr;
+    IREE_ASSERT_OK(http_.TakeRequest(client.get(), &connection, &request));
+    actual_.http.accept(actual_.http.self, connection, 0);
+    ASSERT_NO_FATAL_FAILURE(
+        AdvanceUntil([&] { return released_.load() == request_index + 1; }));
+    std::string response;
+    IREE_ASSERT_OK(http_.Read(client.release(), false, &response));
+    if (request_index == 0) {
+      EXPECT_EQ(response.find("HTTP/1.1 503"), 0u) << response;
+      ASSERT_EQ(diagnostics_.size(), 1u);
+      EXPECT_EQ(diagnostics_[0].work, LOOM_SERVICE_WORK_FAILED);
+      EXPECT_EQ(diagnostics_[0].delivery, LOOM_SERVICE_DELIVERY_ACCEPTED);
+      EXPECT_NE(diagnostics_[0].work_status.find(
+                    "available device memory cannot hold the next speech step"),
+                std::string::npos);
+      EXPECT_EQ(submitted_.load(), 0u);
+      backing_ = LOOM_RUNTIME_MEMORY_ADMISSION_AVAILABLE;
+    } else {
+      CheckPcm(response, 3);
+    }
+  }
+}
 
 TEST_F(SpeechReadinessTest,
        PublicationFailureDoesNotStopPeersOrSubsequentRequests) {
@@ -1018,8 +1148,7 @@ TEST_F(SpeechReadinessTest,
   ASSERT_NO_FATAL_FAILURE(
       AdvanceUntil([&] { return admission_attempts_ != 0; }));
   bool progress = false;
-  IREE_ASSERT_OK(
-      actual_.runtime.vtable->advance(actual_.runtime.self, 0, &progress));
+  IREE_ASSERT_OK(Advance(0, &progress));
   EXPECT_FALSE(progress);
   EXPECT_EQ(admission_completions_, 0u);
   ASSERT_EQ(actual_.telemetry.counters->rejected, 0u);
@@ -1058,8 +1187,7 @@ TEST_F(SpeechReadinessTest, NativePressureMovesOnlyAcceptedInput) {
   EXPECT_TRUE(diagnostics_.empty());
   streams[1].reset();
   bool progress = false;
-  IREE_ASSERT_OK(
-      actual_.runtime.vtable->advance(actual_.runtime.self, 0, &progress));
+  IREE_ASSERT_OK(Advance(0, &progress));
   loom_serve_speech_stream_t* stream = nullptr;
   IREE_ASSERT_OK(
       loom_serve_speech_service_try_open(service_, &requests[2], &stream));
@@ -1094,13 +1222,11 @@ TEST_F(SpeechReadinessTest, NativeCancellationRetainsOriginalDeviceCohort) {
   EXPECT_EQ(largest_batch_.load(), 2u);
   first.reset();
   bool progress = false;
-  IREE_ASSERT_OK(
-      actual_.runtime.vtable->advance(actual_.runtime.self, 0, &progress));
+  IREE_ASSERT_OK(Advance(0, &progress));
   EXPECT_TRUE(progress);
   EXPECT_EQ(released_.load(), 0u);
   EXPECT_EQ(actual_.snapshot(actual_.runtime.self).active_requests, 2u);
-  IREE_ASSERT_OK(
-      actual_.runtime.vtable->advance(actual_.runtime.self, 0, &progress));
+  IREE_ASSERT_OK(Advance(0, &progress));
   EXPECT_FALSE(progress);
   ReleaseDependency();
   while (!loom_serve_speech_stream_is_complete(second.get())) {
@@ -1151,8 +1277,7 @@ TEST_F(SpeechReadinessTest, ClosedNativeHandleRetainsAcceptedEncodingStorage) {
   }));
   stream.reset();
   bool progress = false;
-  IREE_ASSERT_OK(actual_.runtime.vtable->advance(
-      actual_.runtime.self, LOOM_RUNTIME_SERVICE_FLAG_STOPPING, &progress));
+  IREE_ASSERT_OK(Advance(LOOM_RUNTIME_SERVICE_FLAG_STOPPING, &progress));
   EXPECT_TRUE(actual_.runtime.vtable->is_pending(actual_.runtime.self));
   EXPECT_EQ(released_.load(), 0u);
   workers.clear();
@@ -1180,7 +1305,7 @@ TEST_P(SpeechHistoryTest, NativeResultRetainsCollectionAndReleaseFailures) {
   ASSERT_FALSE(actual_.runtime.vtable->is_pending(actual_.runtime.self));
   EXPECT_EQ(actual_.telemetry.counters->failed, 1u);
   EXPECT_NE(invocations_[0], nullptr);
-  actual_.runtime.vtable->set_observer(actual_.runtime.self, {});
+  SetObserver({});
   loom_service::testing::CheckHistory(GetParam(), history_,
                                       actual_.telemetry.stream);
   loom_serve_speech_service_free(service_);
@@ -1210,16 +1335,14 @@ TEST_F(SpeechReadinessTest,
       OpenSpeech(service_, IREE_SV("abcd"), IREE_SV("positive"), 0, &stream));
   ASSERT_NO_FATAL_FAILURE(AdvanceUntil([&] { return held_.load(); }));
   bool progress = false;
-  IREE_ASSERT_OK(actual_.runtime.vtable->advance(
-      actual_.runtime.self, LOOM_RUNTIME_SERVICE_FLAG_STOPPING, &progress));
+  IREE_ASSERT_OK(Advance(LOOM_RUNTIME_SERVICE_FLAG_STOPPING, &progress));
   EXPECT_FALSE(loom_serve_speech_stream_is_complete(stream.get()));
   ReleaseDependency(true);
   iree_status_t failure = iree_ok_status();
   auto* notification = loom_serve_http_server_notification(server_);
   while (actual_.runtime.vtable->is_pending(actual_.runtime.self)) {
     const auto ticket = iree_notification_prepare_wait(notification);
-    auto status = actual_.runtime.vtable->advance(
-        actual_.runtime.self, LOOM_RUNTIME_SERVICE_FLAG_STOPPING, &progress);
+    auto status = Advance(LOOM_RUNTIME_SERVICE_FLAG_STOPPING, &progress);
     if (progress || !iree_status_is_ok(status) ||
         !actual_.runtime.vtable->is_pending(actual_.runtime.self)) {
       iree_notification_cancel_wait(notification);
@@ -1233,7 +1356,7 @@ TEST_F(SpeechReadinessTest,
   EXPECT_EQ(released_.load(), 0u);
   EXPECT_NE(invocations_[0], nullptr);
   EXPECT_EQ(actual_.telemetry.counters->failed, 1u);
-  actual_.runtime.vtable->set_observer(actual_.runtime.self, {});
+  SetObserver({});
   loom_serve_speech_service_free(service_);
   service_ = nullptr;
   EXPECT_TRUE(loom_serve_speech_stream_is_complete(stream.get()));
@@ -1269,6 +1392,15 @@ TEST_F(SpeechReadinessTest, NativeGeometryIsIndependentOfHttpPcm) {
   EXPECT_EQ(response.find("HTTP/1.1 400"), 0u);
   EXPECT_NE(response.find("24000 Hz mono"), std::string::npos);
   EXPECT_EQ(submitted_.load(), 1u);
+
+  IREE_ASSERT_OK(Send(&client, 2, "negative", "pcm_native"));
+  IREE_ASSERT_OK(http_.TakeRequest(client.get(), &connection, &request));
+  actual_.http.accept(actual_.http.self, connection, 0);
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil([&] { return released_.load() == 2; }));
+  IREE_ASSERT_OK(http_.Read(client.release(), false, &response));
+  EXPECT_NE(response.find("Content-Type: audio/pcm;rate=48000;channels=2\r\n"),
+            std::string::npos);
+  CheckPcm(response, 2 * 3, -1, true, 2);
 }
 
 TEST_F(SpeechReadinessTest,
@@ -1405,8 +1537,7 @@ TEST_F(SpeechReadinessTest, CancelledBatchMemberRetiresWithOriginalCohort) {
       },
       connections[1], iree_infinite_timeout());
   bool progress = false;
-  IREE_ASSERT_OK(
-      actual_.runtime.vtable->advance(actual_.runtime.self, 0, &progress));
+  IREE_ASSERT_OK(Advance(0, &progress));
   EXPECT_TRUE(progress);
   EXPECT_EQ(released_.load(), 0u);
   EXPECT_EQ(actual_.snapshot(actual_.runtime.self).active_requests, 4u);

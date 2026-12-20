@@ -26,14 +26,24 @@ iree_status_t loom_serve_speech_stream_allocate(
     iree_allocator_t host_allocator, loom_serve_speech_stream_t** out_stream,
     loom_serve_speech_consumer_t** out_consumer);
 
+// The default stream presents F32LE. With native_pcm, source S16LE blocks
+// retain their exact bytes and set pcm16. Geometry is unchanged.
+iree_status_t loom_serve_speech_stream_allocate_profile(
+    loom_serve_speech_format_t format, iree_host_size_t block_capacity,
+    bool native_pcm, iree_allocator_t host_allocator,
+    loom_serve_speech_stream_t** out_stream,
+    loom_serve_speech_consumer_t** out_consumer);
+
 // Immutable output geometry, retained independently of registration lifetime.
 loom_serve_speech_format_t loom_serve_speech_stream_format(
     const loom_serve_speech_stream_t* stream);
 
-// Borrows one copied F32LE waveform block until consume or close. NULL means
-// no block is published. An unread block excludes only this request from new
-// source work; it never retains source feedback or another request's output.
-// A final block can remain readable after its model registration is removed.
+// Borrows one copied waveform block in the chosen encoding until consume or
+// close. NULL means no block is published. An unread block excludes only this
+// request from new source work; it never retains source feedback or another
+// request's output. A requested take is owned with its final block and becomes
+// visible after successful source release. Both can outlive the model
+// registration.
 const loom_serve_speech_block_t* loom_serve_speech_stream_peek(
     const loom_serve_speech_stream_t* stream);
 void loom_serve_speech_stream_consume(loom_serve_speech_stream_t* stream);

@@ -18,6 +18,8 @@ struct loom_serve_speech_stream_t {
   iree_allocator_t host_allocator;
   // Immutable geometry copied from the prepared model.
   loom_serve_speech_format_t format;
+  // The caller accepts samples in their source representation.
+  bool native_pcm;
   // Caller ownership, consumed by close on the serialized owner.
   bool caller_open;
   // Service ownership, consumed by end only after all CPU borrowers retire.
@@ -32,15 +34,16 @@ struct loom_serve_speech_stream_t {
   bool has_statistics;
   // Completed service facts retained independently of final-block consumption.
   loom_serve_speech_request_statistics_t statistics;
-  // CPU-written metadata, exposed only after publication on the owner.
+  // CPU-written metadata with an owned take on requested completion.
   loom_serve_speech_block_t block;
-  // Bounded copied F32 waveform, never a borrowed source allocation.
+  // Bounded copy of the interleaved waveform in the chosen encoding.
   uint8_t* samples;
 };
 
 static void loom_serve_speech_stream_release(
     loom_serve_speech_stream_t* stream) {
   if (!stream->caller_open && !stream->service_open) {
+    iree_allocator_free(stream->host_allocator, (void*)stream->block.take.data);
     iree_status_free(stream->status);
     iree_allocator_free(stream->host_allocator, stream);
   }
@@ -69,19 +72,39 @@ static iree_status_t loom_serve_speech_stream_encode(
     loom_serve_speech_consumer_t* base,
     const loom_serve_speech_block_t* block) {
   loom_serve_speech_stream_t* stream = (loom_serve_speech_stream_t*)base;
-  for (iree_host_size_t i = 0; i < block->samples.data_length;
-       i += sizeof(float)) {
-    if (!isfinite(iree_unaligned_load_le_f32(block->samples.data + i))) {
-      return iree_make_status(IREE_STATUS_DATA_LOSS,
-                              "source produced a nonfinite waveform sample");
+  if (!block->pcm16) {
+    for (iree_host_size_t i = 0; i < block->samples.data_length;
+         i += sizeof(float)) {
+      if (!isfinite(iree_unaligned_load_le_f32(block->samples.data + i))) {
+        return iree_make_status(IREE_STATUS_DATA_LOSS,
+                                "source produced a nonfinite waveform sample");
+      }
     }
   }
-  stream->block = *block;
-  if (block->samples.data_length) {
-    memcpy(stream->samples, block->samples.data, block->samples.data_length);
+  // Only a final block can carry a take. Neither source view survives encode.
+  uint8_t* take = NULL;
+  if (block->take.data_length) {
+    IREE_RETURN_IF_ERROR(iree_allocator_clone(stream->host_allocator,
+                                              block->take, (void**)&take));
   }
-  stream->block.samples =
-      iree_make_const_byte_span(stream->samples, block->samples.data_length);
+  stream->block = *block;
+  stream->block.take = iree_make_const_byte_span(take, block->take.data_length);
+  iree_host_size_t length = block->samples.data_length;
+  if (block->pcm16 && !stream->native_pcm) {
+    // Every S16 sample is exactly representable on the normalized F32 grid.
+    const iree_host_size_t count = length / sizeof(int16_t);
+    for (iree_host_size_t i = 0; i < count; ++i) {
+      const int16_t sample = (int16_t)iree_unaligned_load_le_u16(
+          block->samples.data + i * sizeof(int16_t));
+      iree_unaligned_store_le_f32(stream->samples + i * sizeof(float),
+                                  (float)sample * (1.0f / 32768.0f));
+    }
+    length = count * sizeof(float);
+    stream->block.pcm16 = false;
+  } else if (length) {
+    memcpy(stream->samples, block->samples.data, length);
+  }
+  stream->block.samples = iree_make_const_byte_span(stream->samples, length);
   return iree_ok_status();
 }
 
@@ -89,7 +112,10 @@ static iree_status_t loom_serve_speech_stream_publish(
     loom_serve_speech_consumer_t* base,
     loom_service_publication_t* out_result) {
   loom_serve_speech_stream_t* stream = (loom_serve_speech_stream_t*)base;
-  stream->published = stream->block.frame_count || stream->block.complete;
+  // Source release can still fail. Hold the final block with its take until
+  // end records a successful completion.
+  stream->published = !stream->block.take.data_length &&
+                      (stream->block.frame_count || stream->block.complete);
   *out_result = stream->published ? LOOM_SERVICE_PUBLICATION_MOVED
                                   : LOOM_SERVICE_PUBLICATION_EMPTY;
   return iree_ok_status();
@@ -113,6 +139,9 @@ static iree_status_t loom_serve_speech_stream_end(
   if (work == LOOM_SERVICE_WORK_COMPLETED) {
     stream->statistics = *statistics;
     stream->has_statistics = true;
+    if (stream->block.take.data_length) {
+      stream->published = true;
+    }
   } else if (stream->caller_open) {
     stream->published = false;
     stream->status = iree_status_is_ok(status)
@@ -138,6 +167,15 @@ iree_status_t loom_serve_speech_stream_allocate(
     loom_serve_speech_format_t format, iree_host_size_t block_capacity,
     iree_allocator_t host_allocator, loom_serve_speech_stream_t** out_stream,
     loom_serve_speech_consumer_t** out_consumer) {
+  return loom_serve_speech_stream_allocate_profile(
+      format, block_capacity, false, host_allocator, out_stream, out_consumer);
+}
+
+iree_status_t loom_serve_speech_stream_allocate_profile(
+    loom_serve_speech_format_t format, iree_host_size_t block_capacity,
+    bool native_pcm, iree_allocator_t host_allocator,
+    loom_serve_speech_stream_t** out_stream,
+    loom_serve_speech_consumer_t** out_consumer) {
   *out_stream = NULL;
   *out_consumer = NULL;
   const uint64_t frame_bytes = (uint64_t)format.channels * sizeof(float);
@@ -148,11 +186,11 @@ iree_status_t loom_serve_speech_stream_allocate(
   }
   loom_serve_speech_stream_t* stream = NULL;
   IREE_RETURN_IF_ERROR(iree_allocator_malloc(
-      host_allocator,
-      sizeof(*stream) + block_capacity * format.channels * sizeof(float),
+      host_allocator, sizeof(*stream) + block_capacity * frame_bytes,
       (void**)&stream));
   stream->host_allocator = host_allocator;
   stream->format = format;
+  stream->native_pcm = native_pcm;
   stream->caller_open = true;
   stream->service_open = true;
   stream->samples = (uint8_t*)(stream + 1);

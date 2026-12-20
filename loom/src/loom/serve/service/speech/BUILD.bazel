@@ -38,6 +38,19 @@ loom_cc_test(
 )
 
 loom_cc_library(
+    name = "checkpoint",
+    srcs = ["checkpoint.c"],
+    hdrs = ["checkpoint.h"],
+    deps = [
+        "//loom/src/loom/runtime:wake",
+        "//loom/src/loom/runtime/parameter:residency",
+        "//loom/src/loom/runtime/storage:memory",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/hal",
+    ],
+)
+
+loom_cc_library(
     name = "generator",
     hdrs = ["generator.h"],
     deps = [
@@ -91,6 +104,18 @@ loom_cc_library(
         ":statistics",
         "//loom/src/loom/service:outcome",
         "//runtime/src/iree/base",
+    ],
+)
+
+loom_cc_test(
+    name = "stream_test",
+    srcs = ["stream_test.cc"],
+    deps = [
+        ":stream",
+        "//loom/src/loom/service:outcome",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
     ],
 )
 
@@ -198,6 +223,7 @@ loom_cc_library(
     name = "source_service_tests",
     testonly = True,
     srcs = [
+        "checkpoint_test.cc",
         "readiness_test.cc",
         "service_test.cc",
         "source_service_test.cc",
@@ -213,6 +239,7 @@ loom_cc_library(
     }),
     visibility = ["//visibility:public"],
     deps = [
+        ":checkpoint",
         ":generator",
         ":model",
         ":request",
@@ -319,6 +346,7 @@ loom_cc_library(
     srcs = ["voice_registry.c"],
     hdrs = ["voice_registry.h"],
     deps = [
+        ":request",
         "//runtime/src/iree/base",
     ],
 )
@@ -327,6 +355,7 @@ loom_cc_test(
     name = "voice_registry_test",
     srcs = ["voice_registry_test.cc"],
     deps = [
+        ":request",
         ":voice_registry",
         "//runtime/src/iree/base",
         "//runtime/src/iree/testing:gtest",
@@ -339,6 +368,7 @@ loom_cc_library(
     srcs = ["service.c"],
     hdrs = ["service.h"],
     deps = [
+        ":checkpoint",
         ":consumer",
         ":generator",
         ":http",
