@@ -77,8 +77,8 @@ static inline uint32_t iree_tokenizer_bpe_effective_rank(
   return iree_max(split.left_boundary_rank, split.right_boundary_rank);
 }
 
-// Backtracking covers a window with contiguous reachable tokens. Both
-// offsets fit in 16 bits because backtrack_stack_capacity is at most 4095.
+// A token on the backtracking stack. Spans start after any omitted prefix
+// and fit in 16 bits because backtrack_stack_capacity is at most 4095.
 typedef struct iree_tokenizer_bpe_backtrack_entry_t {
   // Vocabulary token ID.
   int32_t token_id;
@@ -109,6 +109,17 @@ typedef struct iree_tokenizer_bpe_backtrack_tables_t {
 // BPE Model Structure
 //===----------------------------------------------------------------------===//
 
+// How the backtracker can account for an input atom with no literal ID.
+enum iree_tokenizer_bpe_missing_atom_e {
+  // An unknown or fallback symbol may fuse or participate in a merge.
+  IREE_TOKENIZER_BPE_MISSING_EXPLICIT,
+  // Each byte maps to an ID that cannot merge with either neighbor.
+  IREE_TOKENIZER_BPE_MISSING_ISOLATED_BYTES,
+  // No replacement ID exists. The adjacent symbols become neighbors.
+  IREE_TOKENIZER_BPE_MISSING_DROP,
+};
+typedef uint8_t iree_tokenizer_bpe_missing_atom_t;
+
 typedef struct iree_tokenizer_bpe_model_t {
   // Shared model interface, at offset zero.
   iree_tokenizer_model_t base;
@@ -126,9 +137,8 @@ typedef struct iree_tokenizer_bpe_model_t {
   // Configuration flags (see iree_tokenizer_bpe_flag_bits_t).
   iree_tokenizer_bpe_flags_t flags;
 
-  // In character mode every missing atom expands to non-merging byte IDs,
-  // one per input byte, when there is no end-of-word suffix.
-  bool isolated_byte_fallback;
+  // Missing-atom behavior before any end-of-word suffix is applied.
+  iree_tokenizer_bpe_missing_atom_t missing_atom;
 
   // Bits required for a vocabulary ID (1..31). Sizes both the immutable
   // merge partner sets and the per-encoder boundary cache entries.
@@ -202,11 +212,10 @@ typedef struct iree_tokenizer_bpe_state_t {
   // Only those words must be restored to UINT64_MAX before the next search.
   uint64_t backtrack_dirty_mask;
 
-  // Reusable overflow storage owned by workspace_allocator; NULL before growth.
-  void* symbol_storage;
-  // Allocated overflow bytes, retained across segments and resets.
-  iree_host_size_t symbol_storage_size;
-  // Active symbols, borrowing the backtrack slab or symbol_storage.
+  // Symbol capacity owned by workspace_allocator, retained across resets.
+  // Zero when explicit merges borrow the backtracking stack.
+  uint32_t owned_symbol_capacity;
+  // Active symbols followed by space for two merge candidates per symbol.
   iree_tokenizer_bpe_symbol_t* symbols;
 
   // Trailing buffers (accessed via model offsets):
@@ -426,6 +435,8 @@ iree_host_size_t iree_tokenizer_bpe_backtrack_window(
     const iree_tokenizer_bpe_model_t* model, iree_tokenizer_bpe_state_t* state,
     const uint8_t* data, iree_host_size_t size, bool complete);
 
+// Resolves a complete span by merging its surviving initial symbols in rank
+// order. Results remain in the state so they can drain across output calls.
 iree_status_t iree_tokenizer_bpe_encode_symbols(
     const iree_tokenizer_bpe_model_t* model, iree_tokenizer_bpe_state_t* state,
     iree_string_view_t segment);

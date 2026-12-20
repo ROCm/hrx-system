@@ -119,33 +119,41 @@ static void iree_tokenizer_bpe_build_token_history(
   }
 }
 
-// The stack has room for one ID per input byte. ByteLevel can turn one
-// missing byte into two escaped bytes. For character inputs, check that
-// every byte exists and no fallback ID can merge with either neighbor.
-// Borrow the zeroed prefix column as an ID set until we link all prefixes.
-static bool iree_tokenizer_bpe_has_isolated_byte_fallback(
+// Classify missing atoms once. Borrow the zeroed prefix column as a set of
+// fallback IDs until we link all prefixes.
+static iree_tokenizer_bpe_missing_atom_t iree_tokenizer_bpe_classify_missing(
     const iree_tokenizer_bpe_model_t* model, uint32_t* byte_ids) {
-  if (iree_any_bit_set(model->flags,
-                       IREE_TOKENIZER_BPE_FLAG_NO_BYTE_FALLBACK |
-                           IREE_TOKENIZER_BPE_FLAG_BYTE_LEVEL_INPUT)) {
-    return false;
-  }
-  for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(model->byte_fallback_token);
-       ++i) {
-    int32_t id = model->byte_fallback_token[i];
-    if (id < 0) {
-      return false;
+  iree_host_size_t byte_count = 0;
+  if (!iree_any_bit_set(model->flags,
+                        IREE_TOKENIZER_BPE_FLAG_NO_BYTE_FALLBACK)) {
+    for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(model->byte_fallback_token);
+         ++i) {
+      int32_t id = model->byte_fallback_token[i];
+      if (id >= 0) {
+        byte_ids[id] = 1;
+        ++byte_count;
+      }
     }
-    byte_ids[id] = 1;
+  }
+  if (!byte_count && iree_tokenizer_vocab_model_unknown_id(model->vocab) < 0) {
+    return IREE_TOKENIZER_BPE_MISSING_DROP;
+  }
+  // The stack has room for one ID per input byte. ByteLevel can turn one
+  // missing byte into two escaped bytes. In character mode every byte must
+  // exist and no fallback ID may merge with either neighbor.
+  if (byte_count != IREE_ARRAYSIZE(model->byte_fallback_token) ||
+      iree_any_bit_set(model->flags,
+                       IREE_TOKENIZER_BPE_FLAG_BYTE_LEVEL_INPUT)) {
+    return IREE_TOKENIZER_BPE_MISSING_EXPLICIT;
   }
   const iree_host_size_t count = iree_tokenizer_vocab_merge_count(model->vocab);
   for (iree_host_size_t i = 0; i < count; ++i) {
     iree_tokenizer_merge_t rule = model->merge_hash->rules[i];
     if (byte_ids[rule.left_id] || byte_ids[rule.right_id]) {
-      return false;
+      return IREE_TOKENIZER_BPE_MISSING_EXPLICIT;
     }
   }
-  return true;
+  return IREE_TOKENIZER_BPE_MISSING_ISOLATED_BYTES;
 }
 
 iree_status_t iree_tokenizer_bpe_build_backtrack_tables(
@@ -180,7 +188,7 @@ iree_status_t iree_tokenizer_bpe_build_backtrack_tables(
       .next_prefix_match = (uint32_t*)((uint8_t*)slab + prefix_offset),
       .token_reachable = (uint64_t*)((uint8_t*)slab + reachable_offset),
   };
-  model->isolated_byte_fallback = iree_tokenizer_bpe_has_isolated_byte_fallback(
+  model->missing_atom = iree_tokenizer_bpe_classify_missing(
       model, model->backtrack_tables.next_prefix_match);
 
   // Even a spelling with no merged pairs uses at most one atom per byte.

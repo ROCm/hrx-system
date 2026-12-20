@@ -255,20 +255,40 @@ static iree_status_t loom_runtime_input_prefix(
   return status;
 }
 
+// Avoid staging a long suffix when the caller may need only a few IDs. Use
+// the result's byte length (four bytes per ID) as an initial text estimate
+// with the usual streaming window as a floor. The stream still sees all of
+// the text and can grow its workspace for an indivisible segment.
+static iree_host_size_t loom_runtime_input_transform_size(
+    iree_host_size_t largest_gap, iree_host_size_t result_bytes,
+    iree_tokenizer_special_token_flags_t match_flags) {
+  if (!result_bytes) {
+    // Count-only calls pull the entire stream into reusable ID storage.
+    return iree_tokenizer_transform_buffer_recommended_size(largest_gap);
+  }
+  if (result_bytes >= largest_gap ||
+      iree_any_bit_set(match_flags, IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_LSTRIP)) {
+    // Even one left-stripping token may need to retain every preceding space.
+    return iree_tokenizer_transform_buffer_oneshot_size(largest_gap);
+  }
+  const iree_host_size_t prefix =
+      iree_tokenizer_transform_buffer_oneshot_size(result_bytes);
+  const iree_host_size_t streaming =
+      iree_tokenizer_transform_buffer_recommended_size(largest_gap);
+  return prefix ? iree_max(prefix, streaming) : 0;
+}
+
 // Both a bounded prefix and a complete measurement use the same stream,
 // including the source positions of raw tokens deferred across pulls.
 static iree_status_t loom_runtime_input_encode(
     loom_runtime_input_module_t* module, iree_string_view_t text,
     iree_tokenizer_encode_flags_t flags, uint64_t capacity,
-    iree_host_size_t largest_gap, loom_runtime_input_markers_t* markers,
+    iree_host_size_t transform_size, loom_runtime_input_markers_t* markers,
     iree_vm_buffer_t** output, iree_host_size_t* out_count) {
   const bool measuring = capacity == UINT64_MAX;
   iree_host_size_t state_size = 0;
   IREE_RETURN_IF_ERROR(iree_tokenizer_encode_state_calculate_size(
       module->tokenizer, &state_size));
-  const iree_host_size_t transform_size =
-      measuring ? iree_tokenizer_transform_buffer_recommended_size(largest_gap)
-                : iree_tokenizer_transform_buffer_oneshot_size(largest_gap);
   if (!transform_size || state_size > SIZE_MAX - transform_size) {
     return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
                             "prompt tokenizer storage size overflow");
@@ -441,6 +461,8 @@ static iree_status_t loom_runtime_input_module_start(
   const bool marked = params->function_ordinal == INPUT_FUNCTION_ENCODE_MARKED;
   loom_runtime_input_markers_t markers = {0};
   iree_host_size_t largest_gap = text.size;
+  const iree_tokenizer_match_hints_t hints =
+      iree_tokenizer_match_hints(module->tokenizer, flags);
   // One ID per ordinary byte. For text expected to match raw tokens, use
   // the shortest spelling. Only the stream determines the actual count.
   iree_host_size_t estimated_count = text.size;
@@ -448,10 +470,9 @@ static iree_status_t loom_runtime_input_module_start(
     iree_host_size_t marked_bytes = 0;
     IREE_RETURN_IF_ERROR(loom_runtime_input_read_markers(
         call, text, &markers, &marked_bytes, &largest_gap));
-    const iree_host_size_t raw_width =
-        iree_tokenizer_raw_token_size_hint(module->tokenizer, flags);
-    if (raw_width) {
-      estimated_count = text.size - marked_bytes + marked_bytes / raw_width;
+    if (hints.raw_width) {
+      estimated_count =
+          text.size - marked_bytes + marked_bytes / hints.raw_width;
     } else {
       largest_gap = text.size;
     }
@@ -467,17 +488,20 @@ static iree_status_t loom_runtime_input_module_start(
     slots = iree_max(
         1, estimated_count + iree_min(framing, slots - estimated_count));
   }
+  const iree_host_size_t result_bytes = slots * sizeof(int32_t);
   iree_vm_buffer_t* output = NULL;
-  IREE_RETURN_IF_ERROR(iree_vm_buffer_create(slots * sizeof(int32_t),
-                                             iree_alignof(int32_t),
-                                             module->host_allocator, &output));
+  IREE_RETURN_IF_ERROR(iree_vm_buffer_create(
+      result_bytes, iree_alignof(int32_t), module->host_allocator, &output));
   iree_host_size_t count = 0;
   iree_status_t status = iree_ok_status();
   if (capacity) {
     IREE_TRACE_ZONE_BEGIN_NAMED(z_encode, "loom_serve_input_encode");
     IREE_TRACE_ZONE_APPEND_VALUE_I64(z_encode, text.size);
-    status = loom_runtime_input_encode(module, text, flags, capacity,
-                                       largest_gap, &markers, &output, &count);
+    const iree_host_size_t transform_size = loom_runtime_input_transform_size(
+        largest_gap, result_bytes, hints.flags);
+    status =
+        loom_runtime_input_encode(module, text, flags, capacity, transform_size,
+                                  &markers, &output, &count);
     IREE_TRACE_ZONE_END(z_encode);
   }
   if (iree_status_is_ok(status) && marked) {
