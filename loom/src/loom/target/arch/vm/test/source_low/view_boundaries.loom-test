@@ -101,3 +101,44 @@ func.def public @address(%storage: buffer) -> (i64) {
   %bits = buffer.to_address %storage : i64
   func.return %bits : i64
 }
+
+// ====
+
+// RUN: emit source-low target=vm:core output=low
+
+// A VM helper uses one reference class for a caller-owned, constant, or
+// private buffer. The memory space still belongs to each caller's value.
+func.def noinline @read_word(%storage: buffer, %at: offset) -> (i32) {
+  %view = buffer.view %storage[%at] : buffer -> view<1xi32>
+  %word = view.load %view[0] : view<1xi32> -> i32
+  func.return %word : i32
+}
+
+func.def public @read_buffers(%input: buffer, %position: offset) -> (i32, i32, i32) {
+  %input_word = func.call @read_word(%input, %position) : (buffer, offset) -> (i32)
+  %table = buffer.constant align(4) bytes("0100000002000000") : buffer
+  %table_word = func.call @read_word(%table, %position) : (buffer, offset) -> (i32)
+  %length = index.constant 8 : offset
+  %local = buffer.alloca<private> align(4) %length : buffer
+  %cell = buffer.view %local[%position] : buffer -> view<1xi32>
+  view.store %input_word, %cell[0] : i32, view<1xi32>
+  %local_word = func.call @read_word(%local, %position) : (buffer, offset) -> (i32)
+  func.return %input_word, %table_word, %local_word : i32, i32, i32
+}
+
+// ----
+low.func.def noinline target<vm.core> @read_word(%view: reg<vm.ref : buffer>, %at: reg<vm.value : i64>) -> (reg<vm.value : i32>) asm {
+  %word = buffer.load %view, %at, %at, 0, "i32.x1" : reg<vm.value : i32>
+  return %word
+}
+
+low.func.def public target<vm.core> abi(vm_function) @read_buffers(%input: reg<vm.ref : buffer>, %position: reg<vm.value : i64>) -> (reg<vm.value : i32>, reg<vm.value : i32>, reg<vm.value : i32>) asm {
+  %input_word = low.func.call @read_word(%input, %position) : (reg<vm.ref : buffer>, reg<vm.value : i64>) -> (reg<vm.value : i32>)
+  %table = buffer.rodata.load @__low_rodata_d571ac54 : reg<vm.ref : buffer>
+  %table_word = low.func.call @read_word(%table, %position) : (reg<vm.ref : buffer>, reg<vm.value : i64>) -> (reg<vm.value : i32>)
+  %length = constant.i64 8
+  %cell = buffer.allocate %length, 2 : reg<vm.ref : buffer>
+  buffer.store %cell, %position, %position, %input_word, 0, "i32.x1"
+  %local_word = low.func.call @read_word(%cell, %position) : (reg<vm.ref : buffer>, reg<vm.value : i64>) -> (reg<vm.value : i32>)
+  return %input_word, %table_word, %local_word
+}

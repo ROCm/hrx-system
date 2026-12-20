@@ -10,6 +10,7 @@
 
 #include "loom/ir/context.h"
 #include "loom/ops/type_registry.h"
+#include "loom/target/function_version.h"
 #include "loom/util/walk.h"
 
 static bool loom_refine_boundaries_call_kind_participates(
@@ -271,6 +272,11 @@ iree_status_t loom_refine_boundaries_build_graph(
     info->result_count = function.op->result_count;
     const loom_function_version_t* function_version =
         loom_function_version_list_find(function_versions, function);
+    const loom_target_facts_t* target =
+        loom_target_function_version_target_facts(function_version);
+    info->uses_vm_buffer_references =
+        target && target->storage.snapshot.codegen_format ==
+                      LOOM_TARGET_CODEGEN_FORMAT_VM;
     const bool retained_version =
         function_version != NULL &&
         iree_any_bit_set(function_version->flags,
