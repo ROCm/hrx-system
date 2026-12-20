@@ -23,6 +23,12 @@ static inline bool loom_vector_literal_splat_isa(const loom_op_t* op) {
   return loom_vector_splati_isa(op) || loom_vector_splatf_isa(op);
 }
 
+// Projects an in-bounds row-major lane of vector.constanti or vector.constantf
+// in the declared element type, without building a per-lane fact table.
+loom_value_facts_t loom_vector_dense_literal_lane(const loom_op_t* literal,
+                                                  loom_scalar_type_t element,
+                                                  iree_host_size_t lane);
+
 // Preserving the original pieces lets a target fill a matrix operand
 // incrementally. All other users require an ordinary vector payload.
 static inline bool loom_vector_concat_constructs_rhs(
