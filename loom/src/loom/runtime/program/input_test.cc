@@ -23,6 +23,9 @@ IREE_FLAG(string, input_source, "", "Source input capability callers.");
 
 namespace {
 
+constexpr iree_vm_buffer_access_flags_t kReadWrite =
+    IREE_VM_BUFFER_ACCESS_FLAG_READ | IREE_VM_BUFFER_ACCESS_FLAG_WRITE;
+
 class InputTest : public ::testing::TestWithParam<bool> {
  protected:
   // Copied compiler evidence retained beyond individual results.
@@ -77,8 +80,9 @@ class InputTest : public ::testing::TestWithParam<bool> {
   void LoadProgram(const iree_tokenizer_t* capability_tokenizer) {
     IREE_ASSERT_OK(loom_runtime_input_module_create(
         environment, capability_tokenizer, host_allocator, &module));
-    const iree_string_view_t roots[] = {IREE_SVL("tokens"), IREE_SVL("find"),
-                                        IREE_SVL("check"), IREE_SVL("text")};
+    const iree_string_view_t roots[] = {IREE_SVL("tokens"), IREE_SVL("marked"),
+                                        IREE_SVL("find"), IREE_SVL("check"),
+                                        IREE_SVL("text")};
     const loom_runtime_sources_t sources = {.base_directory = IREE_SV(".")};
     IREE_ASSERT_OK(loom_runtime_program_allocate(
         target_environment, environment, &sources,
@@ -93,12 +97,13 @@ class InputTest : public ::testing::TestWithParam<bool> {
     iree_vm_environment_free(environment);
     loomc_target_environment_release(target_environment);
   }
-  iree_vm_variant_t Text(iree_string_view_t text) {
+  iree_vm_variant_t Text(
+      iree_string_view_t text,
+      iree_vm_buffer_access_flags_t access = IREE_VM_BUFFER_ACCESS_FLAG_READ) {
     iree_vm_buffer_t* buffer = nullptr;
-    IREE_CHECK_OK(
-        iree_vm_buffer_clone(IREE_VM_BUFFER_ACCESS_FLAG_READ,
-                             iree_make_const_byte_span(text.data, text.size), 1,
-                             host_allocator, &buffer));
+    IREE_CHECK_OK(iree_vm_buffer_clone(
+        access, iree_make_const_byte_span(text.data, text.size), 1,
+        host_allocator, &buffer));
     return iree_vm_buffer_variant_from_ptr_move(&types, &buffer);
   }
   iree_status_t Invoke(iree_string_view_t entry,
@@ -114,12 +119,14 @@ class InputTest : public ::testing::TestWithParam<bool> {
         module, loom_runtime_program_invocation(program), function, arguments,
         results, out_explained ? out_explained : &ignored);
   }
-  iree_vm_variant_t Tokens(const std::vector<int32_t>& tokens) {
-    std::string bytes(tokens.size() * 4, '\0');
-    for (size_t i = 0; i < tokens.size(); ++i) {
-      iree_unaligned_store_le_u32(bytes.data() + i * 4, tokens[i]);
+  iree_vm_variant_t Words(
+      const std::vector<int32_t>& words,
+      iree_vm_buffer_access_flags_t access = IREE_VM_BUFFER_ACCESS_FLAG_READ) {
+    std::string bytes(words.size() * 4, '\0');
+    for (size_t i = 0; i < words.size(); ++i) {
+      iree_unaligned_store_le_u32(bytes.data() + i * 4, words[i]);
     }
-    return Text(iree_make_string_view(bytes.data(), bytes.size()));
+    return Text(iree_make_string_view(bytes.data(), bytes.size()), access);
   }
   // Allocator for the actual tokenizer, module and VM process.
   const iree_allocator_t host_allocator = iree_allocator_system();
@@ -164,6 +171,110 @@ TEST_P(InputTest, BoundedTokensAndZeroPadding) {
     iree_vm_variant_span_reset(iree_vm_variant_span_from_array(arguments));
     iree_vm_variant_span_reset(iree_vm_variant_span_from_array(results));
   }
+}
+
+TEST_P(InputTest, MarkedRangesSelectOnlyWholeRawMatchesInThePrefix) {
+  // The run of 260 "zz" tokens crosses a measurement pull. The first
+  // copy is literal user text. Select two separate intervals after it.
+  std::string text = "é" + std::string(520, 'z') + "<bos><eos>bzz";
+  uint32_t prefix = GetParam() ? 1 : 0;
+  for (int64_t capacity : {-1, 0, 4, 270}) {
+    SCOPED_TRACE(capacity);
+    iree_vm_variant_t arguments[] = {
+        Text(iree_make_string_view(text.data(), text.size())),
+        iree_vm_variant_from_i32(IREE_TOKENIZER_ENCODE_FLAG_ADD_SPECIAL_TOKENS),
+        iree_vm_variant_from_i64(capacity),
+        Words({5, 0, 2, 6, 3, 1, 7, 4, 2, 8, 6, 516, 9, 522, 10, 10, 533, 2},
+              kReadWrite)};
+    iree_vm_variant_t results[3] = {};
+    IREE_ASSERT_OK(Invoke(IREE_SV("marked"),
+                          iree_vm_variant_span_from_array(arguments),
+                          iree_vm_variant_span_from_array(results)));
+    const bool complete = capacity == -1 || capacity == 270;
+    int64_t count = 0;
+    IREE_ASSERT_OK(iree_vm_i64_from_variant(results[1], &count));
+    EXPECT_EQ(count, complete ? 265 + 2 * prefix : capacity);
+    const uint32_t expected[][3] = {
+        {5, 0, 0},  // Ordinary model token.
+        {6, 0, 0},  // Starts inside a spelling.
+        {7, capacity ? 2 + prefix : 0, capacity ? 1u : 0u},
+        {8, complete ? 3 + prefix : 0, complete ? 258u : 0u},
+        {9, 0, 0},  // Two distinct raw IDs.
+        {10, complete ? 264 + prefix : 0, complete ? 1u : 0u}};
+    iree_vm_buffer_t* markers = nullptr;
+    IREE_ASSERT_OK(
+        iree_vm_buffer_ptr_from_variant_borrowed(&types, results[2], &markers));
+    iree_const_byte_span_t bytes;
+    IREE_ASSERT_OK(
+        iree_vm_buffer_map_read(markers, 0, sizeof(expected), &bytes));
+    const uint8_t* data = bytes.data;
+    for (auto& record : expected) {
+      for (uint32_t word : record) {
+        EXPECT_EQ(iree_unaligned_load_le_u32(data), word);
+        data += 4;
+      }
+    }
+    iree_vm_variant_span_reset(iree_vm_variant_span_from_array(arguments));
+    iree_vm_variant_span_reset(iree_vm_variant_span_from_array(results));
+  }
+}
+
+TEST_P(InputTest, UnmatchedMarkerPreservesWordBoundary) {
+  LoadTokenizer(R"({
+    "model":{"type":"BPE","vocab":{"#":0,"!":1},"merges":[]},
+    "added_tokens":[{"id":2,"content":"##","single_word":true,
+      "lstrip":false,"rstrip":false,"normalized":false,"special":true}]
+  })");
+  // The model drops the unknown letters, but the last one still prevents
+  // a whole-word match. Marking them cannot start a new word at the '#'.
+  std::string text = std::string(2048, 'a') + "##!";
+  iree_vm_variant_t arguments[] = {
+      Text(iree_make_string_view(text.data(), text.size())),
+      iree_vm_variant_from_i32(0), iree_vm_variant_from_i64(1),
+      Words({0, 0, 2048}, kReadWrite)};
+  iree_vm_variant_t results[3] = {};
+  IREE_ASSERT_OK(Invoke(IREE_SV("marked"),
+                        iree_vm_variant_span_from_array(arguments),
+                        iree_vm_variant_span_from_array(results)));
+  iree_vm_buffer_t* ids = nullptr;
+  IREE_ASSERT_OK(
+      iree_vm_buffer_ptr_from_variant_borrowed(&types, results[0], &ids));
+  EXPECT_EQ(iree_unaligned_load_le_u32(iree_vm_buffer_const_data(ids)), 0u);
+  iree_vm_variant_span_reset(iree_vm_variant_span_from_array(arguments));
+  iree_vm_variant_span_reset(iree_vm_variant_span_from_array(results));
+}
+
+TEST_P(InputTest, RejectsInvalidMarkerTablesBeforeEncoding) {
+  auto check = [&](iree_vm_variant_t text, iree_vm_variant_t table,
+                   iree_status_code_t expected) {
+    iree_vm_variant_t arguments[] = {text, iree_vm_variant_from_i32(0),
+                                     iree_vm_variant_from_i64(-1), table};
+    iree_vm_variant_t results[3] = {};
+    IREE_EXPECT_STATUS_IS(
+        expected,
+        Invoke(IREE_SV("marked"), iree_vm_variant_span_from_array(arguments),
+               iree_vm_variant_span_from_array(results)));
+    iree_vm_variant_span_reset(iree_vm_variant_span_from_array(arguments));
+    iree_vm_variant_span_reset(iree_vm_variant_span_from_array(results));
+  };
+  for (const auto& table : {std::vector<int32_t>{0, 0},
+                            {0, 0, 0},
+                            {0, 1, -1},
+                            {0, 0, 2, 1, 1, 2}}) {
+    check(Text(IREE_SV("zzzz")), Words(table, kReadWrite),
+          IREE_STATUS_INVALID_ARGUMENT);
+  }
+  check(Text(IREE_SV("zz")), Words({0, 0, 2}), IREE_STATUS_PERMISSION_DENIED);
+  // Different buffer references can alias the same bytes.
+  auto table = Words({0, 0, 1}, kReadWrite);
+  iree_vm_buffer_t* buffer = nullptr;
+  IREE_ASSERT_OK(
+      iree_vm_buffer_ptr_from_variant_borrowed(&types, table, &buffer));
+  iree_vm_buffer_t* view = nullptr;
+  IREE_ASSERT_OK(iree_vm_buffer_subspan(
+      buffer, 5, 1, IREE_VM_BUFFER_ACCESS_FLAG_READ, host_allocator, &view));
+  check(iree_vm_buffer_variant_from_ptr_move(&types, &view), table,
+        IREE_STATUS_INVALID_ARGUMENT);
 }
 
 TEST_P(InputTest, PrefixesAndMeasurementMatchCompleteTokenizer) {
@@ -432,7 +543,7 @@ TEST_P(InputTest, CompleteDecodePreservesUnicodeAndResetsLeadingSpace) {
          ++capacity) {
       SCOPED_TRACE(::testing::Message()
                    << "text=" << test.text << " capacity=" << capacity);
-      iree_vm_variant_t arguments[] = {Tokens(test.tokens),
+      iree_vm_variant_t arguments[] = {Words(test.tokens),
                                        iree_vm_variant_from_i32(test.flags),
                                        iree_vm_variant_from_i64(capacity)};
       iree_vm_variant_t results[2] = {};
@@ -467,7 +578,7 @@ TEST_P(InputTest, CompleteDecodePreservesUnicodeAndResetsLeadingSpace) {
 
 TEST_P(InputTest, DecodeRejectsMissingIdsAndMalformedArguments) {
   for (int32_t id : {-1, 9, 11, 0}) {
-    iree_vm_variant_t arguments[] = {Tokens({id}), iree_vm_variant_from_i32(0),
+    iree_vm_variant_t arguments[] = {Words({id}), iree_vm_variant_from_i32(0),
                                      iree_vm_variant_from_i64(4)};
     iree_vm_variant_t results[2] = {};
     bool explained = true;
@@ -480,10 +591,9 @@ TEST_P(InputTest, DecodeRejectsMissingIdsAndMalformedArguments) {
     iree_vm_variant_span_reset(iree_vm_variant_span_from_array(results));
   }
   for (int i = 0; i < 3; ++i) {
-    iree_vm_variant_t arguments[] = {
-        i == 0 ? Text(IREE_SV("abc")) : Tokens({0}),
-        iree_vm_variant_from_i32(i == 1 ? 2 : 0),
-        iree_vm_variant_from_i64(i == 2 ? -1 : 4)};
+    iree_vm_variant_t arguments[] = {i == 0 ? Text(IREE_SV("abc")) : Words({0}),
+                                     iree_vm_variant_from_i32(i == 1 ? 2 : 0),
+                                     iree_vm_variant_from_i64(i == 2 ? -1 : 4)};
     iree_vm_variant_t results[2] = {};
     IREE_EXPECT_STATUS_IS(
         i == 2 ? IREE_STATUS_OUT_OF_RANGE : IREE_STATUS_INVALID_ARGUMENT,
@@ -500,7 +610,7 @@ TEST_P(InputTest, DecodeWithoutTokenizerDoesNotDisableInputValidation) {
   iree_vm_module_release(module);
   module = nullptr;
   LoadProgram(nullptr);
-  iree_vm_variant_t arguments[] = {Tokens({0}), iree_vm_variant_from_i32(0),
+  iree_vm_variant_t arguments[] = {Words({0}), iree_vm_variant_from_i32(0),
                                    iree_vm_variant_from_i64(4)};
   iree_vm_variant_t results[2] = {};
   IREE_EXPECT_STATUS_IS(

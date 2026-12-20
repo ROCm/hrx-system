@@ -21,6 +21,8 @@ extern "C" {
 //   require(i32 condition, buffer diagnostic)
 //   encode(buffer text, i32 flags, i64 capacity)
 //       -> (buffer little_endian_ids, i64 count)
+//   encode_marked(buffer text, i32 flags, i64 capacity, buffer markers)
+//       -> (buffer little_endian_ids, i64 count)
 //   decode(buffer little_endian_ids, i32 flags, i64 byte_capacity)
 //       -> (buffer text, i64 byte_length)
 //   lookup(buffer token) -> i32 id
@@ -36,6 +38,16 @@ extern "C" {
 // no result channel in this ID-only capability. Other flag bits are rejected.
 // A caller requiring the entire text requests one more ID than its limit and
 // rejects a returned count above that limit instead of accepting truncation.
+//
+// encode_marked performs the same encoding and translates a read/write
+// table disjoint from the text. Each little-endian u32 (tag, start, length)
+// triple selects a nonempty input byte range, ordered and non-overlapping.
+// On success start and length are output token positions and counts. Each
+// range must cover whole, consecutive pre-normalization matches of the same
+// ID and byte width. A partial, missing, or truncated match yields (tag, 0,
+// 0). Tags are opaque. The returned count must fit u32. The table is only
+// usable on success. Measurement resolves markers without retaining IDs.
+//
 // decode consumes every ID and returns a zero-padded byte_capacity buffer with
 // its live UTF-8 byte length. Insufficient capacity fails with
 // RESOURCE_EXHAUSTED; it never returns partial text. Flags use
@@ -47,8 +59,8 @@ extern "C" {
 // require propagates INVALID_ARGUMENT with the source diagnostic when condition
 // is zero. The environment and optional tokenizer are borrowed for the module
 // lifetime. A NULL tokenizer supports cold input validation only;
-// encode/decode/lookup then fail with FAILED_PRECONDITION. No request bytes are
-// retained after a call. On failure *out_module is NULL.
+// encoding, decoding, and lookup then fail with FAILED_PRECONDITION. No
+// request bytes are retained after a call. On failure *out_module is NULL.
 iree_status_t loom_runtime_input_module_create(
     iree_vm_environment_t* environment, const iree_tokenizer_t* tokenizer,
     iree_allocator_t host_allocator, iree_vm_module_t** out_module);

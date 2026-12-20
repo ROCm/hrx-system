@@ -434,8 +434,7 @@ iree_status_t iree_tokenizer_special_tokens_builder_build(
         iree_min(out_special_tokens->min_length, length);
     out_special_tokens->max_length =
         iree_max(out_special_tokens->max_length, length);
-    out_special_tokens->has_lstrip |= iree_any_bit_set(
-        entry->flags, IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_LSTRIP);
+    out_special_tokens->combined_flags |= entry->flags;
     out_special_tokens->ids[i] = entry->id;
     out_special_tokens->flags[i] = entry->flags;
     out_special_tokens->bstring_offsets[i] = offset;

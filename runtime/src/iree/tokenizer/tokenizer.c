@@ -118,6 +118,17 @@ struct iree_tokenizer_encode_state_t {
   // no-ops (either ADD_SPECIAL_TOKENS not set or template has no tokens).
   iree_tokenizer_postprocessor_encode_state_t postprocessor;
 
+  // Optional notification after the preceding text has drained.
+  iree_tokenizer_raw_token_callback_fn_t raw_token_callback;
+  // Borrowed by the callback until reset or deinitialization.
+  void* raw_token_user_data;
+  // End of the offered input during a feed, or of accepted input between feeds.
+  uint64_t input_end;
+  // Output position at the start of the current feed or finalize call.
+  uint64_t output_begin;
+  // Original position of the pending spelling, before its bytes are consumed.
+  uint64_t pending_byte_offset;
+
   // Deferred pre-normalization special token emission.
   //
   // When a special token is matched but the pipeline still has content
@@ -630,6 +641,7 @@ static iree_status_t iree_tokenizer_encode_state_reset_internal(
   }
 
   state->raw_prefix = iree_string_view_empty();
+  state->raw_token_callback = NULL;
 
   if (!iree_all_bits_set(
           reset_flags,
@@ -894,6 +906,15 @@ iree_status_t iree_tokenizer_encode_state_calculate_size(
                                             NULL, NULL);
 }
 
+bool iree_tokenizer_can_size_by_raw_token_gaps(
+    const iree_tokenizer_t* tokenizer, iree_tokenizer_encode_flags_t flags) {
+  return !iree_any_bit_set(
+             flags, IREE_TOKENIZER_ENCODE_FLAG_NO_SPECIAL_TOKEN_MATCHING) &&
+         !iree_tokenizer_special_tokens_is_empty(&tokenizer->special_tokens) &&
+         !tokenizer->special_tokens.combined_flags &&
+         !tokenizer->special_tokens_post_norm.combined_flags;
+}
+
 iree_status_t iree_tokenizer_encode_state_initialize(
     const iree_tokenizer_t* tokenizer, iree_byte_span_t state_storage,
     iree_byte_span_t transform_buffer,
@@ -1002,6 +1023,15 @@ iree_status_t iree_tokenizer_encode_state_reset(
     iree_tokenizer_encode_state_t* state, iree_tokenizer_encode_flags_t flags) {
   return iree_tokenizer_encode_state_reset_internal(
       state, flags, IREE_TOKENIZER_ENCODE_STATE_RESET_FLAG_NONE);
+}
+
+void iree_tokenizer_encode_state_observe_raw_tokens(
+    iree_tokenizer_encode_state_t* state,
+    iree_tokenizer_raw_token_callback_fn_t callback, void* user_data) {
+  state->raw_token_callback = callback;
+  state->raw_token_user_data = user_data;
+  state->input_end = 0;
+  state->output_begin = 0;
 }
 
 // Returns true while the preceding span still needs to drain or close.
@@ -1277,6 +1307,16 @@ static bool iree_tokenizer_try_emit_pending_special_token(
           : iree_string_view_empty();
   iree_host_size_t count = iree_tokenizer_emit_added_tokens(
       state, tokens->ids[index], spelling, suffix, output, *total_tokens);
+  if (state->raw_token_callback) {
+    const iree_tokenizer_raw_token_run_t run = {
+        .byte_offset = state->pending_byte_offset,
+        .token_offset = state->output_begin + *total_tokens,
+        .count = count,
+        .byte_length = (uint32_t)spelling.size,
+        .id = tokens->ids[index],
+    };
+    state->raw_token_callback(state->raw_token_user_data, &run);
+  }
   if (count > 1) {
     *chunk =
         iree_string_view_remove_prefix(*chunk, (count - 1) * spelling.size);
@@ -1379,7 +1419,9 @@ static void iree_tokenizer_consume_raw(iree_tokenizer_encode_state_t* state,
 static iree_host_size_t iree_tokenizer_encode_state_take_prefix(
     iree_tokenizer_encode_state_t* state, iree_string_view_t text) {
   const iree_tokenizer_t* tokenizer = state->tokenizer;
-  if (!state->piece && tokenizer->special_tokens_post_norm.has_lstrip &&
+  if (!state->piece &&
+      iree_any_bit_set(tokenizer->special_tokens_post_norm.combined_flags,
+                       IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_LSTRIP) &&
       !iree_any_bit_set(state->flags,
                         IREE_TOKENIZER_ENCODE_FLAG_NO_SPECIAL_TOKEN_MATCHING)) {
     // A later normalized token can still remove trailing whitespace. With
@@ -1670,7 +1712,9 @@ static iree_status_t iree_tokenizer_encode_state_pump(
     iree_tokenizer_special_token_match_t match =
         iree_tokenizer_special_tokens_find(tokens, window, raw_complete);
     ordinary_length = match.offset;
-    if (ordinary_length > 0 && tokens->has_lstrip) {
+    if (ordinary_length > 0 &&
+        iree_any_bit_set(tokens->combined_flags,
+                         IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_LSTRIP)) {
       ordinary_length = iree_tokenizer_raw_lstrip_prefix(
           tokens, raw, write_space, raw_complete, &window, &match);
     }
@@ -1704,6 +1748,11 @@ static iree_status_t iree_tokenizer_encode_state_pump(
           consumed = retained + iree_tokenizer_whitespace_end(
                                     *chunk, consumed - retained, chunk->size);
         }
+      }
+      if (state->raw_token_callback) {
+        // A previous feed may already have accepted part of this spelling.
+        state->pending_byte_offset = state->input_end - chunk->size -
+                                     state->raw_prefix.size + match.offset;
       }
       iree_tokenizer_consume_raw(state, chunk, consumed);
       state->first_consumed_by_special_token |= state->write_position == 0;
@@ -1811,6 +1860,9 @@ iree_status_t iree_tokenizer_encode_state_feed(
   }
 
   iree_host_size_t original_chunk_size = chunk.size;
+  if (state->raw_token_callback) {
+    state->input_end += chunk.size;
+  }
   iree_host_size_t total_tokens = 0;
 
   // Emit prefix special tokens before any model tokens.
@@ -1826,6 +1878,10 @@ iree_status_t iree_tokenizer_encode_state_feed(
   }
 
   *out_bytes_consumed = original_chunk_size - chunk.size;
+  if (state->raw_token_callback) {
+    state->input_end -= chunk.size;
+    state->output_begin += total_tokens;
+  }
   *out_token_count = total_tokens;
   return status;
 }
@@ -1917,6 +1973,9 @@ static iree_status_t iree_tokenizer_encode_state_finalize_internal(
         state->phase = IREE_TOKENIZER_ENCODE_PHASE_DONE;
       }
     }
+  }
+  if (state->raw_token_callback) {
+    state->output_begin += total_tokens;
   }
   *out_token_count = total_tokens;
   return status;

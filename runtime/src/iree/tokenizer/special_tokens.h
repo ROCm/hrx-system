@@ -58,8 +58,8 @@ typedef struct iree_tokenizer_special_tokens_t {
   uint16_t bucket_count;
   // Byte to search for with memchr in a single-root table.
   uint8_t first_byte;
-  // Whether a match can affect text before the start of its spelling.
-  bool has_lstrip;
+  // Union of the matching policies in this table.
+  iree_tokenizer_special_token_flags_t combined_flags;
 
   // Single allocation for the tree and token data. NULL for an empty table.
   void* slab;

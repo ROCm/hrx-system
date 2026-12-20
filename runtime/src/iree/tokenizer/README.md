@@ -492,6 +492,14 @@ spans. In the ByteLevel example `x<|endoftext|>y`, the model sees `x`
 and `y` at `[0, 1)` and `[1, 2)`. The correct IDs alone cannot tell a
 caller where to highlight those tokens in the source.
 
+To locate **raw added tokens** such as media placeholders, install
+`iree_tokenizer_encode_state_observe_raw_tokens` before feeding the stream.
+The callback reports the original spelling's byte offset and the position
+of its emitted ID. Adjacent copies can arrive together. In the example
+above, the callback locates `<|endoftext|>` at byte 1 even when a feed ends
+inside its spelling. It needs no offset array and leaves tokenization
+unchanged.
+
 ### Regex Engine
 
 The regex compiler serves Hugging Face Split and Replace as well as custom
