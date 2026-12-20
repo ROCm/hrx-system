@@ -45,3 +45,19 @@ func.def @validate(%valid: i1) -> (i32) {
   }
   func.return %cause : i32
 }
+
+// ====
+
+// RUN: pass lower-error-codes
+
+func.def @check(%cause: error) -> (i1, error) {
+  %ok = error.compare.none %cause : error
+  func.return %ok, %cause : i1, error
+}
+
+// ----
+func.def @check(%cause: i32) -> (i1, i32) {
+  %4 = scalar.constant 0 : i32
+  %ok = scalar.cmpi eq, %cause, %4 : i32
+  func.return %ok, %cause : i1, i32
+}

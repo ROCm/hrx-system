@@ -78,3 +78,29 @@ func.def public @compare_origins() -> (error, error, i32) {
   %code = scalar.constant 3 : i32 loc("caller.loom":4:3)
   func.return %cause, %local, %code : error, error, i32 loc("caller.loom":5:3)
 } loc("caller.loom":1:1)
+
+// ====
+
+// RUN: pass canonicalize,dce
+
+// Testing a required cause folds, but requiring it still has an effect.
+func.def @test_absence(%incoming: error) -> (i1, i1, i1, i1) {
+  %none = error.none : error
+  %empty = error.compare.none %none : error
+  %missing = error.constant<not_found> : error
+  %absent = error.compare.none %missing : error
+  %dynamic = error.compare.none %incoming : error
+  %checked = error.require %incoming : error
+  %required = error.compare.none %checked : error
+  func.return %empty, %absent, %dynamic, %required : i1, i1, i1, i1
+}
+
+// ----
+func.def @test_absence(%incoming: error) -> (i1, i1, i1, i1) {
+  %empty = scalar.constant true : i1
+  %absent = scalar.constant false : i1
+  %dynamic = error.compare.none %incoming : error
+  %checked = error.require %incoming : error
+  %required = scalar.constant false : i1
+  func.return %empty, %absent, %dynamic, %required : i1, i1, i1, i1
+}

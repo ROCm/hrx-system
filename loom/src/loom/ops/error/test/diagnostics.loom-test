@@ -94,3 +94,12 @@ func.def @numeric_code() {
   %cause = error.constant<3> : error
   func.return
 }
+
+// ====
+
+// RUN: verify
+func.def @test_code(%code: i32) -> (i1) {
+  // ERROR@+1: TYPE/003
+  %ok = error.compare.none %code : i32
+  func.return %ok : i1
+}

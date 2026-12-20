@@ -43,6 +43,8 @@ static bool loom_print_format_element_covers_attr(
       return element->data == attr_index;
     case LOOM_FORMAT_KIND_ALIGNED_REFS:
       return element->data == attr_index;
+    case LOOM_FORMAT_KIND_RESULT_TYPE_LIST:
+      return loom_signature_flags_attr_index(vtable) == attr_index;
     case LOOM_FORMAT_KIND_FUNC_ARGS:
       return (vtable->func_like &&
               vtable->func_like->signature_flags_attr_index == attr_index) ||

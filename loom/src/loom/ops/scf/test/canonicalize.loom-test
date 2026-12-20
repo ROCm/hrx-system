@@ -999,8 +999,8 @@ func.def @if_factors_common_side_effecting_tail(%cond: i1, %pool: pool, %a: i32,
 
 // ----
 func.def @if_factors_common_side_effecting_tail(%cond: i1, %pool: pool, %a: i32, %b: i32) -> (i32) {
-  %12 = scf.select %cond, %a, %b : i32
-  %result = test.mutate_resource %pool, %12 : pool, i32 -> i32
+  %11 = scf.select %cond, %a, %b : i32
+  %result = test.mutate_resource %pool, %11 : pool, i32 -> i32
   func.return %result : i32
 }
 
@@ -1212,8 +1212,8 @@ func.def @if_factors_vector_insert_payload(%cond: i1, %a: i32, %b: i32, %dest: v
 
 // ----
 func.def @if_factors_vector_insert_payload(%cond: i1, %a: i32, %b: i32, %dest: vector<8xi32>, %index: index) -> (vector<8xi32>) {
-  %14 = scf.select %cond, %a, %b : i32
-  %result = vector.insert %14 into %dest[%index] : i32, vector<8xi32>
+  %13 = scf.select %cond, %a, %b : i32
+  %result = vector.insert %13 into %dest[%index] : i32, vector<8xi32>
   func.return %result : vector<8xi32>
 }
 
@@ -1382,8 +1382,8 @@ func.def @if_forwards_one_of_two_results(%cond: i1, %a: f32, %b: f32) -> (f32, f
 
 // ----
 func.def @if_forwards_one_of_two_results(%cond: i1, %a: f32, %b: f32) -> (f32, f32) {
-  %14 = scf.select %cond, %a, %b : f32
-  %selected = scalar.addf %14, %b : f32
+  %12 = scf.select %cond, %a, %b : f32
+  %selected = scalar.addf %12, %b : f32
   func.return %a, %selected : f32, f32
 }
 

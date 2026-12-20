@@ -6,8 +6,9 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from loom.builder import ValueRef
+from loom.builder import TiedResultSpec, ValueRef
 from loom.builders import DialectBuilder
+from loom.ir import Type
 
 class ErrorBuilder(DialectBuilder):
     def none(
@@ -42,6 +43,34 @@ class ErrorBuilder(DialectBuilder):
         *,
         first: ValueRef,
         second: ValueRef,
+        name: str | None = ...,
+        names: Sequence[str] | None = ...,
+        result_names: Sequence[str] | None = ...,
+        location_id: int | None = ...,
+    ) -> ValueRef: ...
+    def poison(
+        self,
+        *,
+        cause: ValueRef,
+        results: list[Type | TiedResultSpec],
+        name: str | None = ...,
+        names: Sequence[str] | None = ...,
+        result_names: Sequence[str] | None = ...,
+        location_id: int | None = ...,
+    ) -> list[ValueRef]: ...
+    def require(
+        self,
+        *,
+        cause: ValueRef,
+        name: str | None = ...,
+        names: Sequence[str] | None = ...,
+        result_names: Sequence[str] | None = ...,
+        location_id: int | None = ...,
+    ) -> ValueRef: ...
+    def compare_none(
+        self,
+        *,
+        cause: ValueRef,
         name: str | None = ...,
         names: Sequence[str] | None = ...,
         result_names: Sequence[str] | None = ...,

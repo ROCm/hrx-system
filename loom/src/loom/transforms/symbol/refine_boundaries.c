@@ -17,6 +17,7 @@
 #include "loom/ir/facts.h"
 #include "loom/ir/module.h"
 #include "loom/ir/type_refinement.h"
+#include "loom/ops/callable_effects.h"
 #include "loom/ops/op_defs.h"
 #include "loom/ops/signature_flags.h"
 #include "loom/ops/special_values.h"
@@ -1205,7 +1206,12 @@ static iree_status_t loom_refine_boundaries_collect_return(
   iree_host_size_t count = operands.count < function->result_count
                                ? operands.count
                                : function->result_count;
+  const uint16_t raised = loom_callable_return_only_raised(
+      collect->graph->module, function->function, op);
   for (iree_host_size_t i = 0; i < count; ++i) {
+    if (raised != UINT16_MAX && i != raised) {
+      continue;
+    }
     int32_t argument_index = loom_refine_boundaries_find_argument_index(
         function, operands.values[i]);
     loom_refine_boundaries_join_forward_index(

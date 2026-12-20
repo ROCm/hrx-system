@@ -974,17 +974,6 @@ static iree_status_t loom_scf_if_fold_exact_boolean_yields(
   return iree_ok_status();
 }
 
-static bool loom_scf_value_has_no_uses(const loom_module_t* module,
-                                       loom_value_id_t value_id) {
-  if (value_id == LOOM_VALUE_ID_INVALID || value_id >= module->values.count) {
-    return false;
-  }
-  const loom_value_t* value = loom_module_value(module, value_id);
-  return loom_value_has_no_uses(value) &&
-         !loom_value_has_attribute_uses(value) &&
-         !loom_module_value_has_type_uses(module, value_id);
-}
-
 static iree_status_t loom_scf_if_erase_if_effect_free_resultless(
     loom_op_t* op, loom_rewriter_t* rewriter, bool* out_erased) {
   *out_erased = false;
@@ -1000,144 +989,68 @@ static iree_status_t loom_scf_if_erase_if_effect_free_resultless(
   return iree_ok_status();
 }
 
-static iree_status_t loom_scf_if_compact_results(loom_op_t* op,
-                                                 loom_rewriter_t* rewriter) {
-  if (op->result_count == 0 || op->tied_result_count != 0) {
+// Only yields contribute to these result tuples. Early returns and throws
+// keep their own operands, and finally has no results or hidden arguments.
+static iree_status_t loom_scf_compact_yields(loom_op_t* op,
+                                             loom_rewriter_t* rewriter,
+                                             loom_region_t* first,
+                                             loom_region_t* second) {
+  if (!op->result_count || op->tied_result_count) {
     return iree_ok_status();
   }
-
-  loom_op_t* then_yield =
-      loom_scf_region_terminator(loom_scf_if_then_region(op));
-  loom_region_t* else_region = loom_scf_if_else_region(op);
-  if (!else_region) {
-    return iree_ok_status();
-  }
-  loom_op_t* else_yield = loom_scf_region_terminator(else_region);
-  if (!then_yield || !else_yield) {
-    return iree_ok_status();
-  }
-
-  loom_value_slice_t then_values = loom_scf_yield_values(then_yield);
-  loom_value_slice_t else_values = loom_scf_yield_values(else_yield);
-  if (then_values.count != op->result_count ||
-      else_values.count != op->result_count) {
-    return iree_ok_status();
-  }
-
-  const loom_value_id_t* old_results = loom_op_const_results(op);
-  bool* forwarded_results = NULL;
-  bool* dropped_results = NULL;
-  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
-      rewriter->arena, op->result_count, sizeof(*forwarded_results),
-      (void**)&forwarded_results));
-  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
-      rewriter->arena, op->result_count, sizeof(*dropped_results),
-      (void**)&dropped_results));
-  uint16_t dropped_count = 0;
-  for (uint16_t i = 0; i < op->result_count; ++i) {
-    forwarded_results[i] = then_values.values[i] == else_values.values[i];
-    dropped_results[i] =
-        forwarded_results[i] ||
-        loom_scf_value_has_no_uses(rewriter->module, old_results[i]);
-    if (dropped_results[i]) {
-      ++dropped_count;
-    }
-  }
-  if (dropped_count == 0) {
-    return iree_ok_status();
-  }
-
-  loom_value_id_t* replacements = NULL;
-  IREE_RETURN_IF_ERROR(
-      iree_arena_allocate_array(rewriter->arena, op->result_count,
-                                sizeof(*replacements), (void**)&replacements));
-
-  if (dropped_count == op->result_count &&
-      loom_scf_if_regions_are_discardable(op)) {
+  loom_op_t* exits[] = {loom_scf_region_terminator(first),
+                        loom_scf_region_terminator(second)};
+  // A value visible to both arms already dominates the enclosing operation.
+  if (exits[0] && exits[1]) {
     for (uint16_t i = 0; i < op->result_count; ++i) {
-      replacements[i] =
-          forwarded_results[i] ? then_values.values[i] : old_results[i];
+      const loom_value_id_t value = loom_op_const_operands(exits[0])[i];
+      if (value != loom_op_const_operands(exits[1])[i]) {
+        continue;
+      }
+      IREE_RETURN_IF_ERROR(loom_rewriter_replace_all_uses_with(
+          rewriter, loom_op_const_results(op)[i], value));
     }
-    IREE_RETURN_IF_ERROR(loom_rewriter_replace_all_uses_and_erase(
-        rewriter, op, replacements, op->result_count));
+  }
+  const bool* remove = NULL;
+  IREE_RETURN_IF_ERROR(
+      loom_rewriter_prune_unused_results(rewriter, op, &remove));
+  if (!remove) {
     return iree_ok_status();
   }
-
-  uint16_t kept_count = (uint16_t)(op->result_count - dropped_count);
-  loom_type_t* kept_result_types = NULL;
-  loom_value_id_t* kept_then_values = NULL;
-  loom_value_id_t* kept_else_values = NULL;
-  if (kept_count > 0) {
-    IREE_RETURN_IF_ERROR(iree_arena_allocate_array(rewriter->arena, kept_count,
-                                                   sizeof(*kept_result_types),
-                                                   (void**)&kept_result_types));
-    IREE_RETURN_IF_ERROR(iree_arena_allocate_array(rewriter->arena, kept_count,
-                                                   sizeof(*kept_then_values),
-                                                   (void**)&kept_then_values));
-    IREE_RETURN_IF_ERROR(iree_arena_allocate_array(rewriter->arena, kept_count,
-                                                   sizeof(*kept_else_values),
-                                                   (void**)&kept_else_values));
+  if (!op->result_count && loom_scf_if_isa(op) &&
+      loom_scf_if_regions_are_discardable(op)) {
+    return loom_rewriter_erase(rewriter, op);
   }
-
-  uint16_t kept_ordinal = 0;
-  for (uint16_t i = 0; i < op->result_count; ++i) {
-    if (dropped_results[i]) {
+  loom_value_id_t* kept = NULL;
+  if (op->result_count) {
+    IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+        rewriter->arena, op->result_count, sizeof(*kept), (void**)&kept));
+  }
+  for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(exits); ++i) {
+    loom_op_t* exit = exits[i];
+    if (!exit) {
       continue;
     }
-    kept_result_types[kept_ordinal] =
-        loom_module_value_type(rewriter->module, old_results[i]);
-    kept_then_values[kept_ordinal] = then_values.values[i];
-    kept_else_values[kept_ordinal] = else_values.values[i];
-    ++kept_ordinal;
-  }
-
-  loom_builder_set_before(&rewriter->builder, op);
-  loom_value_id_t value_checkpoint = loom_rewriter_value_checkpoint(rewriter);
-  loom_op_t* new_if = NULL;
-  IREE_RETURN_IF_ERROR(loom_scf_if_build(
-      &rewriter->builder, LOOM_SCF_IF_BUILD_FLAG_HAS_ELSE_REGION,
-      loom_scf_if_condition(op), kept_result_types, kept_count,
-      /*tied_results=*/NULL, /*tied_result_count=*/0, op->location, &new_if));
-
-  loom_region_t* new_then_region = loom_scf_if_then_region(new_if);
-  loom_builder_ip_t saved_ip =
-      loom_builder_enter_region(&rewriter->builder, new_if, new_then_region);
-  loom_op_t* new_then_yield = NULL;
-  IREE_RETURN_IF_ERROR(loom_scf_yield_build(&rewriter->builder,
-                                            kept_then_values, kept_count,
-                                            op->location, &new_then_yield));
-  loom_builder_restore(&rewriter->builder, saved_ip);
-
-  loom_region_t* new_else_region = loom_scf_if_else_region(new_if);
-  saved_ip =
-      loom_builder_enter_region(&rewriter->builder, new_if, new_else_region);
-  loom_op_t* new_else_yield = NULL;
-  IREE_RETURN_IF_ERROR(loom_scf_yield_build(&rewriter->builder,
-                                            kept_else_values, kept_count,
-                                            op->location, &new_else_yield));
-  loom_builder_restore(&rewriter->builder, saved_ip);
-
-  IREE_RETURN_IF_ERROR(loom_rewriter_move_block_prefix_before(
-      rewriter, then_yield, new_then_yield));
-  IREE_RETURN_IF_ERROR(loom_rewriter_move_block_prefix_before(
-      rewriter, else_yield, new_else_yield));
-
-  kept_ordinal = 0;
-  loom_value_slice_t new_results = loom_scf_if_results(new_if);
-  for (uint16_t i = 0; i < op->result_count; ++i) {
-    if (!dropped_results[i]) {
-      replacements[i] = new_results.values[kept_ordinal++];
-    } else if (forwarded_results[i]) {
-      replacements[i] = then_values.values[i];
-    } else {
-      replacements[i] = old_results[i];
+    uint16_t count = 0;
+    for (uint16_t j = 0; j < exit->operand_count; ++j) {
+      if (!remove[j]) {
+        kept[count++] = loom_op_const_operands(exit)[j];
+      }
     }
+    loom_builder_set_before(&rewriter->builder, exit);
+    loom_op_t* yield = NULL;
+    IREE_RETURN_IF_ERROR(loom_scf_yield_build(&rewriter->builder, kept, count,
+                                              exit->location, &yield));
+    IREE_RETURN_IF_ERROR(loom_rewriter_erase(rewriter, exit));
   }
-  IREE_RETURN_IF_ERROR(loom_rewriter_preserve_result_names_on_new_values(
-      rewriter, op, replacements, op->result_count, value_checkpoint));
-  IREE_RETURN_IF_ERROR(loom_rewriter_replace_all_uses_and_erase(
-      rewriter, op, replacements, op->result_count));
+  loom_builder_set_before(&rewriter->builder, op);
   return iree_ok_status();
+}
+
+iree_status_t loom_scf_try_canonicalize(loom_op_t* op,
+                                        loom_rewriter_t* rewriter) {
+  return loom_scf_compact_yields(op, rewriter, loom_scf_try_body(op),
+                                 loom_scf_try_handler(op));
 }
 
 static iree_status_t loom_scf_if_build_select(loom_op_t* op, loom_type_t type,
@@ -1512,7 +1425,8 @@ iree_status_t loom_scf_if_canonicalize(loom_op_t* op,
   if (erased) {
     return iree_ok_status();
   }
-  IREE_RETURN_IF_ERROR(loom_scf_if_compact_results(op, rewriter));
+  IREE_RETURN_IF_ERROR(loom_scf_compact_yields(
+      op, rewriter, loom_scf_if_then_region(op), loom_scf_if_else_region(op)));
   if (iree_any_bit_set(op->flags, LOOM_OP_FLAG_DEAD)) {
     return iree_ok_status();
   }

@@ -117,9 +117,9 @@ func.def public @branch_mutation(%choose: i1, %input: buffer, %input_byte_offset
   %slice_lower$34 = scalar.constant 0 : i32
   %slice_stride$35 = scalar.constant 1 : i32
   %slice_stride$41 = scalar.constant 2 : i32
-  %slice_lower$62 = scf.select %choose, %slice_stride$35, %slice_lower$34 : i32
-  %slice_stride$63 = scf.select %choose, %slice_stride$35, %slice_stride$41 : i32
-  %43, %44 = func.call pure @Slice__operator_call_value(%input, %input_byte_offset, %slice_lower$62, %slice_stride$63, %slice_stride$41) : (buffer, index, i32, i32, i32) -> (buffer, index)
+  %slice_lower$60 = scf.select %choose, %slice_stride$35, %slice_lower$34 : i32
+  %slice_stride$61 = scf.select %choose, %slice_stride$35, %slice_stride$41 : i32
+  %43, %44 = func.call pure @Slice__operator_call_value(%input, %input_byte_offset, %slice_lower$60, %slice_stride$61, %slice_stride$41) : (buffer, index, i32, i32, i32) -> (buffer, index)
   %45 = buffer.view %43[%44] : buffer -> view<1xf64>
   %46 = view.load<root_in_bounds|type_disjoint> %45[0] : view<1xf64> -> f64
   func.return %46 : f64
@@ -130,8 +130,8 @@ func.def @Slice__operator_call_value(%this_pointer: buffer, %this_pointer_byte_o
   %55 = scalar.muli %54, %this_stride : i32
   %56 = index.cast %55 : i32 to index
   %57 = index.constant 8 : index
-  %64 = index.madd %56, %57, %this_pointer_byte_offset : index
-  func.return %this_pointer, %64 : buffer, index
+  %62 = index.madd %56, %57, %this_pointer_byte_offset : index
+  func.return %this_pointer, %62 : buffer, index
 }
 
 // ====

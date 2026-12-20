@@ -30,8 +30,8 @@ func.def @guarded_accumulators(%initial: vector<4xf32>, %bias: vector<4xf32>, %i
   %initial_slot_3 = vector.extract %initial[3] : vector<4xf32> -> f32
   %result_slot_2 = scf.for %i = [%begin to %end step %step](%bank_slot_2 = %initial_slot_2 : f32) -> (f32) {
     %sum = scalar.addf %bank_slot_2, %increment : f32
-    %37 = scf.select %active, %sum, %bank_slot_2 : f32
-    scf.yield %37 : f32
+    %36 = scf.select %active, %sum, %bank_slot_2 : f32
+    scf.yield %36 : f32
   }
   %result = vector.from_elements %initial_slot_0, %initial_slot_1, %result_slot_2, %initial_slot_3 : vector<4xf32>
   %shifted = vector.addf %result, %bias : vector<4xf32>

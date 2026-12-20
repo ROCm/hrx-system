@@ -231,6 +231,19 @@ TEST_F(LinkFuncContractTest, ThrowsMustMatchEvenWhenTheBodyCannotRaise) {
   }
 }
 
+TEST_F(LinkFuncContractTest, RaisedResultRequiresExactRoleAndPosition) {
+  EXPECT_EQ(Check(IREE_SV("raise_read"), IREE_SV("raise_first")).kind,
+            LOOM_LINK_FUNC_CONTRACT_MISMATCH_NONE);
+  for (const auto& mismatch :
+       {Check(IREE_SV("ordinary_errors"), IREE_SV("raise_first")),
+        Check(IREE_SV("raise_read"), IREE_SV("ordinary_errors")),
+        Check(IREE_SV("raise_first"), IREE_SV("raise_second"))}) {
+    EXPECT_EQ(mismatch.kind, LOOM_LINK_FUNC_CONTRACT_MISMATCH_FIELD);
+    EXPECT_TRUE(
+        iree_string_view_equal(mismatch.field_name, IREE_SV("raised result")));
+  }
+}
+
 TEST_F(LinkFuncContractTest, ReadonlyRequirementAcceptsPureProvider) {
   const loom_link_func_contract_mismatch_t mismatch =
       Check(IREE_SV("readonly_source"), IREE_SV("pure_selected"));

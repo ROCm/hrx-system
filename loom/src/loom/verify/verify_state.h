@@ -12,6 +12,7 @@
 #include "loom/ir/context.h"
 #include "loom/ir/module.h"
 #include "loom/ops/special_values.h"
+#include "loom/util/cfg_dominance.h"
 #include "loom/verify/verify.h"
 #include "loom/verify/verify_consumption.h"
 
@@ -106,6 +107,9 @@ typedef struct loom_verify_region_scope_t {
   // Template expansion only accepts a direct body return.
   uint8_t in_template : 1;
 
+  // A caller or poison producer has fields whose availability needs proof.
+  uint8_t has_outcomes : 1;
+
   // A finally clause may raise but cannot replace the pending return.
   uint8_t in_finally : 1;
 
@@ -160,8 +164,16 @@ typedef struct loom_verify_state_t {
   // Functions awaiting access-bound checks after structural verification.
   struct loom_verify_argument_access_t* argument_access;
 
-  // Shared proof for potentially escaping sites and owner returns that
-  // a raising cleanup can redirect.
+  // Verification of explicit outcomes uses the existing structural walk.
+  struct {
+    // Only recorded calls and poison producers can guard ordinary results.
+    struct loom_outcome_source_t* sources;
+    // Region edges and dominance borrowed until verification completes.
+    struct loom_outcome_cfg_t* cfgs;
+  } outcomes;
+
+  // Shared proof for potentially escaping sites, explicit outcomes, and
+  // owner returns that a raising cleanup can redirect.
   struct {
     // Selected definitions, in verification order.
     loom_symbol_id_t* roots;
@@ -254,6 +266,18 @@ static inline iree_host_size_t loom_bitset_word_count(
     iree_host_size_t bit_count) {
   return bit_count > 0 ? (bit_count + 63) / 64 : 0;
 }
+
+// Records a producer, using UINT16_MAX for the inactive tuple of a poison op.
+iree_status_t loom_verify_record_outcome(loom_verify_state_t* state,
+                                         const loom_op_t* op, uint16_t raised);
+
+// Retains the structural walk's CFG only where guarded fields are in scope.
+iree_status_t loom_verify_record_outcome_cfg(
+    loom_verify_state_t* state, const loom_cfg_graph_t* graph,
+    const loom_cfg_dominance_t* dominance);
+
+// Checks observation and forwarding using structurally verified SSA uses.
+iree_status_t loom_verify_outcomes(loom_verify_state_t* state);
 
 // Includes the enclosing definition in the verifier's shared escape proof.
 iree_status_t loom_verify_require_error_flow(loom_verify_state_t* state,

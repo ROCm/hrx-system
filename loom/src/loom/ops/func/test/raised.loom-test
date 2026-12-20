@@ -1,0 +1,112 @@
+// RUN: roundtrip
+
+// The call carries only the result roles. The declaration also promises
+// shallow read access. Both errors have the same type.
+func.decl import("reader") @read(%source: buffer {access = read}) -> (error, error {role = raised}, i32)
+
+func.def @forward(%input: buffer) -> (error {role = raised}, i32, error) {
+  %note, %raised, %count = func.call @read(%input) : (buffer) -> (error, error {role = raised}, i32)
+  func.return %raised, %count, %note : error, i32, error
+}
+
+// ====
+
+// RUN: verify
+
+// ERROR@+1: STRUCTURE/072 "may designate only one raised result"
+func.decl @multiple() -> (error {role = raised}, error {role = raised})
+
+// ERROR@+1: STRUCTURE/072 "requires an error for the raised result"
+func.decl @integer() -> (i32 {role = raised})
+
+// ERROR@+1: STRUCTURE/072 "cannot combine throws with an explicit raised result"
+func.decl throws @mixed() -> (error {role = raised})
+
+// ====
+
+// RUN: verify
+
+func.decl @read() -> (error, error {role = raised})
+func.def @observe() {
+  // ERROR@+1: STRUCTURE/072 "must match the declared raised result"
+  %value, %cause = func.call @read() : () -> (error, error)
+  // ERROR@+1: STRUCTURE/072 "must match the declared raised result"
+  %other, %wrong = func.call @read() : () -> (error {role = raised}, error)
+  func.return
+}
+
+// ====
+
+// RUN: verify
+
+func.decl throws @implicit()
+func.def @mixed() -> (error {role = raised}) {
+  // ERROR@+1: STRUCTURE/072 "can raise implicitly"
+  func.call @implicit() : ()
+  %ok = error.none : error
+  func.return %ok : error
+}
+
+// ====
+
+// RUN: pass refine-boundaries
+
+// Propagate caller demand into a private signature. The only live result
+// starts in the middle, after an ordinary error, and moves to the front.
+func.decl import("reader") @read(%input: buffer) -> (error, error {role = raised}, i32)
+
+func.def noinline @forward(%unused: i32, %input: buffer) -> (error, error {role = raised}, i32) {
+  %data, %cause, %count = func.call @read(%input) : (buffer) -> (error, error {role = raised}, i32)
+  func.return %data, %cause, %count : error, error, i32
+}
+
+func.def public @observe(%unused: i32, %input: buffer) -> (error) {
+  %data, %cause, %count = func.call @forward(%unused, %input) : (i32, buffer) -> (error, error {role = raised}, i32)
+  func.return %cause : error
+}
+
+// ----
+func.decl import("reader") @read(%input: buffer) -> (error, error {role = raised}, i32)
+
+func.def noinline @forward(%input: buffer) -> (error {role = raised}) {
+  %data, %cause, %count = func.call @read(%input) : (buffer) -> (error, error {role = raised}, i32)
+  func.return %cause : error
+}
+
+func.def public @observe(%unused: i32, %input: buffer) -> (error) {
+  %cause = func.call @forward(%input) : (buffer) -> (error {role = raised})
+  func.return %cause : error
+}
+
+// ====
+
+// RUN: pass specialize-target-callgraph,project-boundary-representations
+
+// One view expands into a buffer and a byte offset before the two errors.
+test.target<low_core> @cpu
+
+func.def noinline @slice(%buffer: buffer, %start: offset, %note: error) -> (view<4xi32>, error {role = raised}, error) {
+  %view = buffer.view %buffer[%start] : buffer -> view<4xi32>
+  %ok = error.none : error
+  func.return %view, %ok, %note : view<4xi32>, error, error
+}
+
+func.def public target(@cpu) @forward(%buffer: buffer, %start: offset, %note: error) -> (error {role = raised}, error) {
+  %view, %raised, %problem = func.call @slice(%buffer, %start, %note) : (buffer, offset, error) -> (view<4xi32>, error {role = raised}, error)
+  func.return %raised, %problem : error, error
+}
+
+// ----
+test.target<low_core> @cpu
+
+func.def noinline @slice(%buffer: buffer, %start: offset, %note: error) -> (buffer, offset, error {role = raised}, error) {
+  %view = buffer.view %buffer[%start] : buffer -> view<4xi32>
+  %ok = error.none : error
+  func.return %buffer, %start, %ok, %note : buffer, offset, error, error
+}
+
+func.def public target(@cpu) @forward(%buffer: buffer, %start: offset, %note: error) -> (error {role = raised}, error) {
+  %view_root, %view_offset, %raised, %problem = func.call @slice(%buffer, %start, %note) : (buffer, offset, error) -> (buffer, offset, error {role = raised}, error)
+  %view = buffer.view %view_root[%view_offset] : buffer -> view<4xi32>
+  func.return %raised, %problem : error, error
+}

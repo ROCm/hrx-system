@@ -1136,6 +1136,43 @@ iree_status_t loom_rewriter_remove_blocks(loom_rewriter_t* rewriter,
   return iree_ok_status();
 }
 
+iree_status_t loom_rewriter_prune_unused_results(loom_rewriter_t* rewriter,
+                                                 loom_op_t* op,
+                                                 const bool** out_removed) {
+  bool* remove = NULL;
+  for (uint16_t i = 0; i < op->result_count; ++i) {
+    const loom_value_id_t value = loom_op_const_results(op)[i];
+    if (loom_module_value_has_uses(rewriter->module, value)) {
+      continue;
+    }
+    if (!remove) {
+      IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+          rewriter->arena, op->result_count, sizeof(*remove), (void**)&remove));
+      memset(remove, 0, sizeof(*remove) * op->result_count);
+    }
+    remove[i] = true;
+    IREE_RETURN_IF_ERROR(loom_rewriter_add_type_ref_providers_to_worklist(
+        rewriter, value, loom_module_value_type(rewriter->module, value)));
+    if (rewriter->fact_table) {
+      loom_value_fact_table_erase_identity_value(rewriter->fact_table, value);
+      loom_value_fact_table_invalidate_vector_partition_value(
+          rewriter->fact_table, value);
+    }
+  }
+  if (out_removed) {
+    *out_removed = remove;
+  }
+  if (!remove) {
+    return iree_ok_status();
+  }
+  uint16_t removed = 0;
+  IREE_RETURN_IF_ERROR(loom_op_remove_results(rewriter->module, op, remove,
+                                              rewriter->arena, &removed));
+  rewriter->flags |= LOOM_REWRITER_FLAG_CHANGED;
+  // A dropped view may have been the last type use of a sibling extent.
+  return loom_rewriter_add_to_worklist(rewriter, op);
+}
+
 iree_status_t loom_rewriter_remove_block_args(loom_rewriter_t* rewriter,
                                               loom_block_t* block,
                                               const bool* remove_args,

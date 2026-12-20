@@ -484,7 +484,7 @@ kernel.def target(@target) @unordered_subgroup() {
   kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
   %25 = index.constant 1 : index
   %26 = index.cmp eq, %10, %25 : index
-  %40 = scf.if %26 -> (i64) {
+  %28 = scf.if %26 -> (i64) {
     %29 = view.load %23[%4] : view<1xi64> -> i64
     %30 = scalar.addi %29, %value : i64
     view.store %30, %23[%4] : i64, view<1xi64>
@@ -500,7 +500,7 @@ kernel.def target(@target) @unordered_subgroup() {
     view.store %36, %23[%4] : i64, view<1xi64>
     scf.yield %35 : i64
   } else {
-    scf.yield %40 : i64
+    scf.yield %28 : i64
   }
   kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
   test.use %prefix : i64
@@ -641,12 +641,12 @@ kernel.def target(@target) @logical_reductions() {
   %6 = index.constant 0 : index
   %9 = kernel.workitem.id<x> : index
   %11 = index.constant 4 : index
-  %120 = index.constant 2 : index
-  %121 = index.shrui %9, %120 : index
-  %118 = index.constant 3 : index
-  %119 = index.andi %9, %118 : index
-  %15 = index.cmp eq, %119, %6 : index
-  %17 = index.cmp eq, %119, %118 : index
+  %114 = index.constant 2 : index
+  %115 = index.shrui %9, %114 : index
+  %112 = index.constant 3 : index
+  %113 = index.andi %9, %112 : index
+  %15 = index.cmp eq, %113, %6 : index
+  %17 = index.cmp eq, %113, %112 : index
   %18 = index.cmp eq, %9, %11 : index
   %19 = scalar.ori %17, %18 : i1
   %20 = index.constant 1 : index
@@ -655,43 +655,43 @@ kernel.def target(@target) @logical_reductions() {
   %23 = index.constant 0 : offset
   %24 = buffer.view %22[%23] : buffer -> view<2xi64>
   scf.if %15 {
-    view.store %value, %24[%121] : i64, view<2xi64>
+    view.store %value, %24[%115] : i64, view<2xi64>
   }
   kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
-  %26 = index.cmp eq, %119, %20 : index
-  %117 = scf.if %26 -> (i64) {
-    %29 = view.load %24[%121] : view<2xi64> -> i64
+  %26 = index.cmp eq, %113, %20 : index
+  %27 = scf.if %26 -> (i64) {
+    %29 = view.load %24[%115] : view<2xi64> -> i64
     %30 = scalar.addi %29, %value : i64
-    view.store %30, %24[%121] : i64, view<2xi64>
+    view.store %30, %24[%115] : i64, view<2xi64>
     scf.yield %30 : i64
   } else {
     scf.yield %value : i64
   }
   kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
-  %32 = index.cmp eq, %119, %120 : index
-  %116 = scf.if %32 -> (i64) {
-    %35 = view.load %24[%121] : view<2xi64> -> i64
+  %32 = index.cmp eq, %113, %114 : index
+  %33 = scf.if %32 -> (i64) {
+    %35 = view.load %24[%115] : view<2xi64> -> i64
     %36 = scalar.addi %35, %value : i64
-    view.store %36, %24[%121] : i64, view<2xi64>
+    view.store %36, %24[%115] : i64, view<2xi64>
     scf.yield %36 : i64
   } else {
-    scf.yield %117 : i64
+    scf.yield %27 : i64
   }
   kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
-  %115 = scf.if %17 -> (i64) {
-    %41 = view.load %24[%121] : view<2xi64> -> i64
+  %39 = scf.if %17 -> (i64) {
+    %41 = view.load %24[%115] : view<2xi64> -> i64
     %42 = scalar.addi %41, %value : i64
-    view.store %42, %24[%121] : i64, view<2xi64>
+    view.store %42, %24[%115] : i64, view<2xi64>
     scf.yield %42 : i64
   } else {
-    scf.yield %116 : i64
+    scf.yield %33 : i64
   }
   kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
-  %45 = index.cmp ne, %121, %6 : index
+  %45 = index.cmp ne, %115, %6 : index
   %46 = scalar.andi %45, %19 : i1
   scf.if %46 {
     %53 = view.load %24[%6] : view<2xi64> -> i64
-    %54 = scalar.addi %53, %115 : i64
+    %54 = scalar.addi %53, %39 : i64
     view.store %54, %24[%20] : i64, view<2xi64>
   } else {
   }
@@ -703,46 +703,46 @@ kernel.def target(@target) @logical_reductions() {
   %59 = buffer.view %57[%23] : buffer -> view<2xi8>
   scf.if %15 {
     %60 = scalar.extui %predicate : i1 to i8
-    view.store %60, %59[%121] : i8, view<2xi8>
+    view.store %60, %59[%115] : i8, view<2xi8>
   }
   kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
-  %112 = scf.if %26 -> (i1) {
-    %65 = view.load %59[%121] : view<2xi8> -> i8
+  %63 = scf.if %26 -> (i1) {
+    %65 = view.load %59[%115] : view<2xi8> -> i8
     %66 = scalar.trunci %65 : i8 to i1
     %67 = scalar.xori %66, %predicate : i1
     %68 = scalar.extui %67 : i1 to i8
-    view.store %68, %59[%121] : i8, view<2xi8>
+    view.store %68, %59[%115] : i8, view<2xi8>
     scf.yield %67 : i1
   } else {
     scf.yield %predicate : i1
   }
   kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
-  %111 = scf.if %32 -> (i1) {
-    %73 = view.load %59[%121] : view<2xi8> -> i8
+  %71 = scf.if %32 -> (i1) {
+    %73 = view.load %59[%115] : view<2xi8> -> i8
     %74 = scalar.trunci %73 : i8 to i1
     %75 = scalar.xori %74, %predicate : i1
     %76 = scalar.extui %75 : i1 to i8
-    view.store %76, %59[%121] : i8, view<2xi8>
+    view.store %76, %59[%115] : i8, view<2xi8>
     scf.yield %75 : i1
   } else {
-    scf.yield %112 : i1
+    scf.yield %63 : i1
   }
   kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
-  %110 = scf.if %17 -> (i1) {
-    %81 = view.load %59[%121] : view<2xi8> -> i8
+  %79 = scf.if %17 -> (i1) {
+    %81 = view.load %59[%115] : view<2xi8> -> i8
     %82 = scalar.trunci %81 : i8 to i1
     %83 = scalar.xori %82, %predicate : i1
     %84 = scalar.extui %83 : i1 to i8
-    view.store %84, %59[%121] : i8, view<2xi8>
+    view.store %84, %59[%115] : i8, view<2xi8>
     scf.yield %83 : i1
   } else {
-    scf.yield %111 : i1
+    scf.yield %71 : i1
   }
   kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
   scf.if %46 {
     %95 = view.load %59[%6] : view<2xi8> -> i8
     %96 = scalar.trunci %95 : i8 to i1
-    %97 = scalar.xori %96, %110 : i1
+    %97 = scalar.xori %96, %79 : i1
     %98 = scalar.extui %97 : i1 to i8
     view.store %98, %59[%20] : i8, view<2xi8>
   } else {
@@ -820,7 +820,7 @@ kernel.def target(@target) @dense_unordered() {
   kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
   %23 = index.constant 1 : index
   %24 = index.cmp eq, %7, %23 : index
-  %38 = scf.if %24 -> (i64) {
+  %26 = scf.if %24 -> (i64) {
     %27 = view.load %22[%4] : view<1xi64> -> i64
     %28 = scalar.addi %27, %value : i64
     view.store %28, %22[%4] : i64, view<1xi64>
@@ -837,7 +837,7 @@ kernel.def target(@target) @dense_unordered() {
     view.store %34, %22[%4] : i64, view<1xi64>
     scf.yield %34 : i64
   } else {
-    scf.yield %38 : i64
+    scf.yield %26 : i64
   }
   kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
   test.use %prefix : i64
@@ -970,13 +970,13 @@ kernel.def target(@target) @stream_components() {
   %25 = index.constant 4 : index
   %prefix = scf.for %26 = [%4 to %24 step %25](%27 = %value : vector<8xi32>) -> (vector<8xi32>) {
     %29 = vector.slice %value[%26] : vector<8xi32> -> vector<4xi32>
-    %82 = vector.splati 0 : vector<4xi32>
+    %81 = vector.splati 0 : vector<4xi32>
     scf.if %14 {
       vector.store %29, %23[%4] : vector<4xi32>, view<4xi32>
     }
     kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
     %35 = index.cmp eq, %10, %9 : index
-    %81 = scf.if %35 -> (vector<4xi32>) {
+    %37 = scf.if %35 -> (vector<4xi32>) {
       %40 = vector.load %23[%4] : view<4xi32> -> vector<4xi32>
       %60 = vector.extract %40[0] : vector<4xi32> -> i32
       %61 = vector.extract %29[0] : vector<4xi32> -> i32
@@ -997,19 +997,19 @@ kernel.def target(@target) @stream_components() {
       vector.store %76, %23[%4] : vector<4xi32>, view<4xi32>
       scf.yield %40 : vector<4xi32>
     } else {
-      scf.yield %82 : vector<4xi32>
+      scf.yield %81 : vector<4xi32>
     }
     kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
-    %44 = vector.extract %81[0] : vector<4xi32> -> i32
+    %44 = vector.extract %37[0] : vector<4xi32> -> i32
     %47 = vector.insert %44 into %27[%26] : i32, vector<8xi32>
-    %48 = vector.extract %81[1] : vector<4xi32> -> i32
+    %48 = vector.extract %37[1] : vector<4xi32> -> i32
     %50 = index.add %26, %9 : index
     %51 = vector.insert %48 into %47[%50] : i32, vector<8xi32>
-    %52 = vector.extract %81[2] : vector<4xi32> -> i32
+    %52 = vector.extract %37[2] : vector<4xi32> -> i32
     %53 = index.constant 2 : index
     %54 = index.add %26, %53 : index
     %55 = vector.insert %52 into %51[%54] : i32, vector<8xi32>
-    %56 = vector.extract %81[3] : vector<4xi32> -> i32
+    %56 = vector.extract %37[3] : vector<4xi32> -> i32
     %57 = index.constant 3 : index
     %58 = index.add %26, %57 : index
     %59 = vector.insert %56 into %55[%58] : i32, vector<8xi32>

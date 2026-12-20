@@ -8,9 +8,47 @@
 
 #include "loom/ir/context.h"
 #include "loom/ir/module.h"
+#include "loom/ops/error/ops.h"
 #include "loom/ops/op_defs.h"
 #include "loom/ops/scf/ops.h"
 #include "loom/ops/template/ops.h"
+
+bool loom_error_has_nonempty_origin(const loom_module_t* module,
+                                    loom_value_id_t value_id) {
+  const loom_value_t* value = loom_module_value(module, value_id);
+  if (!loom_value_is_block_arg(value)) {
+    const loom_op_t* producer = loom_value_def_op(value);
+    return loom_error_constant_isa(producer) ||
+           loom_error_require_isa(producer);
+  }
+  const loom_block_t* block = loom_value_def_block(value);
+  const loom_region_t* region = block->parent_region;
+  return block->region_index == 0 && loom_scf_try_isa(region->parent_op) &&
+         region == loom_scf_try_handler(region->parent_op);
+}
+
+uint16_t loom_callable_return_only_raised(const loom_module_t* module,
+                                          loom_func_like_t function,
+                                          const loom_op_t* exit) {
+  const uint16_t raised = loom_func_like_raised_result(function);
+  if (raised == UINT16_MAX) {
+    return UINT16_MAX;
+  }
+  const loom_value_id_t* values = loom_op_const_operands(exit);
+  if (loom_error_has_nonempty_origin(module, values[raised])) {
+    return raised;
+  }
+  // Verification pairs inactive fields with a nonempty cause. A single
+  // inactive field rules out success for the whole tuple.
+  for (uint16_t i = 0; i < exit->operand_count; ++i) {
+    const loom_value_t* value = loom_module_value(module, values[i]);
+    if (!loom_value_is_block_arg(value) &&
+        loom_error_poison_isa(loom_value_def_op(value))) {
+      return raised;
+    }
+  }
+  return UINT16_MAX;
+}
 
 bool loom_callable_effects_may_access_memory(loom_func_like_t function) {
   if (!loom_func_like_isa(function)) {

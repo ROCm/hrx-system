@@ -374,6 +374,56 @@ static iree_status_t loom_function_contract_verify_boundary(
   return iree_ok_status();
 }
 
+// Argument access is a promise made by the implementation. Result roles are
+// part of the protocol and must agree at both ends, including omitted flags.
+static iree_status_t loom_function_contract_verify_result_roles(
+    const loom_module_t* module, const loom_op_t* op,
+    const loom_function_contract_signature_t* signature,
+    iree_diagnostic_emitter_t emitter) {
+  const loom_op_vtable_t* vtable = loom_op_vtable(module, op);
+  const uint8_t index = loom_signature_flags_attr_index(vtable);
+  const loom_attribute_t attribute = index == LOOM_ATTR_INDEX_NONE
+                                         ? loom_attr_absent()
+                                         : loom_op_const_attrs(op)[index];
+  const iree_const_byte_span_t actual = loom_attr_as_bytes(attribute);
+  const loom_op_t* definition = signature->definition_op;
+  const uint16_t count = signature->result_count;
+  if (vtable->call_like && !loom_attr_is_absent(attribute) &&
+      actual.data_length != count) {
+    const loom_diagnostic_param_t params[] = {
+        loom_param_u32((uint32_t)actual.data_length), loom_param_u32(count)};
+    return loom_function_contract_emit_related(emitter, op, definition,
+                                               LOOM_ERR_STRUCTURE_068, params,
+                                               IREE_ARRAYSIZE(params));
+  }
+  const iree_const_byte_span_t expected = loom_func_like_signature_flags(
+      loom_func_like_const_cast(module, definition));
+  if (!actual.data_length && !expected.data_length) {
+    return iree_ok_status();
+  }
+  const iree_const_byte_span_t required =
+      loom_signature_result_flags(expected, count);
+  const iree_const_byte_span_t provided =
+      loom_signature_result_flags(actual, count);
+  for (uint16_t i = 0; i < count; ++i) {
+    const uint8_t lhs = required.data_length ? required.data[i] : 0;
+    const uint8_t rhs = provided.data_length ? provided.data[i] : 0;
+    if (lhs == rhs) {
+      continue;
+    }
+    const loom_diagnostic_param_t params[] = {
+        loom_param_string(loom_op_name(module, op)),
+        loom_param_with_field_ref(
+            loom_param_string(IREE_SV("must match the declared raised result")),
+            loom_diagnostic_field_ref(LOOM_DIAGNOSTIC_FIELD_RESULT, i)),
+    };
+    return loom_function_contract_emit_related(emitter, op, definition,
+                                               LOOM_ERR_STRUCTURE_072, params,
+                                               IREE_ARRAYSIZE(params));
+  }
+  return iree_ok_status();
+}
+
 static iree_status_t loom_function_contract_verify_symbol_boundary(
     const loom_module_t* module, loom_symbol_ref_t contract_ref,
     const loom_function_contract_boundary_t* boundary,
@@ -395,6 +445,10 @@ static iree_status_t loom_function_contract_verify_symbol_boundary(
     return loom_function_contract_emit_related(
         emitter, boundary->op, symbol->defining_op, LOOM_ERR_SYMBOL_003, params,
         IREE_ARRAYSIZE(params));
+  }
+  if (boundary->result_count == signature.result_count) {
+    IREE_RETURN_IF_ERROR(loom_function_contract_verify_result_roles(
+        module, boundary->op, &signature, emitter));
   }
   return loom_function_contract_verify_boundary(module, &signature, boundary,
                                                 emitter);

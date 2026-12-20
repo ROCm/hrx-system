@@ -53,7 +53,7 @@ func.def public @observe(%cursor: buffer, %cursor_byte_offset$1: index, %result:
   %6 = scalar.andi %choose, %5 : i32
   %7 = scalar.constant 0 : i32
   %8 = scalar.cmpi ne, %6, %7 : i32
-  %selected_byte_offset, %cursor_byte_offset$38 = scf.if %8 -> (index, index) {
+  %selected_byte_offset, %cursor_byte_offset$12 = scf.if %8 -> (index, index) {
     %36 = index.constant 4 : index
     %cursor_byte_offset = index.add %cursor_byte_offset$1, %36 : index
     scf.yield %cursor_byte_offset$1, %cursor_byte_offset : index, index
@@ -68,7 +68,7 @@ func.def public @observe(%cursor: buffer, %cursor_byte_offset$1: index, %result:
   %result_byte_offset$29 = index.add %result_byte_offset$3, %34 : index
   %30 = buffer.view %result[%result_byte_offset$3] : buffer -> view<1xi32>
   view.store<root_in_bounds|type_disjoint> %24, %30[0] : i32, view<1xi32>
-  %31 = buffer.view %cursor[%cursor_byte_offset$38] : buffer -> view<1xi32>
+  %31 = buffer.view %cursor[%cursor_byte_offset$12] : buffer -> view<1xi32>
   %32 = view.load<root_in_bounds|type_disjoint> %31[0] : view<1xi32> -> i32
   %33 = buffer.view %result[%result_byte_offset$29] : buffer -> view<1xi32>
   view.store<root_in_bounds|type_disjoint> %32, %33[0] : i32, view<1xi32>
@@ -92,7 +92,7 @@ func.def public @observe(%cursor: buffer, %cursor_byte_offset$1: index, %result:
   %6 = scalar.andi %choose, %5 : i32
   %7 = scalar.constant 0 : i32
   %8 = scalar.cmpi ne, %6, %7 : i32
-  %accepted, %cursor_byte_offset$70 = scf.if %8 -> (i1, index) {
+  %accepted, %cursor_byte_offset$11 = scf.if %8 -> (i1, index) {
     scf.yield %8, %cursor_byte_offset$1 : i1, index
   } else {
     %66 = index.constant 4 : index
@@ -107,7 +107,7 @@ func.def public @observe(%cursor: buffer, %cursor_byte_offset$1: index, %result:
   %result_byte_offset$26 = index.add %result_byte_offset$3, %65 : index
   %27 = buffer.view %result[%result_byte_offset$3] : buffer -> view<1xi32>
   view.store<root_in_bounds|type_disjoint> %21, %27[0] : i32, view<1xi32>
-  %28 = buffer.view %cursor[%cursor_byte_offset$70] : buffer -> view<1xi32>
+  %28 = buffer.view %cursor[%cursor_byte_offset$11] : buffer -> view<1xi32>
   %29 = view.load<root_in_bounds|type_disjoint> %28[0] : view<1xi32> -> i32
   %result_byte_offset$34 = index.add %result_byte_offset$26, %65 : index
   %35 = buffer.view %result[%result_byte_offset$26] : buffer -> view<1xi32>
@@ -115,19 +115,19 @@ func.def public @observe(%cursor: buffer, %cursor_byte_offset$1: index, %result:
   %36 = scalar.constant 4 : i32
   %37 = scalar.andi %choose, %36 : i32
   %39 = scalar.cmpi ne, %37, %7 : i32
-  %guarded, %cursor_byte_offset$68 = scf.if %39 -> (i1, index) {
-    %cursor_byte_offset = index.add %cursor_byte_offset$70, %65 : index
+  %guarded, %cursor_byte_offset$42 = scf.if %39 -> (i1, index) {
+    %cursor_byte_offset = index.add %cursor_byte_offset$11, %65 : index
     %49 = view.load<root_in_bounds|type_disjoint> %28[0] : view<1xi32> -> i32
     %51 = scalar.cmpi ne, %49, %7 : i32
     scf.yield %51, %cursor_byte_offset : i1, index
   } else {
-    scf.yield %39, %cursor_byte_offset$70 : i1, index
+    scf.yield %39, %cursor_byte_offset$11 : i1, index
   }
   %52 = scalar.extui %guarded : i1 to i32
   %result_byte_offset$57 = index.add %result_byte_offset$34, %65 : index
   %58 = buffer.view %result[%result_byte_offset$34] : buffer -> view<1xi32>
   view.store<root_in_bounds|type_disjoint> %52, %58[0] : i32, view<1xi32>
-  %59 = buffer.view %cursor[%cursor_byte_offset$68] : buffer -> view<1xi32>
+  %59 = buffer.view %cursor[%cursor_byte_offset$42] : buffer -> view<1xi32>
   %60 = view.load<root_in_bounds|type_disjoint> %59[0] : view<1xi32> -> i32
   %61 = buffer.view %result[%result_byte_offset$57] : buffer -> view<1xi32>
   view.store<root_in_bounds|type_disjoint> %60, %61[0] : i32, view<1xi32>

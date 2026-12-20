@@ -10,6 +10,7 @@
 #include "loom/error/error_catalog.h"
 #include "loom/ir/module_record.h"
 #include "loom/ops/callable_effects.h"
+#include "loom/ops/error/ops.h"
 #include "loom/ops/scf/ops.h"
 #include "loom/util/cfg_dominance.h"
 #include "loom/util/cfg_graph.h"
@@ -421,6 +422,7 @@ static iree_status_t loom_verify_region(
     scope->in_template =
         contract->vtable->symbol_kind == LOOM_SYMBOL_TEMPLATE_DEF;
     scope->in_finally = false;
+    scope->has_outcomes = false;
   }
   scope->allows_return =
       callable_op || (scope->callable && !scope->in_template && contract &&
@@ -557,7 +559,14 @@ static iree_status_t loom_verify_region(
   if (scope_pushed) {
     loom_verify_pop_scope(state);
   }
+  const bool has_outcomes = scope->has_outcomes;
+  if (iree_status_is_ok(status) && has_outcomes && dominance.available) {
+    status = loom_verify_record_outcome_cfg(state, &graph, &dominance);
+  }
   state->region_scope = saved_region_scope;
+  if (has_outcomes && !callable_op) {
+    state->region_scope.has_outcomes = true;
+  }
   return status;
 }
 
@@ -826,6 +835,20 @@ loom_verify_op(loom_verify_state_t* state, const loom_op_t* op,
           state, loom_func_like_callee(owner).symbol_id));
     }
   }
+  if (loom_error_poison_isa(op)) {
+    IREE_RETURN_IF_ERROR(loom_verify_record_outcome(state, op, UINT16_MAX));
+  } else if (vtable->call_like && op->result_count > 1 &&
+             // Physical calls already supply safe values for inactive fields.
+             vtable->call_like->kind != LOOM_CALL_LIKE_KIND_LOW_INTERNAL &&
+             state->result->error_count == initial_error_count) {
+    const loom_call_like_t call = {.op = (loom_op_t*)op,
+                                   .vtable = vtable->call_like};
+    const uint16_t raised =
+        loom_signature_raised_result(loom_call_like_result_flags(call));
+    if (raised != UINT16_MAX) {
+      IREE_RETURN_IF_ERROR(loom_verify_record_outcome(state, op, raised));
+    }
+  }
   if (vtable->func_like && state->result->error_count == initial_error_count) {
     const loom_func_like_t function = {.op = (loom_op_t*)op,
                                        .vtable = vtable->func_like};
@@ -838,6 +861,9 @@ loom_verify_op(loom_verify_state_t* state, const loom_op_t* op,
 // follow the declared contract even if a visible body never raises.
 static iree_status_t loom_verify_callable_contracts(
     loom_verify_state_t* state) {
+  if (state->outcomes.sources) {
+    IREE_RETURN_IF_ERROR(loom_verify_outcomes(state));
+  }
   IREE_RETURN_IF_ERROR(loom_verify_argument_access_check(state));
   if (!state->error_flow.count || loom_verify_at_error_limit(state)) {
     return iree_ok_status();
@@ -861,6 +887,16 @@ static iree_status_t loom_verify_callable_contracts(
     const loom_func_like_t boundary =
         loom_func_like_raise_boundary(state->module, function);
     if (loom_func_like_declares_throws(boundary)) {
+      continue;
+    }
+    if (loom_func_like_raised_result(function) != UINT16_MAX) {
+      const loom_diagnostic_param_t params[] = {
+          loom_param_string(loom_op_name(state->module, site)),
+          loom_param_string(IREE_SV("can raise implicitly out of a function "
+                                    "with an explicit raised result")),
+      };
+      loom_verify_emit_structured(state, site, LOOM_ERR_STRUCTURE_072, params,
+                                  IREE_ARRAYSIZE(params));
       continue;
     }
     const loom_diagnostic_param_t params[] = {

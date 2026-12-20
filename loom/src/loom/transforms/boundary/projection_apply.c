@@ -151,8 +151,11 @@ static iree_status_t loom_boundary_projection_reconstruct_block_candidate(
       function, candidate->value_id, candidate->replacement_value_id));
   IREE_RETURN_IF_ERROR(loom_rewriter_move_value_name(
       &plan->rewriter, logical_placeholder, candidate->replacement_value_id));
-  return loom_rewriter_replace_all_uses_with(
-      &plan->rewriter, logical_placeholder, candidate->replacement_value_id);
+  IREE_RETURN_IF_ERROR(loom_rewriter_replace_all_uses_with(
+      &plan->rewriter, logical_placeholder, candidate->replacement_value_id));
+  // Only the reconstructed value still owns the logical type's SSA uses.
+  loom_module_drop_value_type_uses(plan->module, logical_placeholder);
+  return iree_ok_status();
 }
 
 static iree_status_t loom_boundary_projection_eliminate_block_candidate(
@@ -373,11 +376,10 @@ static iree_status_t loom_boundary_projection_rebuild_call(
     }
     const loom_boundary_projection_source_t* projection =
         &call_plan->operand_sources[i];
-    IREE_ASSERT(projection->rule == schema->rule);
     loom_value_id_t* component_values =
         schema->component_count != 0 ? &operands[next_operand] : NULL;
-    IREE_RETURN_IF_ERROR(schema->rule->transport.materialize_source(
-        schema->rule, plan, function, projection, component_values));
+    IREE_RETURN_IF_ERROR(loom_boundary_projection_materialize_source(
+        schema, plan, function, projection, component_values));
     next_operand = (uint16_t)(next_operand + schema->component_count);
   }
   IREE_ASSERT_EQ(next_operand, final_operand_count);
@@ -470,6 +472,8 @@ static iree_status_t loom_boundary_projection_rebuild_call(
       loom_boundary_projection_remap_call_ties(call, callee, target));
   IREE_RETURN_IF_ERROR(
       loom_boundary_projection_copy_attributes(&remap, source, target));
+  IREE_RETURN_IF_ERROR(loom_call_like_remap_result_flags(
+      plan->module, call, target, callee->result_indices));
   IREE_RETURN_IF_ERROR(loom_builder_finalize_op(builder, target));
   IREE_RETURN_IF_ERROR(
       loom_boundary_projection_copy_comments(plan, source, target));
@@ -559,11 +563,10 @@ static iree_status_t loom_boundary_projection_rebuild_return(
     }
     const loom_boundary_projection_source_t* projection =
         &return_plan->sources[i];
-    IREE_ASSERT(projection->rule == schema->rule);
     loom_value_id_t* component_values =
         schema->component_count != 0 ? &operands[next_operand] : NULL;
-    IREE_RETURN_IF_ERROR(schema->rule->transport.materialize_source(
-        schema->rule, plan, function, projection, component_values));
+    IREE_RETURN_IF_ERROR(loom_boundary_projection_materialize_source(
+        schema, plan, function, projection, component_values));
     next_operand = (uint16_t)(next_operand + schema->component_count);
   }
   IREE_ASSERT_EQ(next_operand, function->final_result_count);
@@ -631,11 +634,10 @@ static iree_status_t loom_boundary_projection_rebuild_edge(
         &function->candidates[candidate_index];
     const loom_boundary_projection_source_t* projection =
         &edge_plan->sources[i];
-    IREE_ASSERT(projection->rule == candidate->schema.rule);
     loom_value_id_t* component_values =
         candidate->schema.component_count != 0 ? &new_arguments[next] : NULL;
-    IREE_RETURN_IF_ERROR(candidate->schema.rule->transport.materialize_source(
-        candidate->schema.rule, plan, function, projection, component_values));
+    IREE_RETURN_IF_ERROR(loom_boundary_projection_materialize_source(
+        &candidate->schema, plan, function, projection, component_values));
     next = (uint16_t)(next + candidate->schema.component_count);
   }
   IREE_ASSERT_EQ(next, block_plan->final_argument_count);

@@ -596,6 +596,7 @@ LOOM_DEFINE_ATTR_SYMBOL(loom_func_call_callee, 0)
 LOOM_DEFINE_ATTR_ENUM_TYPED(loom_func_call_effect_contract, 1, loom_callable_effect_contract_t)
 LOOM_DEFINE_ATTR_ENUM_TYPED(loom_func_call_temperature, 2, loom_func_temperature_t)
 LOOM_DEFINE_ATTR_ENUM_TYPED(loom_func_call_inline_policy, 3, loom_inline_policy_t)
+LOOM_DEFINE_ATTR_BYTES(loom_func_call_result_flags, 4)
 enum loom_func_call_build_flag_bits_e {
   LOOM_FUNC_CALL_BUILD_FLAG_HAS_EFFECT_CONTRACT = 1u << 0,
   LOOM_FUNC_CALL_BUILD_FLAG_HAS_TEMPERATURE = 1u << 1,

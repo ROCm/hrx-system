@@ -135,8 +135,8 @@ iree_status_t loom_boundary_projection_plan_branches(
           continue;
         }
         bool planned = false;
-        IREE_RETURN_IF_ERROR(slot->schema.rule->transport.plan_source(
-            slot->schema.rule, plan, function, slot, &slot->schema,
+        IREE_RETURN_IF_ERROR(loom_boundary_projection_plan_source(
+            plan, function, slot, &slot->schema,
             loom_op_const_operands(terminator)[i], terminator,
             &branch->sources[(iree_host_size_t)y * op->result_count + i],
             &planned));
@@ -316,8 +316,8 @@ static iree_status_t loom_boundary_projection_apply_branch(
       if (slot) {
         const loom_boundary_projection_source_t* recipe =
             &branch->sources[(iree_host_size_t)y * source->result_count + i];
-        IREE_RETURN_IF_ERROR(slot->schema.rule->transport.materialize_source(
-            slot->schema.rule, plan, function, recipe,
+        IREE_RETURN_IF_ERROR(loom_boundary_projection_materialize_source(
+            &slot->schema, plan, function, recipe,
             yields ? yields + branch->offsets[i] : NULL));
       } else {
         yields[branch->offsets[i]] = loom_op_const_operands(terminator)[i];

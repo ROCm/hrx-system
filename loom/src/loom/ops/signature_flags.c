@@ -50,7 +50,36 @@ iree_status_t loom_func_like_prune_signature_flags(
       present ? loom_attr_signature_flags(values, count) : loom_attr_absent());
 }
 
-static void loom_signature_flags_project_values(
+iree_status_t loom_call_like_remap_result_flags(loom_module_t* module,
+                                                loom_call_like_t source,
+                                                loom_op_t* target,
+                                                const uint16_t* indices) {
+  const iree_const_byte_span_t flags = loom_call_like_result_flags(source);
+  if (!flags.data_length) {
+    return iree_ok_status();
+  }
+  const uint16_t raised = loom_signature_raised_result(flags);
+  loom_attribute_t* attribute =
+      &loom_op_attrs(target)[source.vtable->result_flags_attr_index];
+  if (raised == UINT16_MAX) {
+    *attribute = loom_attr_absent();
+    return iree_ok_status();
+  }
+  const uint16_t mapped = indices[raised];
+  IREE_ASSERT(mapped < target->result_count);
+  if (mapped == raised && target->result_count == flags.data_length) {
+    return iree_ok_status();
+  }
+  uint8_t* values = NULL;
+  IREE_RETURN_IF_ERROR(iree_arena_allocate(&module->arena, target->result_count,
+                                           (void**)&values));
+  memset(values, 0, target->result_count);
+  values[mapped] = LOOM_SIGNATURE_FLAG_RAISED;
+  *attribute = loom_attr_signature_flags(values, target->result_count);
+  return iree_ok_status();
+}
+
+static void loom_signature_flags_project_arguments(
     const loom_module_t* module, const uint8_t* source, uint16_t source_count,
     const uint16_t* indices, const loom_value_id_t* target_values,
     uint16_t target_count, uint8_t* target, uint8_t* present) {
@@ -83,13 +112,17 @@ iree_status_t loom_func_like_project_signature_flags(
   IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
       &module->arena, count, sizeof(*values), (void**)&values));
   uint8_t present = 0;
-  loom_signature_flags_project_values(module, flags.data, source_argument_count,
-                                      argument_indices, target_arguments,
-                                      target_argument_count, values, &present);
-  loom_signature_flags_project_values(
-      module, flags.data + source_argument_count, source_result_count,
-      result_indices, loom_op_const_results(target.op), target.op->result_count,
-      values + target_argument_count, &present);
+  loom_signature_flags_project_arguments(
+      module, flags.data, source_argument_count, argument_indices,
+      target_arguments, target_argument_count, values, &present);
+  memset(values + target_argument_count, 0, target.op->result_count);
+  const uint16_t raised = loom_signature_raised_result(
+      loom_signature_result_flags(flags, source_result_count));
+  if (raised != UINT16_MAX) {
+    values[target_argument_count + result_indices[raised]] =
+        LOOM_SIGNATURE_FLAG_RAISED;
+    present |= LOOM_SIGNATURE_FLAG_RAISED;
+  }
   return loom_op_set_attr(
       module, target.op, target.vtable->signature_flags_attr_index,
       present ? loom_attr_signature_flags(values, count) : loom_attr_absent());

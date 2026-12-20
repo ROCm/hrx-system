@@ -367,7 +367,7 @@ func.def @tail_gather(%source: view<4xf32>, %length: i32, %enabled: i1, %padding
     %lane = scalar.constant 0 : i32
     %inside = scalar.cmpi ne, %31, %lane : i32
     %active = scalar.andi %enabled, %inside : i1
-    %115 = scf.if %active -> (f32) {
+    %89 = scf.if %active -> (f32) {
       %position = index.constant 0 : index
       %value = view.load %source[%position] : view<4xf32> -> f32
       scf.yield %value : f32
@@ -377,7 +377,7 @@ func.def @tail_gather(%source: view<4xf32>, %length: i32, %enabled: i1, %padding
     %lane_1 = scalar.constant 1 : i32
     %inside_1 = scalar.cmpi ugt, %31, %lane_1 : i32
     %active_1 = scalar.andi %enabled, %inside_1 : i1
-    %114 = scf.if %active_1 -> (f32) {
+    %94 = scf.if %active_1 -> (f32) {
       %position = index.constant 1 : index
       %value = view.load %source[%position] : view<4xf32> -> f32
       scf.yield %value : f32
@@ -387,14 +387,14 @@ func.def @tail_gather(%source: view<4xf32>, %length: i32, %enabled: i1, %padding
     %lane_2 = scalar.constant 2 : i32
     %inside_2 = scalar.cmpi ugt, %31, %lane_2 : i32
     %active_2 = scalar.andi %enabled, %inside_2 : i1
-    %113 = scf.if %active_2 -> (f32) {
+    %99 = scf.if %active_2 -> (f32) {
       %position = index.constant 2 : index
       %value = view.load %source[%position] : view<4xf32> -> f32
       scf.yield %value : f32
     } else {
       scf.yield %padding : f32
     }
-    scf.yield %115, %114, %113, %padding : f32, f32, f32, f32
+    scf.yield %89, %94, %99, %padding : f32, f32, f32, f32
   }
   func.return %first, %second, %third, %last : f32, f32, f32, f32
 }

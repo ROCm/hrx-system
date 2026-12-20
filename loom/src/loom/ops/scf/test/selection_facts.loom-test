@@ -760,13 +760,9 @@ func.def @distribution() {
 func.decl import("requests") throws @verify()
 
 func.def @distribution() {
-  %first = scalar.constant 2 : i32
-  %second = scalar.constant 1 : i32
-  %shared, %choice = scf.try -> (i32, i32) {
+  scf.try {
     func.call @verify() : ()
-    scf.yield %first, %first : i32, i32
   } catch(%cause: error) {
-    scf.yield %first, %second : i32, i32
   }
   %uniform = scalar.constant true : i1
   %unknown = scalar.constant false : i1

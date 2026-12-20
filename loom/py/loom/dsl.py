@@ -5930,6 +5930,9 @@ class CallLikeInterface(NamedTuple):
     inline_policy: str | None = None
     # Semantic class used by analyses to opt into only the call shapes they own.
     kind: CallLikeKind = CallLikeKind.SEMANTIC
+    # The result suffix of the callee's signature flags. Arguments are
+    # governed by the declaration and need no duplicate call-site contract.
+    result_flags: str | None = None
 
 
 class DirectBranchInterface(NamedTuple):

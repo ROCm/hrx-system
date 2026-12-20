@@ -1,0 +1,290 @@
+// RUN: verify
+
+// Both aliases carry the same pending cause on every entry and backedge.
+// The dependent extent remains available on success, including inside SCF.
+func.decl @read() -> (error {role = raised}, %n: index, view<[%n]xi32>)
+
+func.def @observe(%again: i1) -> (i32, error) {
+  %raised, %size, %view = func.call @read() : () -> (error {role = raised}, index, view<[%size]xi32>)
+  cfg.br ^loop(%raised: error, %size: index, %view: view<[%size]xi32>, %raised: error)
+^loop(%pending: error, %n: index, %slice: view<[%n]xi32>, %other: error):
+  cfg.cond_br %again, ^repeat, ^finish
+^repeat:
+  cfg.br ^loop(%pending: error, %n: index, %slice: view<[%n]xi32>, %other: error)
+^finish:
+  %c0 = scalar.constant 0 : i32
+  %ok = error.compare.none %other : error
+  %word = scf.if %ok -> (i32) {
+    %value = view.load %slice[0] : view<[%n]xi32> -> i32
+    scf.yield %value : i32
+  } else {
+    scf.yield %c0 : i32
+  }
+  func.return %word, %pending : i32, error
+}
+
+// ====
+
+// RUN: verify
+
+// Joining a possibly empty value and a nonempty loop-carried cause retains
+// the proof. Forwarding the resulting tuple needs no test.
+func.def @forward(%again: i1, %pending: error) -> (error {role = raised}, buffer) {
+  %failure = error.constant<aborted> : error
+  cfg.br ^loop(%failure: error)
+^loop(%current: error):
+  cfg.cond_br %again, ^back, ^exit
+^back:
+  cfg.br ^loop(%current: error)
+^exit:
+  %joined = error.join %pending, %current : error
+  %dead = error.poison %joined : error -> (buffer)
+  func.return %joined, %dead : error, buffer
+}
+
+// ====
+
+// RUN: verify
+func.def @empty() -> (i32, error {role = raised}) {
+  %ok = error.none : error
+  // ERROR@+1: STRUCTURE/072 "requires a provably nonempty cause"
+  %field = error.poison %ok : error -> (i32)
+  func.return %field, %ok : i32, error
+}
+
+// ====
+
+// RUN: verify
+func.def @unknown(%pending: error, %other: error) -> (i32, error {role = raised}) {
+  %joined = error.join %pending, %other : error
+  // ERROR@+1: STRUCTURE/072 "requires a provably nonempty cause"
+  %field = error.poison %joined : error -> (i32)
+  func.return %field, %joined : i32, error
+}
+
+// ====
+
+// RUN: verify
+func.def @same_code() -> (error {role = raised}, i32) {
+  %cause = error.constant<not_found> "request" : error
+  %other = error.constant<not_found> "cleanup" : error
+  %field = error.poison %cause : error -> (i32)
+  // ERROR@+1: STRUCTURE/072 "without proving its raised error is empty"
+  func.return %other, %field : error, i32
+}
+
+// ====
+
+// RUN: verify
+func.decl @read() -> (i32, error {role = raised})
+
+func.def @bypass(%skip: i1) -> (i32) {
+  %word, %cause = func.call @read() : () -> (i32, error {role = raised})
+  %c0 = scalar.constant 0 : i32
+  cfg.cond_br %skip, ^use, ^test
+^test:
+  %code = error.code %cause : error -> i32
+  %good = scalar.cmpi eq, %code, %c0 : i32
+  cfg.cond_br %good, ^use, ^reject
+^use:
+  // ERROR@+1: STRUCTURE/072 "without proving its raised error is empty"
+  func.return %word : i32
+^reject:
+  func.return %c0 : i32
+}
+
+// ====
+
+// RUN: verify
+func.decl @read() -> (i32, error {role = raised})
+
+func.def @other_call() -> (i32) {
+  %first, %cause = func.call @read() : () -> (i32, error {role = raised})
+  %second, %other = func.call @read() : () -> (i32, error {role = raised})
+  %ok = error.compare.none %other : error
+  cfg.cond_br %ok, ^use, ^reject
+^use:
+  // ERROR@+1: STRUCTURE/072 "without proving its raised error is empty"
+  func.return %first : i32
+^reject:
+  %c0 = scalar.constant 0 : i32
+  func.return %c0 : i32
+}
+
+// ====
+
+// RUN: verify
+func.decl @read() -> (error, error {role = raised})
+
+func.def @wrong() -> (error {role = raised}) {
+  %note, %cause = func.call @read() : () -> (error, error {role = raised})
+  // ERROR@+1: STRUCTURE/072 "without proving its raised error is empty"
+  func.return %note : error
+}
+
+// ====
+
+// RUN: verify
+func.decl @read() -> (index, error {role = raised})
+
+func.def @shape(%buffer: buffer, %offset: offset) {
+  %n, %cause = func.call @read() : () -> (index, error {role = raised})
+  %shape = buffer.view %buffer[%offset] : buffer -> view<[%n]xi32>
+  // ERROR@+1: STRUCTURE/072 "without proving its raised error is empty"
+  %wrong = view.load %shape[0] : view<[%n]xi32> -> i32
+  func.return
+}
+
+// ====
+
+// RUN: verify
+func.decl @read() -> (buffer, offset, error {role = raised})
+
+func.def @access() -> (i32) {
+  %data, %start, %cause = func.call @read() : () -> (buffer, offset, error {role = raised})
+  %view = buffer.view %data[%start] : buffer -> view<4xi32>
+  %code = error.code %cause : error -> i32
+  %c0 = scalar.constant 0 : i32
+  %failed = scalar.cmpi ne, %code, %c0 : i32
+  cfg.cond_br %failed, ^reject, ^ok
+^reject:
+  // ERROR@+1: STRUCTURE/072 "without proving its raised error is empty"
+  %unavailable = view.load %view[0] : view<4xi32> -> i32
+  func.return %unavailable : i32
+^ok:
+  %word = view.load %view[0] : view<4xi32> -> i32
+  func.return %word : i32
+}
+
+// ====
+
+// RUN: verify
+func.decl @read() -> (i32, error {role = raised})
+
+func.def @wrong_iteration(%start: i32) -> (i32, error {role = raised}) {
+  cfg.br ^loop(%start: i32)
+^loop(%previous: i32):
+  %current, %cause = func.call @read() : () -> (i32, error {role = raised})
+  %code = error.code %cause : error -> i32
+  %c0 = scalar.constant 0 : i32
+  %failed = scalar.cmpi ne, %code, %c0 : i32
+  cfg.cond_br %failed, ^back, ^done
+^back:
+  // ERROR@+1: STRUCTURE/072 "forwards an inactive field without its cause"
+  cfg.br ^loop(%current: i32)
+^done:
+  func.return %previous, %cause : i32, error
+}
+
+// ====
+
+// RUN: pass canonicalize
+func.def @partial() -> (i32, error {role = raised}) {
+  %cause = error.constant<out_of_range> "bad row" : error
+  %n, %unused, %live = error.poison %cause : error -> (index, view<[%n]xi32>, i32)
+  func.return %live, %cause : i32, error
+}
+
+func.def @dependent() -> (%n: index, error {role = raised}, view<[%n]xi32>) {
+  %cause = error.constant<aborted> : error
+  %unused, %n, %window = error.poison %cause : error -> (buffer, index, view<[%n]xi32>)
+  func.return %n, %cause, %window : index, error, view<[%n]xi32>
+}
+
+func.def @unobserved() -> (error {role = raised}) {
+  %cause = error.constant<aborted> : error
+  %n, %window = error.poison %cause : error -> (index, view<[%n]xi32>)
+  func.return %cause : error
+}
+
+// ----
+func.def @partial() -> (i32, error {role = raised}) {
+  %cause = error.constant<out_of_range> "bad row" : error
+  %live = error.poison %cause : error -> (i32)
+  func.return %live, %cause : i32, error
+}
+
+func.def @dependent() -> (%n: index, error {role = raised}, view<[%n]xi32>) {
+  %cause = error.constant<aborted> : error
+  %n, %window = error.poison %cause : error -> (index, view<[%n]xi32>)
+  func.return %n, %cause, %window : index, error, view<[%n]xi32>
+}
+
+func.def @unobserved() -> (error {role = raised}) {
+  %cause = error.constant<aborted> : error
+  func.return %cause : error
+}
+
+// ====
+
+// RUN: pass canonicalize
+
+// The unused view retains the size through its type until both are removed.
+// The handler makes an early return, and cleanup still runs in either case.
+func.decl throws @check(%row: i32)
+
+func.decl @finish()
+
+func.def @scope(%row: i32, %data: buffer) -> (i32, error) {
+  %answer, %n, %window = scf.try -> (i32, index, view<[%n]xi32>) {
+    func.call @check(%row) : (i32)
+    %size = index.constant 8 : index
+    %start = index.constant 4 : offset
+    %slice = buffer.view %data[%start] : buffer -> view<[%size]xi32>
+    scf.yield %row, %size, %slice : i32, index, view<[%size]xi32>
+  } catch(%cause: error) {
+    %c0 = scalar.constant 0 : i32
+    func.return %c0, %cause : i32, error
+  } finally {
+    func.call @finish() : ()
+  }
+  %ok = error.none : error
+  func.return %answer, %ok : i32, error
+}
+
+// ----
+func.decl throws @check(%row: i32)
+
+func.decl @finish()
+
+func.def @scope(%row: i32, %data: buffer) -> (i32, error) {
+  %answer = scf.try -> (i32) {
+    func.call @check(%row) : (i32)
+    scf.yield %row : i32
+  } catch(%cause: error) {
+    %c0 = scalar.constant 0 : i32
+    func.return %c0, %cause : i32, error
+  } finally {
+    func.call @finish() : ()
+  }
+  %ok = error.none : error
+  func.return %answer, %ok : i32, error
+}
+
+// ====
+
+// RUN: verify
+
+// A lifetime can end without inspecting an unavailable payload.
+type.decl import("objects", "object") @Object
+
+func.decl @open() -> (ref<@Object>, error {role = raised})
+
+func.def @discard() -> (error) {
+  %object, %cause = func.call @open() : () -> (ref<@Object>, error {role = raised})
+  ref.release %object : ref<@Object>
+  func.return %cause : error
+}
+
+// ====
+
+// RUN: verify
+type.decl import("objects", "object") @Object
+func.decl @open() -> (ref<@Object>, error {role = raised})
+func.def @inspect() -> (i1, error) {
+  %object, %cause = func.call @open() : () -> (ref<@Object>, error {role = raised})
+  // ERROR@+1: STRUCTURE/072 "without proving its raised error is empty"
+  %empty = ref.compare.null %object : ref<@Object>
+  ref.release %object : ref<@Object>
+  func.return %empty, %cause : i1, error
+}

@@ -18,6 +18,17 @@
 extern "C" {
 #endif
 
+// Whether the definition itself guarantees a nonempty error, independently
+// of how control reached a use. Literals and the catch argument do.
+bool loom_error_has_nonempty_origin(const loom_module_t* module,
+                                    loom_value_id_t value_id);
+
+// Returns the single active result of a verified raise-only return, or
+// UINT16_MAX if a normal result can contribute to the caller's facts.
+uint16_t loom_callable_return_only_raised(const loom_module_t* module,
+                                          loom_func_like_t function,
+                                          const loom_op_t* exit);
+
 // Reads an application's payload effect contract from its generated semantic
 // row. Ownership and handle identity constraints remain independent effects.
 static inline loom_callable_effect_contract_t

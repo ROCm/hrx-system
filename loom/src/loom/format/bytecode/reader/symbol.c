@@ -188,11 +188,15 @@ static bool loom_bytecode_reader_skip_func_payload_attrs(
             IREE_SV("signature_flags_count_does_not_match_signature"));
       }
       bool accepted = true;
+      bool has_raised = false;
       for (iree_host_size_t j = 0; j < flags.data_length && accepted; ++j) {
+        const bool raised = flags.data[j] == LOOM_SIGNATURE_FLAG_RAISED;
         const bool valid =
             j < argument_count
                 ? loom_signature_flags_argument_is_valid(flags.data[j])
-                : loom_signature_flags_result_is_valid(flags.data[j]);
+                : loom_signature_flags_result_is_valid(flags.data[j]) &&
+                      !(raised && has_raised);
+        has_raised |= raised;
         if (!valid) {
           accepted = loom_bytecode_reader_emit_invalid_field(
               reader->decoder, IREE_SV("SYMBOLS"), IREE_SV("symbol"),

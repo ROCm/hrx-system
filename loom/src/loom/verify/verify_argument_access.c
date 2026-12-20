@@ -44,6 +44,7 @@ iree_status_t loom_verify_argument_access_record(loom_verify_state_t* state,
     return loom_verify_pending_diagnostic_status(state);
   }
   bool annotated = false;
+  bool has_raised = false;
   for (uint32_t i = 0; i < access.data_length; ++i) {
     const bool valid =
         i < argument_count
@@ -56,6 +57,35 @@ iree_status_t loom_verify_argument_access_record(loom_verify_state_t* state,
       };
       loom_verify_emit_structured(state, function.op, LOOM_ERR_STRUCTURE_071,
                                   params, IREE_ARRAYSIZE(params));
+      continue;
+    }
+    if (i >= argument_count) {
+      if (access.data[i] != LOOM_SIGNATURE_FLAG_RAISED) {
+        continue;
+      }
+      uint16_t result_index = (uint16_t)(i - argument_count);
+      loom_type_t type = loom_module_value_type(
+          state->module, loom_op_const_results(function.op)[result_index]);
+      const loom_type_t* value_type = loom_type_semantic_value_type(&type);
+      iree_string_view_t reason = iree_string_view_empty();
+      if (has_raised) {
+        reason = IREE_SV("may designate only one raised result");
+      } else if (!value_type || !loom_type_is_error(*value_type)) {
+        reason = IREE_SV("requires an error for the raised result");
+      } else if (loom_func_like_declares_throws(
+                     loom_func_like_raise_boundary(state->module, function))) {
+        reason =
+            IREE_SV("cannot combine throws with an explicit raised result");
+      }
+      if (!iree_string_view_is_empty(reason)) {
+        const loom_diagnostic_param_t params[] = {
+            loom_param_string(loom_op_name(state->module, function.op)),
+            loom_param_string(reason),
+        };
+        loom_verify_emit_structured(state, function.op, LOOM_ERR_STRUCTURE_072,
+                                    params, IREE_ARRAYSIZE(params));
+      }
+      has_raised = true;
       continue;
     }
     if (loom_signature_flags_access(access.data[i]) ==
