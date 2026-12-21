@@ -6,12 +6,47 @@
 
 #include "loom/serve/service/text/chat.h"
 
+#include <initializer_list>
 #include <string>
 
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
 
 namespace {
+
+TEST(ChatCheckpointTest, ControlsMustMatchThroughTheLiteralTail) {
+  auto table = [](std::initializer_list<uint32_t> fields) {
+    iree_vm_buffer_t* buffer = nullptr;
+    IREE_CHECK_OK(iree_vm_buffer_create(fields.size() * 4, 4,
+                                        iree_allocator_system(), &buffer));
+    auto* data = static_cast<uint8_t*>(iree_vm_buffer_data(buffer));
+    for (uint32_t field : fields) {
+      iree_unaligned_store_le_u32(data, field);
+      data += 4;
+    }
+    return buffer;
+  };
+  loom_serve_text_chat_completion_t saved = {
+      .transcript = IREE_SV("a#b"),
+      .input_controls = table({0, 1, 1}),
+  };
+  loom_serve_text_chat_t next = {};
+  loom_serve_text_chat_initialize_storage(nullptr, 1, iree_allocator_system(),
+                                          &next);
+  IREE_ASSERT_OK(iree_string_builder_append_cstring(&next.prompt, "a#b#"));
+  auto matches = [&](std::initializer_list<uint32_t> fields) {
+    iree_vm_buffer_release(next.input_controls);
+    next.input_controls = table(fields);
+    return loom_serve_text_chat_completion_is_prefix(&saved, &next);
+  };
+  EXPECT_TRUE(matches({0, 1, 1, 1, 3, 1}));   // New control in the suffix.
+  EXPECT_FALSE(matches({0, 3, 1}));           // Only the second # is syntax.
+  EXPECT_FALSE(matches({1, 1, 1}));           // Different source tag.
+  EXPECT_FALSE(matches({0, 1, 1, 1, 2, 2}));  // New range straddles the cut.
+  EXPECT_FALSE(matches({}));                  // Now entirely literal.
+  loom_serve_text_chat_deinitialize(&next);
+  loom_serve_text_chat_completion_deinitialize(&saved);
+}
 
 class ChatResponseTest : public ::testing::Test {
  protected:

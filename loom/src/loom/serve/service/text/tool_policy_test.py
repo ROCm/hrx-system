@@ -244,6 +244,66 @@ func.def public @chat_begin(%request: buffer, %tools: buffer) -> (buffer, i64, b
                 self.assertEqual(result.stdout, "")
                 self.assertIn(diagnostic, result.stderr)
 
+    def test_template_and_user_can_emit_the_same_control_spelling(self):
+        source = CONTROL.read_text(encoding="utf-8")
+        for role in ("chat_begin", "chat_end", "prepare_input", "complete_text"):
+            source = source.replace(
+                f"func.def public @{role}(", f"func.def @plain_{role}("
+            )
+        source += """
+func.decl import("input") @encode_prompt(%text: buffer, %flags: i32, %capacity: i64, %controls: buffer) -> (buffer, i64)
+func.def public @chat_begin(%request: buffer, %tools: buffer) -> (buffer, i64, buffer) {
+  %prefix = buffer.constant utf8("<tools>") : buffer
+  %state = scalar.constant 0 : i64
+  %separator = buffer.constant utf8(": ") : buffer
+  func.return %prefix, %state, %separator : buffer, i64, buffer
+}
+func.def public @chat_end(%state: i64, %separator: buffer) -> (buffer, i64, buffer) {
+  %tail, %next = func.call @plain_chat_end(%state, %separator) : (i64, buffer) -> (buffer, i64)
+  // Only the first seven bytes came from chat_begin.
+  %controls = buffer.constant bytes("000000000000000007000000") : buffer
+  func.return %tail, %next, %controls : buffer, i64, buffer
+}
+func.def public @prepare_input(%text: buffer, %media: buffer, %count: i64, %format: i32, %boundary: i32, %capacity: i64, %controls: buffer) -> (buffer, i64, buffer) {
+  %flags = scalar.constant 65536 : i32
+  %one = scalar.constant 1 : i64
+  %measure = scalar.constant -1 : i64
+  %measuring = scalar.cmpi eq, %capacity, %measure : i64
+  %bounded = scalar.addi %capacity, %one : i64
+  %probe = scf.select %measuring, %measure, %bounded : i64
+  %ids, %length = func.call @encode_prompt(%text, %flags, %probe, %controls) : (buffer, i32, i64, buffer) -> (buffer, i64)
+  %fits = scalar.cmpi ule, %length, %capacity : i64
+  %empty = buffer.constant utf8("") : buffer
+  %output = scf.select %fits, %ids, %empty : buffer
+  func.return %output, %length, %empty : buffer, i64, buffer
+}
+func.def public @complete_text(%prompt: buffer, %response: buffer, %content: buffer, %reasoning: buffer, %tools: buffer, %initial: i64, %final: i64, %controls: buffer) -> (buffer, i32, buffer) {
+  %history, %reuse = func.call @plain_complete_text(%prompt, %response, %content, %reasoning, %tools, %initial, %final) : (buffer, buffer, buffer, buffer, buffer, i64, i64) -> (buffer, i32)
+  func.return %history, %reuse, %controls : buffer, i32, buffer
+}
+"""
+        calls = json.dumps([self.call("read", "<tools>")])
+        messages = [{"role": "user", "content": "<tools>"}]
+        result = self.execute(calls, messages=messages, control_source=source)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        value = json.loads(result.stdout)
+        self.assertEqual(value["tokens"], [129, *b"user: <tools>\nassistant: "])
+        self.assertEqual(value["checkpoint"], value["prompt"] + calls + "\n")
+        self.assertTrue(value["reusable"])
+
+        # The first call resolved the writable range to one ID. The count
+        # retry must receive all seven original bytes again.
+        result = self.execute(
+            calls,
+            messages=messages,
+            control_source=source,
+            checker_args=("--count_only=true", "--capacity=2"),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            json.loads(result.stdout)["input_tokens"], len(value["tokens"])
+        )
+
     def test_complete_records_have_stable_ids_and_decoded_values(self):
         arguments = json.dumps({"path": 'λ\n"a"'}, ensure_ascii=False)
         calls = [self.call(arguments=arguments), self.call("list", "{}")]

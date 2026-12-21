@@ -56,6 +56,8 @@ typedef struct loom_serve_text_chat_policy_t {
   // True when chat_begin returns a third buffer for this request. The same
   // read-only buffer is the final argument to each chat_message and chat_end.
   bool has_render_context;
+  // True when chat_end and complete_text produce prompt control byte ranges.
+  bool has_input_controls;
   // True when output_next and parse_tools consume original special token spans.
   bool has_output_controls;
   // Initial fragment, opaque scalar state, and optional request context.
@@ -67,26 +69,30 @@ typedef struct loom_serve_text_chat_policy_t {
   // reasoning, calls, and tool ID.
   // parts, frames, and plan use the ordered records defined in media.h.
   iree_vm_function_t chat_message;
-  // Final prompt fragment, conversation validation and initial output state.
+  // Final fragment, initial output state, and optional control ranges over
+  // the joined prompt. Ranges use the input.encode_prompt byte layout.
   iree_vm_function_t chat_end;
   // parse_tools(schemas, suffix, truncated) or, with output controls,
   // parse_tools(schemas, suffix, controls, truncated, suffix_origin) returns
   // one complete UTF-8 JSON array of standard function-call records, omitting
   // an unfinished call at the token limit.
   iree_vm_function_t parse_tools;
-  // Canonical tool formatter shared by input history and generated output.
+  // Canonical history tool formatter. Also formats generated calls for
+  // policies without input controls.
   iree_vm_function_t render_tool;
-  // prepare_input(text, markers, marker_count, format, boundary, capacity)
-  // returns (tokens, count, spans). Buffers carry text, the native marker plan,
-  // i32 token IDs, and media.h spans. Counts/capacity are i64; format/boundary
-  // are i32. Source determines exact logical image rows without token scanning.
+  // prepare_input(text, markers, marker_count, format, boundary, capacity
+  // [, controls]) returns (tokens, count, spans). Markers and spans use
+  // media.h. Controls are writable ranges relative to text, or null for raw
+  // input. Counts and capacity are i64. Format, boundary and token IDs are i32.
   iree_vm_function_t prepare_input;
   // output_next(response, cursor, state, phase[, controls]) returns the next
   // typed output span and opaque parser state. Both callbacks see controls
   // whose end exceeds the cursor, in absolute response byte coordinates.
   iree_vm_function_t output_next;
   // complete_text(prompt, response, content, reasoning, tools, initial_state,
-  // final_state) returns (owned transcript buffer, reusable i32 boolean).
+  // final_state[, controls]) returns (transcript, reusable[, controls]).
+  // With controls, tools is the validated parse_tools JSON array. Otherwise
+  // it is the concatenated render_tool fragments. Reusable is an i32 boolean.
   // Response preserves the complete decoded output before parsing or
   // normalization. Source authorizes reuse only when its canonical transcript
   // still represents that output; otherwise the next request replays history.
@@ -122,25 +128,27 @@ typedef enum loom_serve_text_chat_boundary_e {
   LOOM_SERVE_TEXT_CHAT_BOUNDARY_TERMINATED = 2,
 } loom_serve_text_chat_boundary_t;
 
-// Frames and encodes the rendered prompt suffix beginning at prompt_offset in
-// the shared source VM. Source receives the exact checked marker plan and
-// returns token IDs plus one logical input span per included image. On success,
-// out_tokens owns exact writable native-endian storage for input_shift prefix
-// IDs followed by at most capacity encoded IDs. The caller fills any prefix
-// before publishing immutable input. A null out_tokens validates and counts the
-// same input without copying IDs. A source can report insufficient capacity
-// with two empty buffers and a count above capacity. Only a count query
-// repeats that call with capacity -1 to obtain the full count and spans. All
-// outputs are empty on failure; no source VM references escape. Tokens and
-// media spans use host_allocator. On failure |out_explained| identifies a
-// primary message intended for the owner of the input.
+typedef struct loom_serve_text_chat_completion_t
+    loom_serve_text_chat_completion_t;
+
+// Frames and encodes the prompt or its suffix after a reusable checkpoint.
+// Source receives the checked marker plan and returns token IDs plus one
+// logical input span per included image. On success, out_tokens owns exact
+// writable native-endian storage for at most capacity encoded IDs. A checkpoint
+// reserves one additional leading slot for the caller's pending prediction.
+// A null out_tokens validates and counts the same input without copying IDs.
+// A source can report insufficient capacity with two empty buffers and a
+// count above capacity. Only a count query repeats that call with capacity
+// -1 to obtain the full count and spans. Tokens and media spans use
+// host_allocator. No source VM references escape. On failure all outputs are
+// empty and |out_explained| identifies a message intended for the input owner.
 iree_status_t loom_serve_text_chat_prepare_input(
-    const loom_serve_text_chat_t* chat, iree_host_size_t prompt_offset,
+    const loom_serve_text_chat_t* chat,
+    const loom_serve_text_chat_completion_t* checkpoint,
     loom_serve_text_chat_input_format_t format,
     loom_serve_text_chat_boundary_t boundary, iree_host_size_t capacity,
-    iree_host_size_t input_shift, iree_allocator_t host_allocator,
-    iree_vm_buffer_t** out_tokens, iree_host_size_t* out_count,
-    loom_serve_text_media_span_t** out_media_spans,
+    iree_allocator_t host_allocator, iree_vm_buffer_t** out_tokens,
+    iree_host_size_t* out_count, loom_serve_text_media_span_t** out_media_spans,
     iree_host_size_t* out_media_span_count, bool* out_explained);
 
 // One validated chat request independent of its input transport.
@@ -151,6 +159,9 @@ typedef struct loom_serve_text_chat_t {
   iree_vm_buffer_t* options;
   // Source-rendered canonical prompt ending at its generation boundary.
   iree_string_builder_t prompt;
+  // Immutable source-authored (tag, start, length) ranges in prompt bytes.
+  // NULL for plain prompts, including raw completions.
+  iree_vm_buffer_t* input_controls;
   // Incremental output owned by this request, independent of transport mode.
   struct {
     // Source state at the generation boundary, used for canonical history.
@@ -291,11 +302,13 @@ iree_status_t loom_serve_text_chat_output_next(
 // Completed response metadata and the identity of its retained model state.
 // The source environment outlives this value; request/body/response storage
 // need not. The final unconsumed prediction belongs to the native endpoint.
-typedef struct loom_serve_text_chat_completion_t {
+struct loom_serve_text_chat_completion_t {
   // Owned VM storage, including any backing aliased by the source result.
   iree_vm_buffer_t* storage;
   // Canonical transcript borrowing storage, not request or invocation memory.
   iree_string_view_t transcript;
+  // Immutable control byte ranges through the entire canonical transcript.
+  iree_vm_buffer_t* input_controls;
   // Source authorization to reuse device state for this canonical transcript.
   // A truncated source construct can require replay despite valid wire output.
   bool reusable;
@@ -304,19 +317,19 @@ typedef struct loom_serve_text_chat_completion_t {
   iree_vm_buffer_t* consumed_tokens;
   // Exact ordered media identity contributing to this completed history.
   loom_serve_text_chat_media_identity_t media;
-} loom_serve_text_chat_completion_t;
+};
 
 // Releases a completed checkpoint; zero-initialized values are accepted.
 void loom_serve_text_chat_completion_deinitialize(
     loom_serve_text_chat_completion_t* completion);
 
 // Copies a completed checkpoint reference. Source and target may be released
-// independently; transcript, consumed IDs and media remain immutable.
+// independently. Transcript, controls, consumed IDs and media stay immutable.
 void loom_serve_text_chat_completion_retain(
     const loom_serve_text_chat_completion_t* source,
     loom_serve_text_chat_completion_t* out_completion);
 
-// Whether the request extends both the canonical transcript and exact ordered
+// Whether the request extends the exact transcript, control ranges and ordered
 // media identity of a completed checkpoint.
 bool loom_serve_text_chat_completion_is_prefix(
     const loom_serve_text_chat_completion_t* completion,

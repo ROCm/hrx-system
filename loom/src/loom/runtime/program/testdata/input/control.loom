@@ -2,6 +2,8 @@ func.decl import("input") @encode(%text: buffer, %flags: i32, %capacity: i64) ->
 
 func.decl import("input") @encode_marked(%text: buffer, %flags: i32, %capacity: i64, %markers: buffer) -> (buffer, i64)
 
+func.decl import("input") @encode_prompt(%text: buffer, %flags: i32, %capacity: i64, %controls: buffer) -> (buffer, i64)
+
 func.decl import("input") @decode(%tokens: buffer, %flags: i32, %capacity: i64) -> (buffer, i64)
 
 func.decl import("input") @lookup(%token: buffer) -> (i32)
@@ -50,6 +52,11 @@ func.def public @token_or_default(%text: buffer, %fallback: i32, %attempts: buff
 func.def public @marked(%text: buffer, %flags: i32, %capacity: i64, %markers: buffer) -> (buffer, i64, buffer) {
   %ids, %count = func.call @encode_marked(%text, %flags, %capacity, %markers) : (buffer, i32, i64, buffer) -> (buffer, i64)
   func.return %ids, %count, %markers : buffer, i64, buffer
+}
+
+func.def public @prompt(%text: buffer, %flags: i32, %capacity: i64, %controls: buffer) -> (buffer, i64, buffer) {
+  %ids, %count = func.call @encode_prompt(%text, %flags, %capacity, %controls) : (buffer, i32, i64, buffer) -> (buffer, i64)
+  func.return %ids, %count, %controls : buffer, i64, buffer
 }
 
 func.def public @find(%token: buffer) -> (i32) {

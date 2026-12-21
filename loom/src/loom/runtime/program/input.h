@@ -16,9 +16,16 @@
 extern "C" {
 #endif
 
-// Storage option for the two Loom encode imports. Only the tokenizer flags
+// Storage option for the Loom encode imports. Only the tokenizer flags
 // in the low bits are passed to the tokenizer.
 enum { LOOM_RUNTIME_INPUT_ENCODE_FLAG_ALLOW_SHORT_BUFFER = 1u << 16 };
+
+// Each byte range is a little-endian u32 (tag, start, length) triple.
+enum { LOOM_RUNTIME_INPUT_MARKER_SIZE = 3 * sizeof(uint32_t) };
+
+// Checks the order, extent and UTF-8 boundaries of model-authored ranges.
+iree_status_t loom_runtime_input_validate_controls(
+    iree_string_view_t text, iree_const_byte_span_t controls);
 
 // Synchronous model-input capabilities, with no model policy or device access.
 // The "input" module exports:
@@ -28,6 +35,8 @@ enum { LOOM_RUNTIME_INPUT_ENCODE_FLAG_ALLOW_SHORT_BUFFER = 1u << 16 };
 //   encode(buffer text, i32 flags, i64 capacity)
 //       -> (buffer little_endian_ids, i64 count)
 //   encode_marked(buffer text, i32 flags, i64 capacity, buffer markers)
+//       -> (buffer little_endian_ids, i64 count)
+//   encode_prompt(buffer text, i32 flags, i64 capacity, buffer controls)
 //       -> (buffer little_endian_ids, i64 count)
 //   decode(buffer little_endian_ids, i32 flags, i64 byte_capacity)
 //       -> (buffer text, i64 byte_length)
@@ -59,6 +68,15 @@ enum { LOOM_RUNTIME_INPUT_ENCODE_FLAG_ALLOW_SHORT_BUFFER = 1u << 16 };
 // ID and byte width. A partial, missing, or truncated match yields (tag, 0,
 // 0). Tags are opaque. The returned count must fit u32. The table is only
 // usable on success. Measurement resolves markers without retaining IDs.
+//
+// encode_prompt uses the same table and capacity conventions. Each range
+// must name a whole UTF-8 spelling with a vocabulary ID (as in lookup).
+// It emits exactly that ID, independent of the token's matching attributes.
+// Each nonempty gap is one literal input with NO_SPECIAL_TOKEN_MATCHING.
+// Framing comes from the source, so ADD_SPECIAL_TOKENS is invalid. Only
+// source-authored controls belong in the table. An empty table keeps the
+// whole prompt literal. An omitted control in a bounded prefix resolves to
+// (tag, 0, 0). All spellings must exist even when measuring or truncating.
 //
 // decode consumes every ID and returns a zero-padded byte_capacity buffer with
 // its live UTF-8 byte length. Insufficient capacity fails with

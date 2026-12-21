@@ -419,10 +419,11 @@ returns little-endian 32-bit token IDs and a live `count`. A nonnegative
 `capacity` slots. Unused slots are zero in either case. Capacity `-1`
 measures the complete input and returns an empty ID buffer and the exact count.
 
-The storage flag works with both `encode` and `encode_marked`. It can be
-combined with `ADD_SPECIAL_TOKENS = 4` for tokenizer-defined framing and
-`NO_SPECIAL_TOKEN_MATCHING = 8` to encode special-token spellings as ordinary
-text. Measurement applies the same tokenization flags.
+All three encode imports support the storage flag and measurement. With
+`encode` and `encode_marked`, `ADD_SPECIAL_TOKENS = 4` selects tokenizer
+framing and `NO_SPECIAL_TOKEN_MATCHING = 8` treats special-token spellings
+as ordinary text. With [`encode_prompt`](#chat-prompt-controls), the template
+supplies the framing and selects individual occurrences.
 
 `decode(ids, flags, byte_capacity)` consumes the complete ID buffer, so pass
 only the live IDs. It returns a zero-padded UTF-8 buffer and live byte length.
@@ -670,6 +671,49 @@ releases it when rendering ends, including on errors. An empty buffer is a
 valid context. Returning just `(fragment, state)` selects the scalar-only
 signatures. The service checks the three signatures together at registration.
 
+### Chat prompt controls
+
+A user can quote a control such as `<think>` in a question. When the template
+appends `<think>` to start the reply, only the second occurrence should select
+the control ID. A policy that makes this distinction supplies three matching
+exports. They work with or without a render context.
+
+```text
+chat_end(state[, context]) -> (fragment, state, controls)
+prepare_input(text, markers, marker_count, format, boundary, capacity, controls)
+    -> (tokens, count, spans)
+complete_text(prompt, response, content, reasoning, tools, initial_state, final_state, controls)
+    -> (transcript, reusable, transcript_controls)
+```
+
+`chat_end` returns ordered, disjoint little-endian `u32` triples
+`(tag, byte_offset, byte_length)` over the **whole joined prompt**. Record
+each trusted occurrence as the template emits it. For `<think><think>`, the
+single record `(0, 7, 7)` selects the second occurrence. Tags belong to
+the policy. An empty table makes the whole prompt literal.
+
+`prepare_input` receives a writable copy relative to its input text, including
+on a count retry or when encoding just the suffix after a checkpoint. A raw
+completion supplies a null buffer and bypasses chat rendering. The policy
+can use its existing raw encoding path in that case.
+
+`input.encode_prompt(text, flags, capacity, controls)` encodes each intervening
+text interval with special-token matching disabled. Each range must cover one
+complete vocabulary spelling at UTF-8 boundaries. It emits that exact ID
+regardless of the token's matching rules. The import replaces each byte
+range with `(tag, token_offset, 1)`, or `(tag, 0, 0)` if a capacity limit
+omitted it. Unknown spellings fail even beyond the limit. The source owns
+framing, so `ADD_SPECIAL_TOKENS` is invalid. The separate media plan
+continues to identify projections.
+
+`complete_text` receives the original read-only ranges and the validated
+`parse_tools` JSON array. Source can distinguish tool syntax from names and
+argument text while constructing ranges over the complete canonical transcript.
+A named continuation must preserve the saved bytes, ranges (including tags),
+and media. This lets the service keep the consumed IDs and feed the pending
+prediction once. Policies without these extra arguments and results retain
+their existing encoding and tool formatting.
+
 ### Tool-call translation
 
 Text policy owns the generated grammar and canonical history. Its
@@ -677,7 +721,7 @@ Text policy owns the generated grammar and canonical history. Its
 returns one complete UTF-8 JSON array. For example,
 `[{"type":"function","function":{"name":"read","arguments":"{}"}}]` reports
 one call and `[]` reports none. The host checks the whole document before
-calling `render_tool`. Invalid UTF-8 or an extra value after the array fails
+formatting calls. Invalid UTF-8 or an extra value after the array fails
 the completion. The host treats each decoded `arguments` string as opaque,
 assigns call IDs, and encodes the same records for HTTP and SSE. The harness
 owns tool execution, permissions, argument validation, and call repair.
@@ -700,7 +744,9 @@ A rejection from `chat_message` refers to the whole message, even if several
 calls have already rendered. A short explanation of the violated rule lets
 the caller correct the request without echoing private argument values.
 
-`render_tool` must preserve the call data when formatting the next turn, and
+Without prompt controls, the host also uses `render_tool` for generated calls
+and passes the concatenated fragments to `complete_text`. The source must
+preserve the call data when formatting the next turn, and
 `complete_text` can authorize retained state reuse only when its canonical
 bytes match the generated history. For automatic reuse the service also
 compares the consumed IDs and media placements with the full input returned

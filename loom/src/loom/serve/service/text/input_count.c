@@ -100,8 +100,8 @@ iree_status_t loom_serve_text_input_count_run(
   if (iree_status_is_ok(status)) {
     failure.location.stage = LOOM_SERVE_TEXT_REQUEST_STAGE_INPUT;
     status = loom_serve_text_chat_prepare_input(
-        &chat, 0, LOOM_SERVE_TEXT_CHAT_INPUT_RENDERED,
-        LOOM_SERVE_TEXT_CHAT_BOUNDARY_FRESH, context_capacity, 0,
+        &chat, NULL, LOOM_SERVE_TEXT_CHAT_INPUT_RENDERED,
+        LOOM_SERVE_TEXT_CHAT_BOUNDARY_FRESH, context_capacity,
         queue->host_allocator, NULL, &queue->input_tokens, &media_spans,
         &media_span_count, &failure.has_explanation);
   }

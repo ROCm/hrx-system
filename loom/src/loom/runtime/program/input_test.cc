@@ -108,13 +108,11 @@ class InputTest : public ::testing::TestWithParam<bool> {
     IREE_ASSERT_OK(
         loom_runtime_input_module_create(environment, capability_tokenizer,
                                          input_allocator.allocator(), &module));
-    const iree_string_view_t roots[] = {IREE_SVL("tokens"),
-                                        IREE_SVL("marked"),
-                                        IREE_SVL("find"),
-                                        IREE_SVL("check"),
-                                        IREE_SVL("text"),
-                                        IREE_SVL("single_token"),
-                                        IREE_SVL("token_or_default")};
+    const iree_string_view_t roots[] = {
+        IREE_SVL("tokens"),       IREE_SVL("marked"),
+        IREE_SVL("prompt"),       IREE_SVL("find"),
+        IREE_SVL("check"),        IREE_SVL("text"),
+        IREE_SVL("single_token"), IREE_SVL("token_or_default")};
     const loom_runtime_sources_t sources = {.base_directory = IREE_SV(".")};
     IREE_ASSERT_OK(loom_runtime_program_allocate(
         target_environment, environment, &sources,
@@ -284,6 +282,86 @@ TEST_P(InputTest, MarkedRangesSelectOnlyWholeRawMatchesInThePrefix) {
     iree_vm_variant_span_reset(iree_vm_variant_span_from_array(arguments));
     iree_vm_variant_span_reset(iree_vm_variant_span_from_array(results));
   }
+}
+
+TEST_P(InputTest, ExplicitControlsSeparateLiteralIntervals) {
+  ASSERT_NO_FATAL_FAILURE(LoadTokenizer(R"({
+    "model":{"type":"BPE","merges":[],"vocab":{"b":0,"z":1,"é":2}},
+    "added_tokens":[{"id":3,"content":"zz","special":false,"normalized":true,
+                     "single_word":false,"lstrip":false,"rstrip":false}],
+    "normalizer":{"type":"Replace","pattern":{"String":"a"},"content":"bbb"}
+  })"));
+  // The ordinary "zz" produces two IDs even though this tokenizer adds a
+  // normalized match. Expansion fills the estimated buffer exactly before
+  // the final control, which must grow it without replaying the first gap.
+  const uint32_t ids[] = {2, 3, 0, 0, 0, 0, 1, 1, 3};
+  for (int capacity : {-1, 0, 4, 9}) {
+    SCOPED_TRACE(capacity);
+    iree_vm_variant_t arguments[] = {
+        Text(IREE_SV("ézzbazzzz")), iree_vm_variant_from_i32(kAllowShortBuffer),
+        iree_vm_variant_from_i64(capacity),
+        Words({7, 2, 2, 8, 8, 2}, kReadWrite)};
+    iree_vm_variant_t results[3] = {};
+    IREE_ASSERT_OK(Invoke(IREE_SV("prompt"),
+                          iree_vm_variant_span_from_array(arguments),
+                          iree_vm_variant_span_from_array(results)));
+    int64_t count = 0;
+    IREE_ASSERT_OK(iree_vm_i64_from_variant(results[1], &count));
+    ASSERT_EQ(count, capacity < 0 ? 9 : capacity);
+    auto expect = [&](int result, const uint32_t* words, size_t size) {
+      iree_vm_buffer_t* buffer = nullptr;
+      IREE_ASSERT_OK(iree_vm_buffer_ptr_from_variant_borrowed(
+          &types, results[result], &buffer));
+      ASSERT_EQ(iree_vm_buffer_length(buffer), size * 4);
+      const auto* bytes =
+          static_cast<const uint8_t*>(iree_vm_buffer_const_data(buffer));
+      for (size_t i = 0; i < size; ++i) {
+        EXPECT_EQ(iree_unaligned_load_le_u32(bytes + i * 4), words[i]);
+      }
+    };
+    expect(0, ids, capacity < 0 ? 0 : count);
+    const uint32_t first = count > 1 ? 1 : 0;
+    const uint32_t last = count > 8 ? 1 : 0;
+    const uint32_t controls[] = {7, first, first, 8, 8 * last, last};
+    expect(2, controls, IREE_ARRAYSIZE(controls));
+    iree_vm_variant_span_reset(iree_vm_variant_span_from_array(results));
+    iree_vm_variant_span_reset(iree_vm_variant_span_from_array(arguments));
+  }
+}
+
+TEST_P(InputTest, AdjacentControlsNeedOnlyResultStorage) {
+  input_allocator.remaining_bytes = 512;
+  iree_vm_variant_t arguments[] = {Text(IREE_SV("<bos>zz")),
+                                   iree_vm_variant_from_i32(kAllowShortBuffer),
+                                   iree_vm_variant_from_i64(kContextCapacity),
+                                   Words({0, 0, 5, 0, 5, 2}, kReadWrite)};
+  iree_vm_variant_t results[3] = {};
+  IREE_ASSERT_OK(Invoke(IREE_SV("prompt"),
+                        iree_vm_variant_span_from_array(arguments),
+                        iree_vm_variant_span_from_array(results)));
+  int64_t count = 0;
+  IREE_ASSERT_OK(iree_vm_i64_from_variant(results[1], &count));
+  EXPECT_EQ(count, 2);
+  iree_vm_variant_span_reset(iree_vm_variant_span_from_array(results));
+  iree_vm_variant_span_reset(iree_vm_variant_span_from_array(arguments));
+}
+
+TEST_P(InputTest, RejectsInvalidControlsEvenOutsidePrefix) {
+  auto reject = [&](int32_t flags, int32_t start, int32_t length) {
+    iree_vm_variant_t arguments[] = {
+        Text(IREE_SV("aézz")), iree_vm_variant_from_i32(flags),
+        iree_vm_variant_from_i64(1), Words({0, start, length}, kReadWrite)};
+    iree_vm_variant_t results[3] = {};
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_INVALID_ARGUMENT,
+        Invoke(IREE_SV("prompt"), iree_vm_variant_span_from_array(arguments),
+               iree_vm_variant_span_from_array(results)));
+    iree_vm_variant_span_reset(iree_vm_variant_span_from_array(results));
+    iree_vm_variant_span_reset(iree_vm_variant_span_from_array(arguments));
+  };
+  reject(0, 1, 4);  // "ézz" has no vocabulary entry.
+  reject(0, 1, 1);  // Ends inside a UTF-8 character.
+  reject(IREE_TOKENIZER_ENCODE_FLAG_ADD_SPECIAL_TOKENS, 3, 2);
 }
 
 TEST_P(InputTest, UnmatchedMarkerPreservesWordBoundary) {
