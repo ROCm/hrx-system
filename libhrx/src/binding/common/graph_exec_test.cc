@@ -2097,4 +2097,48 @@ TEST_F(GraphExecTest,
   EXPECT_EQ(initial_timeline_value, final_timeline_value);
 }
 
+TEST_F(GraphExecTest, NoOpGraphUpdatePreservesImmutableRecording) {
+  constexpr size_t kSize = 32;
+  iree_hal_streaming_buffer_t* storage = nullptr;
+  iree_hal_streaming_graph_t* graph = nullptr;
+  iree_hal_streaming_graph_exec_t* executable = nullptr;
+  ScopeExit release_handles([&] {
+    IREE_EXPECT_OK(iree_hal_streaming_stream_synchronize(stream_));
+    iree_hal_streaming_graph_exec_release(executable);
+    iree_hal_streaming_graph_release(graph);
+    iree_hal_streaming_memory_release_wrapped_buffer(storage);
+  });
+  IREE_ASSERT_OK(iree_hal_streaming_memory_allocate_host_staging(
+      context_, kSize, &storage));
+  IREE_ASSERT_OK(iree_hal_streaming_graph_create(
+      context_, IREE_HAL_STREAMING_GRAPH_FLAG_NONE, iree_allocator_system(),
+      &graph));
+  auto fill = iree_hal_streaming_graph_make_fill(
+      storage->device_ptr, {storage, 0}, 0x5au, 1, kSize, 1, 0);
+  IREE_ASSERT_OK(iree_hal_streaming_graph_add_fill_node(graph, nullptr, 0,
+                                                        &fill, nullptr));
+  IREE_ASSERT_OK(iree_hal_streaming_graph_instantiate(
+      graph, IREE_HAL_STREAMING_GRAPH_INSTANTIATE_FLAG_NONE, &executable));
+
+  // No-op update with identical topology and parameters must succeed without
+  // invalidating or corrupting the immutable recording.
+  iree_hal_streaming_graph_node_t* error_node = nullptr;
+  iree_hal_streaming_graph_exec_update_result_t update_result =
+      IREE_HAL_STREAMING_GRAPH_EXEC_UPDATE_ERROR;
+  IREE_ASSERT_OK(iree_hal_streaming_graph_exec_update(
+      executable, graph, &error_node, &update_result));
+  EXPECT_EQ(update_result, IREE_HAL_STREAMING_GRAPH_EXEC_UPDATE_SUCCESS);
+  EXPECT_EQ(error_node, nullptr);
+
+  memset(storage->host_ptr, 0, kSize);
+  iree_hal_streaming_graph_exec_launch_result_t launch_result;
+  IREE_ASSERT_OK(iree_hal_streaming_graph_exec_launch(executable, stream_,
+                                                      &launch_result));
+  IREE_ASSERT_OK(iree_hal_streaming_stream_synchronize(stream_));
+  const auto* bytes = static_cast<const uint8_t*>(storage->host_ptr);
+  for (size_t i = 0; i < kSize; ++i) {
+    EXPECT_EQ(bytes[i], 0x5au);
+  }
+}
+
 }  // namespace
