@@ -57,6 +57,12 @@ origin advances by binding_stride bytes and restarts after period records.
 Each piece occupies one shim descriptor. The core DMA takes and returns
 one credit for their concatenation.
 
+fifo.limit precedes a direct load, store, chain or interleaved output.
+An aligned selector word in tile (value_column, value_row) gives the
+live number of records in units of value_unit. Zero transfers nothing.
+The value must be divisible by value_unit and describe at most records.
+value_program prepares one queue write for the entire traversal.
+
 fifo.load.indexed and fifo.store.indexed add one unsigned byte displacement
 to the relocated binding address before enabling the shim. Its source is
 the aligned word at value_offset in tile (value_column, value_row). The
@@ -356,6 +362,10 @@ AIE4_ARRAY_DESCRIPTOR_SET = DescriptorSet(
             "fifo.piece",
             ("binding", "binding_offset", "length"),
             ("period", "binding_stride", *_WORD_DIMENSIONS),
+        ),
+        _operation(
+            "fifo.limit",
+            ("value_column", "value_row", "value_limit", "value_unit", "value_program"),
         ),
     ),
     requires_explicit_asm_surface=True,

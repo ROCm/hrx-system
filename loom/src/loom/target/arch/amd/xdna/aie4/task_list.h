@@ -47,7 +47,21 @@ enum {
   AIE4_LIST_MAX_SEGMENTS = 16 * AIE4_LIST_ITERATIONS - AIE4_LIST_DEPTH,
   AIE4_LIST_WIDE = 1u,
   AIE4_LIST_PITCHED = 2u,
-  AIE4_LIST_PROGRAMS = 4,
+  // One bounded traversal issues its descriptor chain at most once.
+  AIE4_TASK_REPEAT = 4,
+  AIE4_TASK_PROGRAMS = 5,
+};
+
+// A single SRAM count chooses between one finite shim task and a write
+// back to the helper's scratch. The first two words become the result.
+enum {
+  AIE4_REPEAT_LENGTH,
+  AIE4_REPEAT_SHIFT,
+  AIE4_REPEAT_SCALE,
+  AIE4_REPEAT_FIRST_SLOT,
+  AIE4_REPEAT_SCRATCH,
+  AIE4_REPEAT_QUEUE_DELTA,
+  AIE4_REPEAT_ARGUMENTS,
 };
 
 // Each terminal consumes one credit without issuing a payload transfer.

@@ -215,8 +215,6 @@ typedef struct loom_pipeline_transport_field_t {
 // for each segment, and a prefix of records within each segment. Targets
 // without a native realization execute the transfer worker itself.
 typedef struct loom_pipeline_indexed_transport_t {
-  // Record progression relative to the loaded displacement.
-  loom_pipeline_transport_phase_t phase;
   // One outer read held for the entire phase.
   const loom_channel_plan_action_t* acquisition;
   // Load selecting a segment, its displacement if present.
@@ -248,6 +246,8 @@ typedef struct loom_pipeline_indexed_transport_t {
   iree_host_size_t destination_count;
   // The selected inner prefix can have no records.
   bool limit_may_be_empty;
+  // Record projections relative to the selected origin, in transfer order.
+  loom_pipeline_transport_phase_t phases[];
 } loom_pipeline_indexed_transport_t;
 
 // One source lifetime feeding independently published records in ordered

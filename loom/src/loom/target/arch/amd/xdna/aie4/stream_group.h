@@ -10,6 +10,7 @@
 #include "loom/analysis/storage_geometry.h"
 #include "loom/target/arch/amd/xdna/aie4/array_descriptors.h"
 #include "loom/target/arch/amd/xdna/aie4/layout.h"
+#include "loom/target/arch/amd/xdna/aie4/task_list.h"
 #include "loom/target/arch/amd/xdna/array/invocation.h"
 #include "loom/target/arch/amd/xdna/array/worker.h"
 
@@ -65,6 +66,8 @@ typedef struct loom_aie4_action_t {
 typedef struct loom_aie4_stream_index_t {
   // Progressions of both fields relative to the admitted record.
   const loom_pipeline_indexed_transport_t* traversal;
+  // Identity of an equal, whole selector loaded during one DMA group.
+  const loom_aie4_action_t* source;
   // Invocation channel supplying the relative address.
   iree_host_size_t channel;
   // Tile holding the offset record.
@@ -150,9 +153,16 @@ static inline bool loom_aie4_uses_task_writer(
   return stream->index && stream->index->mode != UINT8_MAX;
 }
 
+static inline bool loom_aie4_uses_record_limit(
+    const loom_aie4_stream_t* stream) {
+  return stream->index && stream->index->mode == AIE4_TASK_REPEAT;
+}
+
 // Input progress established while binding the core's channel actions.
 enum {
   LOOM_AIE4_INPUT_ORDER_UNPROVEN,
+  // At most one streaming input and no local link to another core.
+  LOOM_AIE4_INPUT_ORDER_SINGLE,
   // Both inputs advance one record and return both credits in each round.
   LOOM_AIE4_INPUT_ORDER_PAIRED,
   // Two external inputs, fixed control flow and no links to other cores.

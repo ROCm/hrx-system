@@ -296,6 +296,39 @@ publish this single record directly, even in a FIFO with multiple slots.
 There is no read-ahead or iterator to reset. This is how the weight pair
 reaches SRAM.
 
+### Transfer only the records a worker needs
+
+One FIFO slot can hold fields from several bindings or several regions
+of one binding. Reserve the slot once, copy into consecutive subviews in
+slot order, wait for all copies, and publish the slot. The consumer sees
+one complete record. For output, hold the read until all its fields
+have been written. Each transfer keeps its own external shape and pitch.
+
+Use the end of the transfer loop to select a prefix. For example, a
+planner can publish a count in units of six words per item.
+
+```loom
+%raw = view.load %selector[1] : view<2xi32> -> i32
+%units = scalar.assume %raw [range(%raw, 0, 48), multiple_of(%raw, 6)] : i32
+%end = index.cast %units : i32 to index
+```
+
+With a loop from zero to `%end` in steps of six, 18 selects three
+records and zero leaves the payload bindings untouched. The binding
+sizes cover the largest permitted prefix. Hold the selector's read
+through the loop. The producer, worker, and consumer must agree on
+the number of records to exchange.
+
+On AIE4, a fixed origin and one such bound let the shim repeat a chain
+of descriptors, one per field. The controller issues one task for a
+nonempty prefix. This form supports up to 64 advancing origins per
+field and up to 4,096 visits in the task. The selector occupies a
+compute tile in the issuing column with 64 bytes free above resident
+data. On AIE2P, place the transfer workers where they can address
+the slots and selector while the computing core runs. The
+[bounded record example](https://github.com/ROCm/hrx-system/blob/main/loom/target/amd/xdna/test/native/bounded_records.loom)
+uses the two neighbors of the computing core.
+
 ### Select a stream on the device
 
 A router can pick an expert in a weight bank and start reading its panels
@@ -342,9 +375,10 @@ descriptor per entry and starts the chain once. Two input engines and
 one output engine share each pool of 16 descriptors. AIE2P executes the
 transfer loops on adjacent cores.
 
-On AIE4 the number of segments is fixed. Each length must fit in an
-unsigned word and describe a positive whole number of panels up to the
-declared maximum. Keep both fields stable through the transfer. The
+In the direct AIE4 chain the number of segments is fixed. Each length
+is a positive whole number of panels expressed in 32-bit words. A
+run-time outer bound or an empty segment uses a device-generated task
+list. Keep the selector fields stable through the transfer. The
 compute strand must acquire or publish exactly the sum of the actual
 panel counts. Use the same sizes on both sides. The hardware waits for
 FIFO credits, so a mismatch can stall the program.

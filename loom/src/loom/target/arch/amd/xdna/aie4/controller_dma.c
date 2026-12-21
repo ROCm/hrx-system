@@ -398,7 +398,10 @@ static iree_status_t loom_aie4_start_relay(loom_aie4_controller_t* job,
   }
   loom_aie4_issue_chain(&job->page, &chain);
   for (int i = 1; i >= 0; --i) {
-    loom_aie4_queue_tasks(job, &transfer->endpoints[i]);
+    // A record limit gives the task writer sole ownership of the shim kick.
+    if (!fifo->limit || transfer->endpoints[i].tile.row) {
+      loom_aie4_queue_tasks(job, &transfer->endpoints[i]);
+    }
   }
   return iree_ok_status();
 }
@@ -648,7 +651,10 @@ iree_status_t loom_aie4_start_fifos(loom_aie4_controller_t* job,
     }
     for (uint64_t mask = plan->endpoints[i]; mask; mask &= mask - 1) {
       const uint32_t f = iree_math_count_trailing_zeros_u64(mask);
-      loom_aie4_queue_tasks(job, &fifos->members[f].transfer.endpoints[i]);
+      const loom_aie4_fifo_t* fifo = &fifos->members[f];
+      if (!fifo->limit || fifo->transfer.endpoints[i].tile.row) {
+        loom_aie4_queue_tasks(job, &fifo->transfer.endpoints[i]);
+      }
     }
   }
   return loom_aie4_reserve(&job->page, run_bytes, 0);

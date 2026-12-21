@@ -171,6 +171,7 @@ static bool loom_aie4_place_lists(loom_aie4_stream_t* streams, bool fresh_group,
                                   loom_aie4_column_scratch_t* scratch) {
   for (loom_aie4_stream_t* stream = streams; stream; stream = stream->next) {
     if (!loom_aie4_uses_task_writer(stream) ||
+        loom_aie4_uses_record_limit(stream) ||
         (!fresh_group && stream->peer != UINT8_MAX)) {
       continue;
     }
@@ -295,6 +296,24 @@ static void loom_aie4_share_input(const loom_xdna_array_family_t* family,
   }
 }
 
+// A common output engine can advance two producers only when they publish
+// equally many times. The same word loaded into distinct credits by one
+// independent DMA group also has one identity.
+static bool loom_aie4_same_limit(const loom_aie4_stream_t* a,
+                                 const loom_aie4_stream_t* b) {
+  if (!a->index && !b->index) {
+    return true;
+  }
+  if (!loom_aie4_uses_record_limit(a) || !loom_aie4_uses_record_limit(b)) {
+    return false;
+  }
+  const loom_aie4_stream_index_t* x = a->index;
+  const loom_aie4_stream_index_t* y = b->index;
+  return x->source && x->source == y->source &&
+         x->traversal->step == y->traversal->step &&
+         x->traversal->limit.offset == y->traversal->limit.offset;
+}
+
 // Emit two full records in ascending origin order. Adjacent writers
 // extend the outer axis. Other pairs need a wrap at the end of one
 // writer's record and an axis stepping to the second writer's origin.
@@ -302,7 +321,7 @@ static bool loom_aie4_interleaved_outputs(const loom_xdna_dma_facts_t* shim,
                                           const loom_aie4_stream_t* a,
                                           const loom_aie4_stream_t* b,
                                           uint32_t* out_step) {
-  if (a->index || b->index || a->pieces || b->pieces ||
+  if (a->pieces || b->pieces || !loom_aie4_same_limit(a, b) ||
       a->transfer.ordinal != b->transfer.ordinal ||
       a->transfer.length != b->transfer.length ||
       a->phase->transfers != b->phase->transfers ||
@@ -530,13 +549,14 @@ static bool loom_aie4_join_stream_group(
           // With one input or paired inputs, a faster producer can only
           // wait for a round whose input credits it has already returned.
           if (worker->input_order == LOOM_AIE4_INPUT_ORDER_PAIRED ||
-              stream->owner->binding_count <= 2) {
+              worker->input_order == LOOM_AIE4_INPUT_ORDER_SINGLE) {
             candidates[candidate_count++] =
                 (loom_aie4_output_t){.stream = stream,
                                      .program = worker->program,
                                      .ordinal = ordinal};
           }
           if (stream->binding_policy == LOOM_AIE4_STREAM_EXCLUSIVE_OUTPUT &&
+              !loom_aie4_uses_record_limit(stream) &&
               stream->phase->transfers <= UINT32_MAX) {
             const uint64_t bytes =
                 stream->phase->transfers * stream->transfer.length;

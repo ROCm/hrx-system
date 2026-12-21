@@ -980,11 +980,18 @@ any number of panels. The shim writes 128 rows per panel, preserving
 the caller's row stride. The workers can be declared in either order.
 
 Loom pairs workers running the same program with independent writes,
-matching record dimensions, and adjacent destinations along the outer
-record dimension. A pair with two inputs must return both input credits
-in each round. Each worker retains its own FIFO. The column sends one
-record from each in destination order. If neither placement fits, the
-new worker starts the next group.
+matching record dimensions, and equal visit counts. Adjacent destinations
+extend the outer record dimension. A spare dimension can also step
+between disjoint strips. A pair with two inputs must return both input
+credits in each round. Each worker retains its own FIFO. The column sends
+one record from each in destination order.
+
+For a variable prefix, each worker can read the same count into its
+own selector slot. Simultaneous loads of the same selector bytes let
+the compiler prove that both output loops, with the same step, end
+together. A common upper bound alone leaves the workers independent.
+When neither pairing nor a complete drain fits, the next worker runs
+in a separate group.
 
 The fanout example places four writers in one column with this command.
 It checks both the result and an untouched strip at the end of each row.

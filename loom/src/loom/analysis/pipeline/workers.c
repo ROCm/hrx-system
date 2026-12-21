@@ -951,6 +951,9 @@ static iree_status_t loom_pipeline_transport_phase(
       completion = NULL;
       continue;
     }
+    if (step->kind != LOOM_PIPELINE_TRANSPORT_STEP_TRANSFER) {
+      return iree_ok_status();
+    }
     const loom_kernel_async_stream_t* stream =
         block_streams[step->op->parent_block->region_index];
     const loom_kernel_async_transfer_t* transfer = step->source.transfer;
@@ -1179,7 +1182,7 @@ static iree_status_t loom_pipeline_indexed_destinations(
     const loom_channel_plan_t* plan,
     const loom_pipeline_transport_step_t* steps, iree_host_size_t count,
     loom_pipeline_indexed_transport_t* indexed) {
-  const loom_channel_plan_action_t* publish = indexed->phase.completion;
+  const loom_channel_plan_action_t* publish = indexed->phases->completion;
   if (publish->kind != LOOM_CHANNEL_PLAN_ACTION_KIND_PUBLISH ||
       steps[0].kind != LOOM_PIPELINE_TRANSPORT_STEP_CHANNEL ||
       steps[0].op->parent_block != publish->op->parent_block ||
@@ -1231,12 +1234,12 @@ static iree_status_t loom_pipeline_indexed_transport(
     const loom_value_fact_cfg_region_t* structure,
     const loom_kernel_async_stream_t* const* block_streams,
     const loom_pipeline_transport_step_t* steps, iree_host_size_t count,
-    const loom_op_t* const* loads, uint32_t load_count,
-    loom_pipeline_worker_t* worker) {
+    iree_host_size_t transfer_count, const loom_op_t* const* loads,
+    uint32_t load_count, loom_pipeline_worker_t* worker) {
   const loom_pipeline_transport_step_t* release = &steps[count - 1];
   // The finite credit summary stops at copy and fanout. In that case
   // prove completion within the producing iteration before retaining it.
-  const bool forwards = count > 6;
+  const bool forwards = worker->channels.action_count > 4;
   if (steps[0].scope != LOOM_CFG_LOOP_NEST_NONE ||
       release->scope != LOOM_CFG_LOOP_NEST_NONE ||
       !loom_channel_release_isa(release->op) ||
@@ -1335,27 +1338,41 @@ static iree_status_t loom_pipeline_indexed_transport(
       return iree_ok_status();
     }
   }
+  // All DMA sites belong to one admission. Extra channel actions may
+  // distribute that completed record before the selector is released.
+  if (worker->channels.action_count < 4 ||
+      (transfer_count > 1 &&
+       (displacement || !indexed.limit.width || segments != 1))) {
+    return iree_ok_status();
+  }
+  const iree_host_size_t body_count = 2 + count - worker->channels.action_count;
+  if (steps[body_count].kind != LOOM_PIPELINE_TRANSPORT_STEP_CHANNEL) {
+    return iree_ok_status();
+  }
+  loom_pipeline_indexed_transport_t* retained;
+  IREE_RETURN_IF_ERROR(iree_arena_allocate(
+      arena, sizeof(*retained) + transfer_count * sizeof(*retained->phases),
+      (void**)&retained));
+  *retained = indexed;
   bool valid = false;
   IREE_RETURN_IF_ERROR(loom_pipeline_transport_phase(
-      arena, worker, structure, block_streams, steps + 1, 4, NULL, &indexed,
-      &indexed.phase, &valid));
+      arena, worker, structure, block_streams, steps + 1, body_count, NULL,
+      retained, retained->phases, &valid));
   if (!valid) {
     return iree_ok_status();
   }
-  if (segments > 1 && steps[2].scope == scope && !indexed.phase.byte_stride) {
-    indexed.phase.period = 1;
+  if (segments > 1 && steps[2].scope == scope &&
+      !retained->phases->byte_stride) {
+    retained->phases->period = 1;
   }
   if (forwards) {
     IREE_RETURN_IF_ERROR(loom_pipeline_indexed_destinations(
-        module, arena, &worker->channels, steps + 5, count - 6, &indexed));
-    if (!indexed.destination_count) {
+        module, arena, &worker->channels, steps + body_count + 1,
+        count - body_count - 2, retained));
+    if (!retained->destination_count) {
       return iree_ok_status();
     }
   }
-  loom_pipeline_indexed_transport_t* retained;
-  IREE_RETURN_IF_ERROR(
-      iree_arena_allocate(arena, sizeof(*retained), (void**)&retained));
-  *retained = indexed;
   worker->transport.indexed = retained;
   return iree_ok_status();
 }
@@ -1472,8 +1489,8 @@ static iree_status_t loom_pipeline_worker_transport(
       return iree_ok_status();
     }
     IREE_RETURN_IF_ERROR(loom_pipeline_indexed_transport(
-        module, arena, structure, block_streams, steps, count, loads,
-        load_count, worker));
+        module, arena, structure, block_streams, steps, count, transfer_count,
+        loads, load_count, worker));
     const loom_pipeline_indexed_transport_t* indexed =
         worker->transport.indexed;
     if (indexed) {
@@ -1484,7 +1501,7 @@ static iree_status_t loom_pipeline_worker_transport(
       } else if (indexed->segments == 1) {
         // A single displacement translates the complete output. Distinct
         // segments can overlap even when each is internally disjoint.
-        worker->transport.output = &indexed->phase;
+        worker->transport.output = indexed->phases;
       }
     }
     return iree_ok_status();

@@ -103,6 +103,46 @@ static iree_status_t loom_aie4_writer_send(
   return iree_ok_status();
 }
 
+static iree_status_t loom_aie4_build_repeat(loom_aie4_writer_t* code,
+                                            loom_value_id_t base) {
+  loom_value_id_t argument[AIE4_REPEAT_ARGUMENTS];
+  for (uint32_t i = 0; i < IREE_ARRAYSIZE(argument); ++i) {
+    IREE_RETURN_IF_ERROR(
+        loom_aie4_writer_load(code, base, (int32_t)i - 8, &argument[i]));
+  }
+  // A zero limit must leave the shim idle. The only two possible
+  // destinations are fixed by the controller's engine assignment.
+  loom_value_id_t zero, pointer, length, active, address, units, task;
+  IREE_RETURN_IF_ERROR(loom_aie4_writer_constant(code, false, 0, &zero));
+#define BINARY(out, name, a, b)                 \
+  IREE_RETURN_IF_ERROR(loom_aie4_writer_binary( \
+      code, AIE4_CORE_DESCRIPTOR_REF_CORE_##name, (a), (b), &(out)))
+  BINARY(pointer, ADD_P, argument[AIE4_REPEAT_LENGTH], zero);
+  IREE_RETURN_IF_ERROR(loom_aie4_writer_load(code, pointer, 0, &length));
+  BINARY(active, CMP_NE, length, zero);
+  BINARY(address, MUL_R, active, argument[AIE4_REPEAT_QUEUE_DELTA]);
+  BINARY(address, ADD_R, address, argument[AIE4_REPEAT_SCRATCH]);
+  BINARY(units, LSHL_R, length, argument[AIE4_REPEAT_SHIFT]);
+  BINARY(task, MUL_R, units, argument[AIE4_REPEAT_SCALE]);
+  BINARY(task, ADD_R, task, argument[AIE4_REPEAT_FIRST_SLOT]);
+#undef BINARY
+  const loom_value_id_t result[] = {address, task};
+  loom_op_t* op;
+  for (int32_t i = 0; i < 2; ++i) {
+    const loom_named_attr_t offset = {.name_id = code->offset,
+                                      .value = loom_attr_i64(4 * (i - 8))};
+    const loom_value_id_t operands[] = {result[i], base};
+    IREE_RETURN_IF_ERROR(loom_low_build_resolved_descriptor_op(
+        code->builder, code->set,
+        &code->set->descriptors[AIE4_CORE_DESCRIPTOR_REF_CORE_STORE_R_32], 0,
+        operands, IREE_ARRAYSIZE(operands),
+        loom_make_named_attr_slice(&offset, 1), NULL, 0, NULL, 0,
+        LOOM_LOCATION_UNKNOWN, &op));
+  }
+  return loom_low_return_build(code->builder, NULL, 0, LOOM_LOCATION_UNKNOWN,
+                               &op);
+}
+
 iree_status_t loom_aie4_build_task_writer(loom_builder_t* builder,
                                           loom_region_t* region,
                                           uint32_t argument_address,
@@ -124,6 +164,9 @@ iree_status_t loom_aie4_build_task_writer(loom_builder_t* builder,
   // record from its middle.
   IREE_RETURN_IF_ERROR(loom_aie4_writer_constant(
       &code, true, (int32_t)argument_address + 32, &base));
+  if (mode == AIE4_TASK_REPEAT) {
+    return loom_aie4_build_repeat(&code, base);
+  }
   const uint32_t count = AIE4_LIST_FULL_LENGTH + !!(mode & AIE4_LIST_PITCHED);
   for (uint32_t i = 0; i < count; ++i) {
     IREE_RETURN_IF_ERROR(

@@ -18,6 +18,15 @@
 extern "C" {
 #endif
 
+// Prepares one finite DMA issue after route placement assigns the shim slot.
+iree_string_view_t loom_aie4_plan_repeat(const loom_xdna_array_family_t* family,
+                                         const loom_aie4_fifo_t* fifo,
+                                         loom_xdna_tile_coordinate_t* out_tile,
+                                         uint32_t* out_arguments);
+
+// Consumes the task writer's two result words. Requires 28 controller bytes.
+void loom_aie4_issue_repeat(loom_aie4_page_builder_t* page, uint32_t scratch);
+
 typedef struct loom_aie4_list_t {
   // Source of the task writer reference and diagnostics.
   const loom_op_t* op;

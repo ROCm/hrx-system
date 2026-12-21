@@ -101,6 +101,8 @@ typedef struct loom_aie4_fifo_t {
   loom_aie4_relay_t* relay;
   // A device-selected task stream, or NULL for controller-issued DMA.
   struct loom_aie4_list_t* list;
+  // SRAM selector of a finite shim repeat count, if device supplied.
+  const loom_op_t* limit;
   // Column read dimensions for a replayed input.
   loom_aie4_panel_t panel;
   // Local ring at either or both ends of the circuit, in DMA direction order.
@@ -126,6 +128,8 @@ typedef struct loom_aie4_fifos_t {
   uint64_t relays;
   // Binding traversals issued through the shim's control port.
   uint64_t lists;
+  // Whole traversals issued with a live count from a selector core.
+  uint64_t limits;
   // Interleaved outputs still awaiting their second producer.
   uint64_t unpaired;
   // Next free lock in each memory tile.

@@ -43,7 +43,7 @@ typedef struct loom_aie4_replay_t {
 iree_string_view_t loom_aie4_plan_shim(
     const loom_module_t* module, const loom_op_t* op,
     const loom_xdna_dma_facts_t* shim, uint64_t external, uint32_t length,
-    uint32_t period, uint32_t stride, uint64_t records,
+    uint32_t period, uint32_t stride, uint64_t records, bool single_record,
     loom_aie4_shim_task_t* task, loom_aie4_replay_t* out_replay);
 
 typedef enum loom_aie4_index_kind_e {
