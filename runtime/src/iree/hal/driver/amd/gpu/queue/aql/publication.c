@@ -909,12 +909,15 @@ iree_hal_amd_gpu_aql_publish_execute_prepared(
       host_template
           ? (const void*)((const uint8_t*)(host_template + 1) + block.offset)
           : NULL;
-  // An ordered final dispatch joins the complete pure block. Profiling owns
-  // dispatch completion operands independently and therefore keeps its join.
+  // An ordered final packet (dispatch, blit, or barrier) joins the complete
+  // block when command_data and profiling are absent. Profiling owns dispatch
+  // completion operands independently and therefore keeps its join.
   const bool dispatch_only = block.packet_count == block.dispatches.count;
+  const bool bulk_host_template =
+      host_packets && !command_data &&
+      !(program_flags & IREE_HAL_AMD_GPU_AQL_PROGRAM_PROFILE);
   const bool dispatch_completion =
-      host_packets && dispatch_only &&
-      !(program_flags & IREE_HAL_AMD_GPU_AQL_PROGRAM_PROFILE) &&
+      bulk_host_template && block.packet_count > 0 &&
       (host_packets[block.packet_count - 1].words[0] &
        IREE_HAL_AMD_GPU_AQL_HEADER_ORDERED);
   const uint32_t body_count = block.packet_count - dispatch_completion;
@@ -1008,6 +1011,19 @@ iree_hal_amd_gpu_aql_publish_execute_prepared(
   amdf_status_t publication_status = iree_hal_amd_gpu_aql_emit_waits(
       ring, &queue->storage, first ? submission->entry.native_wait_count : 0,
       submission->waits, &packet_position);
+  uint32_t first_header = 0;
+  if (bulk_host_template && block.packet_count > 0) {
+    first_header = packets[0].words[0];
+    if (!dispatch_only) {
+      if (argument_length > 0 || (first_header & (3u << 9)) == 0) {
+        first_header = (first_header & ~(3u << 9)) |
+                       IREE_HAL_AMD_GPU_AQL_HEADER_ACQUIRE_SYSTEM |
+                       IREE_HAL_AMD_GPU_AQL_HEADER_ORDERED;
+      } else {
+        first_header |= IREE_HAL_AMD_GPU_AQL_HEADER_ORDERED;
+      }
+    }
+  }
   // publish() changes initialization state, so native prelude emission must
   // consume the pre-publication facts captured above.
   if (amdf_status_is_ok(publication_status)) {
@@ -1017,7 +1033,7 @@ iree_hal_amd_gpu_aql_publish_execute_prepared(
           block.entry_count, ring, &queue->storage, packet_position,
           arguments->address + argument_offset, values_address, sample_address,
           upload, program_flags);
-    } else if (!dispatch_only) {
+    } else if (!bulk_host_template && !dispatch_only) {
       publication_status = iree_hal_amd_gpu_aql_program_emit_host(
           body_count, packets, command_data, ring, &queue->storage,
           packet_position, sample_address, samples);
@@ -1025,8 +1041,29 @@ iree_hal_amd_gpu_aql_publish_execute_prepared(
       publication_status = iree_hal_amd_gpu_aql_publish_profiled_dispatches(
           queue, packet_position, body_count, packets, sample_address, samples);
     } else if (body_count) {
-      publication_status = iree_hal_amd_gpu_aql_ring_write_packets(
-          ring, &queue->storage, packet_position, body_count, packets);
+      if (first_header == packets[0].words[0]) {
+        publication_status = iree_hal_amd_gpu_aql_ring_write_packets(
+            ring, &queue->storage, packet_position, body_count, packets);
+      } else if (body_count == 1) {
+        iree_hal_amd_gpu_aql_packet_t first_packet = packets[0];
+        first_packet.words[0] = first_header;
+        publication_status = iree_hal_amd_gpu_aql_write_packet(
+            ring, &queue->storage, packet_position, first_packet);
+      } else {
+        const uint32_t mask = ring->capacity - 1;
+        const uint32_t first_slot = (uint32_t)(packet_position & mask);
+        const uint32_t first_count =
+            iree_min(body_count, ring->capacity - first_slot);
+        iree_memcpy_write_only(
+            ring->packets[first_slot].words + 1, packets[0].words + 1,
+            first_count * sizeof(*packets) - sizeof(uint32_t));
+        if (first_count < body_count) {
+          iree_memcpy_write_only(ring->packets, packets + first_count,
+                                 (body_count - first_count) * sizeof(*packets));
+        }
+        publication_status = iree_hal_amd_gpu_aql_ring_publish_header(
+            ring, &queue->storage, packet_position, first_header);
+      }
     }
   }
   // Snapshot the last packet before handing off the recording and signal.
@@ -1036,6 +1073,9 @@ iree_hal_amd_gpu_aql_publish_execute_prepared(
   iree_hal_amd_gpu_aql_packet_t completion;
   if (dispatch_completion) {
     completion = packets[body_count];
+    if (body_count == 0) {
+      completion.words[0] = first_header;
+    }
     iree_unaligned_store_le_u64(completion.words + 14, signal->device_address);
   } else {
     completion = iree_hal_amd_gpu_aql_packet_barrier(
