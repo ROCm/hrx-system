@@ -362,7 +362,7 @@ static loom_pipeline_external_phases_t loom_pipeline_external_phases(
                      : transport->input->phase_count};
   }
   const loom_pipeline_transport_phase_t* phase =
-      transport->indexed && transport->stream_count ? &transport->indexed->phase
+      transport->indexed && transport->stream_count ? transport->indexed->phases
                                                     : transport->output;
   return (loom_pipeline_external_phases_t){
       .phases = phase, .count = phase ? phase->piece_count : 0};
@@ -573,7 +573,8 @@ static void loom_pipeline_extend_record_step(
   }
   const loom_pipeline_transport_phase_t* phase = row->phase;
   if (phase->byte_stride != step->stride || phase->window ||
-      row->worker->transport.indexed) {
+      (row->worker->transport.indexed &&
+       row->worker->transport.indexed->displacement.width)) {
     step->stride = 0;
     return;
   }
@@ -678,7 +679,7 @@ static bool loom_pipeline_output_records_disjoint(
       period = 1;
       limit = record_end;
     }
-    if (indexed) {
+    if (indexed && indexed->displacement.width) {
       // Reserve every possible device-selected displacement.
       if (indexed->minimum < 0 ||
           (writing && phase->period > 1 &&

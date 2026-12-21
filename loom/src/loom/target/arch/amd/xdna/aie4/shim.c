@@ -77,7 +77,7 @@ static iree_string_view_t loom_aie4_plan_record(
 iree_string_view_t loom_aie4_plan_shim(
     const loom_module_t* module, const loom_op_t* op,
     const loom_xdna_dma_facts_t* shim, uint64_t external, uint32_t length,
-    uint32_t period, uint32_t stride, uint64_t records,
+    uint32_t period, uint32_t stride, uint64_t records, bool single_record,
     loom_aie4_shim_task_t* task, loom_aie4_replay_t* out_replay) {
   const loom_named_attr_slice_t attributes = loom_low_op_attrs(op);
   const loom_low_descriptor_set_t* set = loom_aie4_array_descriptor_set();
@@ -129,10 +129,12 @@ iree_string_view_t loom_aie4_plan_shim(
     return IREE_SV("a complete traversal in the shim address domain");
   }
   task->span = record.span + advance;
-  if (loom_low_op_descriptor(op) ==
-      AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_PIECE) {
-    // Folding several records into one issue would stream every copy of
-    // this piece before the next piece can complete the first local slot.
+  if (single_record) {
+    if (windows != 1) {
+      return IREE_SV("one complete address period per limited traversal");
+    }
+    // A live prefix can end after any record. A compound slot must
+    // receive all of its pieces before the next record starts.
     task->records_per_issue = 1;
     if (period > 1 && stride &&
         !loom_aie4_shim_iterator(shim, period, stride / 4, task)) {

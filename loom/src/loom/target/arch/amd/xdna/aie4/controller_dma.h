@@ -101,6 +101,8 @@ typedef struct loom_aie4_fifo_t {
   loom_aie4_relay_t* relay;
   // A device-selected task stream, or NULL for controller-issued DMA.
   struct loom_aie4_list_t* list;
+  // SRAM selector of a finite shim repeat count, if device supplied.
+  const loom_op_t* limit;
   // Column read dimensions for a replayed input.
   loom_aie4_panel_t panel;
   // Local ring at either or both ends of the circuit, in DMA direction order.
@@ -126,6 +128,8 @@ typedef struct loom_aie4_fifos_t {
   uint64_t relays;
   // Binding traversals issued through the shim's control port.
   uint64_t lists;
+  // Whole traversals issued with a live count from a selector core.
+  uint64_t limits;
   // Interleaved outputs still awaiting their second producer.
   uint64_t unpaired;
   // Next free lock in each memory tile.
@@ -228,6 +232,12 @@ void loom_aie4_add_fifo_endpoint(loom_aie4_fifo_plan_t* plan, uint32_t index,
 // Assigns the relay's shim and memory tile endpoints together.
 void loom_aie4_add_relay(loom_aie4_fifo_plan_t* plan, uint32_t index,
                          const loom_aie4_fifo_t* fifo);
+
+// Install the local half of a list and its transposed column panel.
+// The channels stay idle until their ordered worker group starts.
+iree_status_t loom_aie4_prepare_list_panel(loom_aie4_controller_t* job,
+                                           const loom_aie4_fifo_t* fifo,
+                                           uint32_t shape);
 
 // Installs local descriptors, locks and program memory while cores are
 // disabled. A memory relay can start as soon as its routes are established.

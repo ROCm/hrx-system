@@ -296,6 +296,39 @@ publish this single record directly, even in a FIFO with multiple slots.
 There is no read-ahead or iterator to reset. This is how the weight pair
 reaches SRAM.
 
+### Transfer only the records a worker needs
+
+One FIFO slot can hold fields from several bindings or several regions
+of one binding. Reserve the slot once, copy into consecutive subviews in
+slot order, wait for all copies, and publish the slot. The consumer sees
+one complete record. For output, hold the read until all its fields
+have been written. Each transfer keeps its own external shape and pitch.
+
+Use the end of the transfer loop to select a prefix. For example, a
+planner can publish a count in units of six words per item.
+
+```loom
+%raw = view.load %selector[1] : view<2xi32> -> i32
+%units = scalar.assume %raw [range(%raw, 0, 48), multiple_of(%raw, 6)] : i32
+%end = index.cast %units : i32 to index
+```
+
+With a loop from zero to `%end` in steps of six, 18 selects three
+records and zero leaves the payload bindings untouched. The binding
+sizes cover the largest permitted prefix. Hold the selector's read
+through the loop. The producer, worker, and consumer must agree on
+the number of records to exchange.
+
+On AIE4, a fixed origin and one such bound let the shim repeat a chain
+of descriptors, one per field. The controller issues one task for a
+nonempty prefix. This form supports up to 64 advancing origins per
+field and up to 4,096 visits in the task. The selector occupies a
+compute tile in the issuing column with 64 bytes free above resident
+data. On AIE2P, place the transfer workers where they can address
+the slots and selector while the computing core runs. The
+[bounded record example](https://github.com/ROCm/hrx-system/blob/main/loom/target/amd/xdna/test/native/bounded_records.loom)
+uses the two neighbors of the computing core.
+
 ### Select a stream on the device
 
 A router can pick an expert in a weight bank and start reading its panels
@@ -342,9 +375,10 @@ descriptor per entry and starts the chain once. Two input engines and
 one output engine share each pool of 16 descriptors. AIE2P executes the
 transfer loops on adjacent cores.
 
-On AIE4 the number of segments is fixed. Each length must fit in an
-unsigned word and describe a positive whole number of panels up to the
-declared maximum. Keep both fields stable through the transfer. The
+In the direct AIE4 chain the number of segments is fixed. Each length
+is a positive whole number of panels expressed in 32-bit words. A
+run-time outer bound or an empty segment uses a device-generated task
+list. Keep the selector fields stable through the transfer. The
 compute strand must acquire or publish exactly the sum of the actual
 panel counts. Use the same sizes on both sides. The hardware waits for
 FIFO credits, so a mismatch can stall the program.
@@ -364,6 +398,43 @@ The address range is a promise about every selected segment. AIE4 uses
 the tighter of the bound on individual records and the sum of the
 maximum displacement and maximum segment length. This sets the required
 binding size for both gather and scatter. It adds no device instructions.
+
+### Assemble each record from selected rows
+
+Suppose twelve requests use the same matrix. Their inputs may be far
+apart in memory. The worker wants 64 elements from each input for the
+current matrix panel. One FIFO record can carry all twelve pieces.
+
+Hold the row table for the whole traversal. In the loop over bands,
+reserve one record. Loop over the selected entries, copying each piece
+from `offset[i] + band * pitch` to the subview at `i * piece_size`.
+Complete the copies before publishing the record. The consumer sees the
+pieces in table order. Size the ring for the largest group. A smaller
+group changes how many pieces each record carries and leaves the slot
+stride unchanged. The table can specify a positive count for each job.
+An empty job belongs outside the loop that admits FIFO records.
+
+On AIE4 the shim reads all bands of each selected input in one task.
+A column DMA transposes them into contiguous records in SRAM. A
+repeating band index reuses that panel. For example, 32 bands of 128
+bytes cost 4 KiB per selected input in system memory even if the worker
+reads the panel sixteen times. Column storage covers the maximum panel
+and the task list. The input must stay unchanged throughout the group.
+
+To share the panel, publish to a memory-tile FIFO. A second strand
+accepts each record, splits its read with `channel.fanout`, and copies
+it to one FIFO per consumer. Match the number of **records**, regardless
+of how many rows are selected. On AIE4 concurrent consumers share one
+column sender. Each receives the live width at its own ring origin and
+stride. The gather strand can also forward each record itself on AIE4.
+
+Reverse the copies to return a result to each selected address. The
+worker publishes the bands once. AIE4 collects them in column SRAM
+and issues one write task per destination. The destination must be
+exclusive to the traversal, and writes to different bands must be
+disjoint. Repeated destinations within a band retain table order.
+The group completes after the last write. AIE2P can execute the same
+transfer loops on neighboring cores.
 
 ### Replay one selected region
 

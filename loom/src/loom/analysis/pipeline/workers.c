@@ -878,6 +878,26 @@ static iree_status_t loom_pipeline_transport_address(
   return iree_ok_status();
 }
 
+// Project a packed field or piece over one selection axis. Shorter prefixes
+// retain the same origin and spacing.
+static bool loom_pipeline_transport_projection(
+    const loom_pipeline_worker_t* worker,
+    const loom_value_fact_cfg_region_t* structure,
+    const loom_symbolic_expr_t* offset, uint16_t scope, uint64_t segments,
+    loom_pipeline_transport_phase_t* walk) {
+  *walk = (loom_pipeline_transport_phase_t){
+      .base_byte_offset = offset->constant, .transfers = segments};
+  if (loom_symbolic_expr_is_constant(offset)) {
+    return true;
+  }
+  const loom_symbolic_term_t* term = offset->terms;
+  loom_pipeline_transport_window_t window = {0};
+  return loom_symbolic_expr_is_linear(offset) && offset->term_count == 1 &&
+         loom_pipeline_transport_recurrence(worker, structure, scope, &term, 1,
+                                            walk, &window) &&
+         walk->period == segments && !window.count;
+}
+
 // A phase completes each copy before returning its record. An input can
 // additionally hold one outer read across several independently published
 // records. An indexed phase reads its binding displacement from a
@@ -914,7 +934,8 @@ static iree_status_t loom_pipeline_transport_phase(
                  loom_channel_acquire_read(body->op)) {
     return iree_ok_status();
   }
-  const uint16_t block = body[1].op->parent_block->region_index;
+  const bool grouped = indexed && indexed->within_record;
+  const uint16_t block = body->op->parent_block->region_index;
   const uint64_t* counts = indexed ? worker->execution_counts.values
                                    : loom_pipeline_worker_exact_counts(worker);
   const uint64_t executions = counts ? counts[block] : 1;
@@ -922,10 +943,13 @@ static iree_status_t loom_pipeline_transport_phase(
   if (!executions || executions % admissions) {
     return iree_ok_status();
   }
+  const uint16_t copy_scope = grouped ? body[1].scope : body->scope;
+  const uint64_t copies = grouped ? executions * indexed->segments : executions;
   for (iree_host_size_t i = 0; i < count; ++i) {
-    if (body[i].scope != body[1].scope ||
-        (counts &&
-         counts[body[i].op->parent_block->region_index] != executions)) {
+    const bool copying = i > 0 && i + 1 < count;
+    const uint16_t position = body[i].op->parent_block->region_index;
+    if (body[i].scope != (copying ? copy_scope : body->scope) ||
+        (counts && counts[position] != (copying ? copies : executions))) {
       return iree_ok_status();
     }
   }
@@ -951,6 +975,9 @@ static iree_status_t loom_pipeline_transport_phase(
       completion = NULL;
       continue;
     }
+    if (step->kind != LOOM_PIPELINE_TRANSPORT_STEP_TRANSFER) {
+      return iree_ok_status();
+    }
     const loom_kernel_async_stream_t* stream =
         block_streams[step->op->parent_block->region_index];
     const loom_kernel_async_transfer_t* transfer = step->source.transfer;
@@ -966,7 +993,7 @@ static iree_status_t loom_pipeline_transport_phase(
                                           .completion = end->source.channel,
                                           .transfer = transfer,
                                           .transfers = executions / admissions,
-                                          .scope = step->scope};
+                                          .scope = body->scope};
     const loom_view_region_t *source, *destination;
     loom_view_region_table_try_lookup(
         &worker->asynchronous->movement.view_regions,
@@ -976,11 +1003,26 @@ static iree_status_t loom_pipeline_transport_phase(
         transfer->request.dest.value_id, &destination);
     const loom_view_region_t* record = ingress ? destination : source;
     const loom_view_region_t* enclosing = ingress ? source : destination;
-    if (record->base_view_value_id != payload ||
-        !loom_symbolic_expr_is_constant(&record->projection_byte_offset)) {
+    if (record->base_view_value_id != payload) {
       return iree_ok_status();
     }
-    phase->record_byte_offset = record->projection_byte_offset.constant;
+    if (grouped) {
+      loom_pipeline_transport_phase_t walk;
+      if (!loom_pipeline_transport_projection(
+              worker, structure, &record->projection_byte_offset, step->scope,
+              indexed->segments, &walk) ||
+          walk.byte_stride <= 0 ||
+          (uint64_t)walk.byte_stride !=
+              transfer->request.transferred_byte_count) {
+        return iree_ok_status();
+      }
+      phase->record_byte_offset = walk.base_byte_offset;
+    } else {
+      if (!loom_symbolic_expr_is_constant(&record->projection_byte_offset)) {
+        return iree_ok_status();
+      }
+      phase->record_byte_offset = record->projection_byte_offset.constant;
+    }
     const loom_symbolic_expr_t* offset = &enclosing->begin_byte_offset;
     if (input && input->acquisition) {
       if (enclosing->base_view_value_id !=
@@ -1088,18 +1130,11 @@ static iree_status_t loom_pipeline_transport_field(
   if (!derived || element.base_view_value_id != record) {
     return iree_ok_status();
   }
-  const loom_symbolic_expr_t* offset = &element.projection_byte_offset;
-  loom_pipeline_transport_phase_t walk = {.base_byte_offset = offset->constant,
-                                          .transfers = segments};
-  if (!loom_symbolic_expr_is_constant(offset)) {
-    const loom_symbolic_term_t* term = offset->terms;
-    loom_pipeline_transport_window_t window = {0};
-    if (!loom_symbolic_expr_is_linear(offset) || offset->term_count != 1 ||
-        !loom_pipeline_transport_recurrence(worker, structure, scope, &term, 1,
-                                            &walk, &window) ||
-        walk.period != segments || window.count) {
-      return iree_ok_status();
-    }
+  loom_pipeline_transport_phase_t walk;
+  if (!loom_pipeline_transport_projection(worker, structure,
+                                          &element.projection_byte_offset,
+                                          scope, segments, &walk)) {
+    return iree_ok_status();
   }
   *out_field = (loom_pipeline_transport_field_t){
       .offset = walk.base_byte_offset,
@@ -1179,7 +1214,7 @@ static iree_status_t loom_pipeline_indexed_destinations(
     const loom_channel_plan_t* plan,
     const loom_pipeline_transport_step_t* steps, iree_host_size_t count,
     loom_pipeline_indexed_transport_t* indexed) {
-  const loom_channel_plan_action_t* publish = indexed->phase.completion;
+  const loom_channel_plan_action_t* publish = indexed->phases->completion;
   if (publish->kind != LOOM_CHANNEL_PLAN_ACTION_KIND_PUBLISH ||
       steps[0].kind != LOOM_PIPELINE_TRANSPORT_STEP_CHANNEL ||
       steps[0].op->parent_block != publish->op->parent_block ||
@@ -1231,12 +1266,12 @@ static iree_status_t loom_pipeline_indexed_transport(
     const loom_value_fact_cfg_region_t* structure,
     const loom_kernel_async_stream_t* const* block_streams,
     const loom_pipeline_transport_step_t* steps, iree_host_size_t count,
-    const loom_op_t* const* loads, uint32_t load_count,
-    loom_pipeline_worker_t* worker) {
+    iree_host_size_t transfer_count, const loom_op_t* const* loads,
+    uint32_t load_count, loom_pipeline_worker_t* worker) {
   const loom_pipeline_transport_step_t* release = &steps[count - 1];
   // The finite credit summary stops at copy and fanout. In that case
   // prove completion within the producing iteration before retaining it.
-  const bool forwards = count > 6;
+  const bool forwards = worker->channels.action_count > 4;
   if (steps[0].scope != LOOM_CFG_LOOP_NEST_NONE ||
       release->scope != LOOM_CFG_LOOP_NEST_NONE ||
       !loom_channel_release_isa(release->op) ||
@@ -1257,19 +1292,41 @@ static iree_status_t loom_pipeline_indexed_transport(
       !loom_cfg_loop_nest_contains(&structure->loops, scope, body)) {
     return iree_ok_status();
   }
-  const uint64_t segments = worker->execution_counts.values[block];
-  if (!segments || segments == UINT64_MAX) {
+  const uint16_t inner = steps[2].scope;
+  const bool grouped = inner != steps[1].scope;
+  const uint64_t executions = worker->execution_counts.values[block];
+  if (!executions || executions == UINT64_MAX) {
     return iree_ok_status();
   }
+  uint64_t segments = executions;
+  if (grouped) {
+    // This loop selects consecutive pieces of an admitted record. Every
+    // record restarts the same walk of the selector and of the slot.
+    const uint16_t parent = steps[1].scope;
+    const uint16_t admission = steps[1].op->parent_block->region_index;
+    if (scope == LOOM_CFG_LOOP_NEST_NONE || scope != inner ||
+        structure->loops.loops[scope].parent_loop_index != parent ||
+        !loom_cfg_execution_count_is_exact(&worker->execution_counts,
+                                           admission)) {
+      return iree_ok_status();
+    }
+    segments = worker->loop_trip_bounds[scope];
+    if (!segments || executions % segments ||
+        executions / segments != worker->execution_counts.values[admission]) {
+      return iree_ok_status();
+    }
+  }
   loom_pipeline_indexed_transport_t indexed = {
-      .acquisition = steps[0].source.channel, .segments = segments};
+      .acquisition = steps[0].source.channel,
+      .segments = segments,
+      .within_record = grouped};
   const loom_value_id_t record = loom_channel_acquire_view(steps[0].op);
   if (!loom_cfg_execution_count_is_exact(&worker->execution_counts, block)) {
-    // A load in the outermost variable loop selects its live entries.
-    // The bound itself must come from a single earlier load.
+    // The same live selector prefix applies to every admitted record.
+    // Its bound comes from one load outside the loops.
     if (load_count < 2 || scope == LOOM_CFG_LOOP_NEST_NONE ||
-        structure->loops.loops[scope].parent_loop_index !=
-            LOOM_CFG_LOOP_NEST_NONE ||
+        (!grouped && structure->loops.loops[scope].parent_loop_index !=
+                         LOOM_CFG_LOOP_NEST_NONE) ||
         loom_cfg_loop_nest_innermost(&structure->loops,
                                      loads[0]->parent_block->region_index) !=
             LOOM_CFG_LOOP_NEST_NONE) {
@@ -1280,7 +1337,8 @@ static iree_status_t loom_pipeline_indexed_transport(
     IREE_RETURN_IF_ERROR(
         loom_pipeline_transport_limit(worker, &structure->inductions[scope],
                                       &source, &indexed.count_step, &facts));
-    if (source != loom_view_load_result(loads[0])) {
+    if (source != loom_view_load_result(loads[0]) ||
+        (grouped && facts.range_lo <= 0)) {
       return iree_ok_status();
     }
     IREE_RETURN_IF_ERROR(loom_pipeline_transport_field(
@@ -1292,8 +1350,9 @@ static iree_status_t loom_pipeline_indexed_transport(
     ++loads;
     --load_count;
   }
-  const uint16_t inner = steps[2].scope;
   const loom_op_t* displacement = loads[0];
+  const bool nested =
+      steps[1].scope != LOOM_CFG_LOOP_NEST_NONE && steps[1].scope != scope;
   if (inner != LOOM_CFG_LOOP_NEST_NONE && inner != scope &&
       worker->variable_trips && worker->variable_trips[inner]) {
     if (load_count > 2 || loads[0]->parent_block != last->parent_block) {
@@ -1323,7 +1382,7 @@ static iree_status_t loom_pipeline_indexed_transport(
   } else if (load_count != 1 ||
              (worker->execution_counts.path != LOOM_CFG_EXECUTION_PATH_FIXED &&
               (!indexed.count.width ||
-               structure->loops.loop_count != 1u + (scope != inner)))) {
+               structure->loops.loop_count != 1u + nested))) {
     return iree_ok_status();
   }
   indexed.load = displacement ? displacement : last;
@@ -1335,27 +1394,41 @@ static iree_status_t loom_pipeline_indexed_transport(
       return iree_ok_status();
     }
   }
+  // All DMA sites belong to one admission. Extra channel actions may
+  // distribute that completed record before the selector is released.
+  if (worker->channels.action_count < 4 ||
+      (transfer_count > 1 &&
+       (displacement || !indexed.limit.width || segments != 1))) {
+    return iree_ok_status();
+  }
+  const iree_host_size_t body_count = 2 + count - worker->channels.action_count;
+  if (steps[body_count].kind != LOOM_PIPELINE_TRANSPORT_STEP_CHANNEL) {
+    return iree_ok_status();
+  }
+  loom_pipeline_indexed_transport_t* retained;
+  IREE_RETURN_IF_ERROR(iree_arena_allocate(
+      arena, sizeof(*retained) + transfer_count * sizeof(*retained->phases),
+      (void**)&retained));
+  *retained = indexed;
   bool valid = false;
   IREE_RETURN_IF_ERROR(loom_pipeline_transport_phase(
-      arena, worker, structure, block_streams, steps + 1, 4, NULL, &indexed,
-      &indexed.phase, &valid));
+      arena, worker, structure, block_streams, steps + 1, body_count, NULL,
+      retained, retained->phases, &valid));
   if (!valid) {
     return iree_ok_status();
   }
-  if (segments > 1 && steps[2].scope == scope && !indexed.phase.byte_stride) {
-    indexed.phase.period = 1;
+  if (segments > 1 && steps[2].scope == scope &&
+      !retained->phases->byte_stride) {
+    retained->phases->period = 1;
   }
   if (forwards) {
     IREE_RETURN_IF_ERROR(loom_pipeline_indexed_destinations(
-        module, arena, &worker->channels, steps + 5, count - 6, &indexed));
-    if (!indexed.destination_count) {
+        module, arena, &worker->channels, steps + body_count + 1,
+        count - body_count - 2, retained));
+    if (!retained->destination_count) {
       return iree_ok_status();
     }
   }
-  loom_pipeline_indexed_transport_t* retained;
-  IREE_RETURN_IF_ERROR(
-      iree_arena_allocate(arena, sizeof(*retained), (void**)&retained));
-  *retained = indexed;
   worker->transport.indexed = retained;
   return iree_ok_status();
 }
@@ -1449,7 +1522,11 @@ static iree_status_t loom_pipeline_worker_transport(
             .scope = scope};
         ++wait;
       } else if (loom_view_load_isa(op) && worker->asynchronous->streams &&
-                 load_count < IREE_ARRAYSIZE(loads) && count == 1 &&
+                 load_count < IREE_ARRAYSIZE(loads) &&
+                 (count == 1 ||
+                  (count == 2 &&
+                   steps[1].kind == LOOM_PIPELINE_TRANSPORT_STEP_CHANNEL &&
+                   scope != steps[1].scope)) &&
                  loom_channel_acquire_isa(steps[0].op) &&
                  !loom_channel_acquire_mode(steps[0].op) &&
                  !loom_traits_have_observable_effects(
@@ -1472,8 +1549,8 @@ static iree_status_t loom_pipeline_worker_transport(
       return iree_ok_status();
     }
     IREE_RETURN_IF_ERROR(loom_pipeline_indexed_transport(
-        module, arena, structure, block_streams, steps, count, loads,
-        load_count, worker));
+        module, arena, structure, block_streams, steps, count, transfer_count,
+        loads, load_count, worker));
     const loom_pipeline_indexed_transport_t* indexed =
         worker->transport.indexed;
     if (indexed) {
@@ -1481,10 +1558,11 @@ static iree_status_t loom_pipeline_worker_transport(
         // Repeated reads and forwarding can share one stable source.
         worker->transport.streams = streams;
         worker->transport.stream_count = stream_count;
-      } else if (indexed->segments == 1) {
-        // A single displacement translates the complete output. Distinct
-        // segments can overlap even when each is internally disjoint.
-        worker->transport.output = &indexed->phase;
+      } else if (indexed->segments == 1 || indexed->within_record) {
+        // Reserve the entire selected range against other workers.
+        // For an indexed record the target also preserves the order
+        // of overlapping writes within that range.
+        worker->transport.output = indexed->phases;
       }
     }
     return iree_ok_status();

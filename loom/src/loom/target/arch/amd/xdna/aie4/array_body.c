@@ -92,6 +92,18 @@ static iree_status_t loom_aie4_emit_stream(loom_builder_t* builder,
         transfer->location);
   }
   const loom_pipeline_transport_phase_t* phase = stream->phase;
+  const bool limited = loom_aie4_uses_record_limit(stream);
+  if (limited) {
+    const loom_aie4_stream_index_t* index = stream->index;
+    const uint64_t limit[] = {
+        index->tile.column, index->tile.row,
+        index->offset + (uint32_t)index->traversal->limit.offset,
+        index->traversal->step, 0};
+    IREE_RETURN_IF_ERROR(loom_aie4_emit_instruction(
+        builder, set, AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_LIMIT,
+        programs[index->mode], IREE_ARRAYSIZE(limit), limit, NULL,
+        transfer->location));
+  }
   if (stream->pieces) {
     const uint64_t ring[] = {transfer->tile_offset,   phase->piece_count,
                              phase->transfers,        stream->capacity,
@@ -136,7 +148,7 @@ static iree_status_t loom_aie4_emit_stream(loom_builder_t* builder,
   iree_host_size_t count = 10 + indirect + !!stream->partner;
   uint16_t descriptor;
   loom_symbol_ref_t program = loom_symbol_ref_null();
-  if (stream->index) {
+  if (stream->index && !limited) {
     const loom_pipeline_indexed_transport_t* traversal =
         stream->index->traversal;
     descriptor = ingress ? AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_LOAD_INDEXED
@@ -164,6 +176,15 @@ static iree_status_t loom_aie4_emit_stream(loom_builder_t* builder,
       values[count++] =
           stream->index->offset + (uint32_t)traversal->limit.offset;
       values[count++] = (uint32_t)traversal->limit.stride;
+      if (traversal->within_record) {
+        // The shim walks segments. The local ring walks the transposed
+        // bands once per visit.
+        values[4] = traversal->segments * stream->index->period;
+        const uint64_t visits = phase->transfers / stream->index->period;
+        IREE_RETURN_IF_ERROR(loom_aie4_emit_instruction(
+            builder, set, AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_TRANSPOSE,
+            loom_symbol_ref_null(), 1, &visits, NULL, transfer->location));
+      }
     } else if (indirect) {
       descriptor = ingress ? AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_REPLAY_INDEXED
                            : AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_DRAIN_INDEXED;

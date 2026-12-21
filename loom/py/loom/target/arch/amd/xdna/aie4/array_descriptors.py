@@ -57,6 +57,12 @@ origin advances by binding_stride bytes and restarts after period records.
 Each piece occupies one shim descriptor. The core DMA takes and returns
 one credit for their concatenation.
 
+fifo.limit precedes a direct load, store, chain or interleaved output.
+An aligned selector word in tile (value_column, value_row) gives the
+live number of records in units of value_unit. Zero transfers nothing.
+The value must be divisible by value_unit and describe at most records.
+value_program prepares one queue write for the entire traversal.
+
 fifo.load.indexed and fifo.store.indexed add one unsigned byte displacement
 to the relocated binding address before enabling the shim. Its source is
 the aligned word at value_offset in tile (value_column, value_row). The
@@ -85,6 +91,15 @@ shim ring. The group joins their completion before releasing either range.
 A pitched list uses window_count rows at window_stride bytes. The selected
 length of each row is an exact multiple of window_group FIFO records.
 The writer derives both the total length and the row wrap in the same task.
+
+fifo.transpose visits precedes a list whose selected segments fill one
+column panel. A segment supplies period pieces of length bytes, one
+per band. Each local FIFO record concatenates the selected pieces of
+one band. The list is nonempty and has no per-segment length or window.
+The panel immediately follows the completion word in column SRAM.
+On input the core receives all bands visits times. On output it
+publishes them once. With a live count the writer returns the core
+length, column length and band stride in its first three argument words.
 
 fifo.replay.indexed and fifo.drain.indexed use one selected segment in
 column SRAM at via_offset. The shim transfers the segment once. An
@@ -357,6 +372,11 @@ AIE4_ARRAY_DESCRIPTOR_SET = DescriptorSet(
             ("binding", "binding_offset", "length"),
             ("period", "binding_stride", *_WORD_DIMENSIONS),
         ),
+        _operation(
+            "fifo.limit",
+            ("value_column", "value_row", "value_limit", "value_unit", "value_program"),
+        ),
+        _operation("fifo.transpose", ("visits",)),
     ),
     requires_explicit_asm_surface=True,
 )

@@ -319,6 +319,68 @@ aie4.target<core> @__loom_target_context_0_1 {device_profile = "amd.xdna.aie4:1x
 
 // ====
 
+// RUN: emit source-low @overlapping_bands target=amd.xdna.aie4:1x6 output=none
+
+// With offsets [0, 4], the second piece of band 0 and the first of
+// band 1 name the same word. Draining whole rows reverses those writes.
+pipeline.def<kernel> public @overlapping_bands() run(%source: buffer, %destination: buffer) {
+  %a, %b = buffer.assume.noalias %source, %destination : buffer, buffer
+  %src, %dst = buffer.assume.alignment %a, %b {minimum_alignment = 4} : buffer, buffer
+  %memory = pipeline.memory<workgroup>[0, 2] : pool
+  %origin = index.constant 0 : offset
+  %size = index.constant 16 : offset
+  %pitch = index.constant 4 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %selectors = buffer.alloca<workgroup> pool(%memory) align(4) %size : buffer
+  %payload = buffer.alloca<workgroup> pool(%memory) align(4) %size : buffer
+  %plan = buffer.view %selectors[%origin] : buffer -> view<2x2xi32>
+  %slots = buffer.view %payload[%origin] : buffer -> view<2x2xi32>
+  %table = channel.bind<fifo> %plan, %c2 : view<2x2xi32>, index -> channel<tile<2xi32>>
+  %records = channel.bind<fifo> %slots, %c2 : view<2x2xi32>, index -> channel<tile<2xi32>>
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+    %input = buffer.view %src[%origin] : buffer -> view<2xi32>
+    %w, %v = channel.reserve %table : channel<tile<2xi32>> -> (write<tile<2xi32>>, view<2xi32>)
+    %copy = kernel.async.copy %input to %v {cache_scope = workgroup, cache_temporal = regular, direction = global_to_workgroup} : view<2xi32> to view<2xi32> -> kernel.async.token
+    %group = kernel.async.group %copy : kernel.async.token -> kernel.async.group
+    kernel.async.wait %group {newer_groups = 0} : kernel.async.group
+    channel.publish %w : write<tile<2xi32>>
+  }
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+    scf.for %band = [%c0 to %c2 step %c1] {
+      %w, %v = channel.reserve %records : channel<tile<2xi32>> -> (write<tile<2xi32>>, view<2xi32>)
+      %value = index.cast %band : index to i32
+      view.store %value, %v[0] : i32, view<2xi32>
+      view.store %value, %v[1] : i32, view<2xi32>
+      channel.publish %w : write<tile<2xi32>>
+    }
+  }
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+    %r, %offsets = channel.acquire %table : channel<tile<2xi32>> -> (read<tile<2xi32>>, view<2xi32>)
+    scf.for %band = [%c0 to %c2 step %c1] {
+      %read, %v = channel.acquire %records : channel<tile<2xi32>> -> (read<tile<2xi32>>, view<2xi32>)
+      scf.for %i = [%c0 to %c2 step %c1] {
+        // ERROR@+1: XDNA/051 {requirement="exclusive output with disjoint bands written once per selector"}
+        %raw = view.load %offsets[%i] : view<2xi32> -> i32
+        %valid = scalar.assume %raw [range(%raw, 0, 4), multiple_of(%raw, 4)] : i32
+        %start = index.cast %valid : i32 to offset
+        %advance = index.scale %band, %pitch : index, offset -> offset
+        %offset = index.add %start, %advance : offset
+        %target = buffer.view %dst[%offset] : buffer -> view<1xi32>
+        %piece = view.subview %v[%i] : view<2xi32> -> view<1xi32>
+        %copy = kernel.async.copy %piece to %target {cache_scope = workgroup, cache_temporal = regular, direction = workgroup_to_global} : view<1xi32> to view<1xi32> -> kernel.async.token
+        %group = kernel.async.group %copy : kernel.async.token -> kernel.async.group
+        kernel.async.wait %group {newer_groups = 0} : kernel.async.group
+      }
+      channel.release %read : read<tile<2xi32>>
+    }
+    channel.release %r : read<tile<2xi32>>
+  }
+}
+
+// ====
+
 // RUN: emit source-low @held target=amd.xdna.aie4:1x6 output=none
 
 // Publishing the second write first cannot free a slot. The sender still
