@@ -271,6 +271,75 @@ TEST_F(CompletionTest, HostWakeDuringSourceDrainRemainsObservable) {
   IREE_ASSERT_OK(iree_hal_amd_gpu_completion_deinitialize(&completion_));
 }
 
+TEST_P(CompletionObservationTest,
+       ColdStartAndPostWakeEnterObservationWithoutPriorProgress) {
+  iree_atomic_int32_t word32 = IREE_ATOMIC_VAR_INIT(0);
+  iree_atomic_int64_t word64 = IREE_ATOMIC_VAR_INIT(0);
+  const bool wide = GetParam();
+  std::atomic<bool> pending{true};
+  std::binary_semaphore cold_retired{0};
+  std::binary_semaphore wake_retired{0};
+  bool cold_reported = false;
+  bool wake_reported = false;
+  // Never returns true: both cold start and post-sleep wake must enter active
+  // coherent observation without any prior-progress (first_round) workaround.
+  WaitCallback source_cb = [&](amdf_status_t,
+                               iree_hal_amd_gpu_completion_wait_t* wait) {
+    if (!pending.load()) {
+      return false;
+    }
+    const int64_t value =
+        wide ? iree_atomic_load(&word64, iree_memory_order_acquire)
+             : iree_atomic_load(&word32, iree_memory_order_acquire);
+    if (value == 1 && !std::exchange(cold_reported, true)) {
+      pending.store(false);
+      cold_retired.release();
+      return false;
+    }
+    if (value == 2 && !std::exchange(wake_reported, true)) {
+      pending.store(false);
+      wake_retired.release();
+      return false;
+    }
+    *wait = {
+        .address = wide ? static_cast<const void*>(&word64)
+                        : static_cast<const void*>(&word32),
+        .value = value,
+        .is_64_bit = wide,
+        .pending = true,
+    };
+    return false;
+  };
+  auto source = Source(source_cb);
+  IREE_ASSERT_OK(iree_hal_amd_gpu_completion_initialize(
+      &context_, 1, &source, IREE_DURATION_INFINITE, {},
+      iree_allocator_system(), &completion_));
+  // Cold start enters active observation directly without any native event.
+  AwaitObservation();
+  if (wide) {
+    iree_atomic_store(&word64, 1, iree_memory_order_release);
+  } else {
+    iree_atomic_store(&word32, 1, iree_memory_order_release);
+  }
+  cold_retired.acquire();
+  EXPECT_EQ(event_.signal_count(), 0u);
+  // After going idle the worker parks on the native event.
+  event_.AwaitWaitCount(1);
+
+  // A post-sleep wake refreshes the spin window and re-enters observation.
+  pending.store(true);
+  EXPECT_EQ(iree_hal_amd_gpu_context_signal(&context_), AMDF_STATUS_OK);
+  AwaitObservation();
+  if (wide) {
+    iree_atomic_store(&word64, 2, iree_memory_order_release);
+  } else {
+    iree_atomic_store(&word32, 2, iree_memory_order_release);
+  }
+  wake_retired.acquire();
+  event_.AwaitWaitCount(2);
+  IREE_ASSERT_OK(iree_hal_amd_gpu_completion_deinitialize(&completion_));
+}
+
 INSTANTIATE_TEST_SUITE_P(WordWidth, CompletionObservationTest,
                          ::testing::Bool(),
                          [](const ::testing::TestParamInfo<bool>& info) {

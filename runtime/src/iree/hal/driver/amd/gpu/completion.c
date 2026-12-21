@@ -370,6 +370,19 @@ static bool iree_hal_amd_gpu_completion_end_observation(
          !(previous & IREE_HAL_AMD_GPU_COMPLETION_WAITING_FOR_CALLOUT);
 }
 
+static iree_time_t iree_hal_amd_gpu_completion_spin_deadline(
+    iree_duration_t spin_ns) {
+  if (spin_ns <= 0) {
+    return IREE_TIME_INFINITE_PAST;
+  }
+  if (spin_ns == IREE_DURATION_INFINITE) {
+    return IREE_TIME_INFINITE_FUTURE;
+  }
+  const iree_time_t now = iree_time_now();
+  return spin_ns < IREE_TIME_INFINITE_FUTURE - now ? now + spin_ns
+                                                  : IREE_TIME_INFINITE_FUTURE;
+}
+
 // The source drain establishes these addresses once. Unchanged native work
 // performs only coherent loads here, never callbacks, locks, or native queries.
 static bool iree_hal_amd_gpu_completion_observe(
@@ -378,11 +391,11 @@ static bool iree_hal_amd_gpu_completion_observe(
   const int32_t observing_state =
       IREE_HAL_AMD_GPU_COMPLETION_BORROWING_SOURCES |
       (has_callouts ? IREE_HAL_AMD_GPU_COMPLETION_WAITING_FOR_CALLOUT : 0);
+  uint32_t spin_iterations = 0;
   // A returning callout clears its enrolled wait even if every observed native
   // word is unchanged. Rejoin source observation before waiting on its event.
   while ((iree_atomic_load(&completion->state, iree_memory_order_relaxed) &
-          ~IREE_HAL_AMD_GPU_COMPLETION_JOINING_CALLOUT) == observing_state &&
-         iree_time_now() < deadline) {
+          ~IREE_HAL_AMD_GPU_COMPLETION_JOINING_CALLOUT) == observing_state) {
     if (iree_atomic_load(&completion->context->wake_epoch,
                          iree_memory_order_acquire) != wake_epoch) {
       return true;
@@ -408,6 +421,10 @@ static bool iree_hal_amd_gpu_completion_observe(
         return true;
       }
     }
+    if (deadline != IREE_TIME_INFINITE_FUTURE &&
+        (++spin_iterations & 63u) == 0 && iree_time_now() >= deadline) {
+      break;
+    }
     iree_processor_yield();
   }
   return false;
@@ -416,7 +433,10 @@ static bool iree_hal_amd_gpu_completion_observe(
 static int iree_hal_amd_gpu_completion_main(void* user_data) {
   iree_hal_amd_gpu_completion_t* completion = user_data;
   const iree_hal_amd_gpu_context_t* context = completion->context;
-  iree_time_t spin_deadline = IREE_TIME_INFINITE_PAST;
+  iree_time_t spin_deadline =
+      iree_hal_amd_gpu_completion_spin_deadline(completion->spin_ns);
+  int64_t last_wake_epoch =
+      iree_atomic_load(&context->wake_epoch, iree_memory_order_acquire);
   // Continue after the last copy source so a busy download cannot monopolize
   // the worker. Source replacement may shrink the table; drain wraps the index.
   iree_host_size_t first_source = 0;
@@ -438,6 +458,11 @@ static int iree_hal_amd_gpu_completion_main(void* user_data) {
     // when its native event arrives after the source was already inspected.
     const int64_t wake_epoch =
         iree_atomic_load(&context->wake_epoch, iree_memory_order_acquire);
+    if (wake_epoch != last_wake_epoch) {
+      last_wake_epoch = wake_epoch;
+      spin_deadline =
+          iree_hal_amd_gpu_completion_spin_deadline(completion->spin_ns);
+    }
     if (!(state & IREE_HAL_AMD_GPU_COMPLETION_REPLACING_SOURCES)) {
       ready = iree_hal_amd_gpu_completion_drain(
           completion, AMDF_STATUS_OK, IREE_HAL_AMD_GPU_COMPLETION_CALLER_WORKER,
@@ -455,19 +480,17 @@ static int iree_hal_amd_gpu_completion_main(void* user_data) {
       continue;
     }
     if (ready || wake) {
-      if (completion->spin_ns) {
-        const iree_time_t now = iree_time_now();
-        spin_deadline = completion->spin_ns < IREE_TIME_INFINITE_FUTURE - now
-                            ? now + completion->spin_ns
-                            : IREE_TIME_INFINITE_FUTURE;
-      }
+      spin_deadline =
+          iree_hal_amd_gpu_completion_spin_deadline(completion->spin_ns);
       iree_hal_amd_gpu_completion_clear_hints(completion);
       iree_slim_mutex_unlock(&completion->drain_mutex);
       continue;
     }
     const bool observe =
         wait_summary.has_pending && !wait_summary.has_event_only_pending &&
-        completion->spin_ns && iree_time_now() < spin_deadline &&
+        completion->spin_ns > 0 &&
+        (spin_deadline == IREE_TIME_INFINITE_FUTURE ||
+         iree_time_now() < spin_deadline) &&
         iree_hal_amd_gpu_completion_begin_observation(completion);
     if (!observe) {
       iree_hal_amd_gpu_completion_clear_hints(completion);
@@ -538,6 +561,10 @@ static int iree_hal_amd_gpu_completion_main(void* user_data) {
       }
       break;
     }
+    // A real native wake (not a periodic recheck timeout) starts a fresh spin
+    // window for the newly arrived or recently active GPU work.
+    spin_deadline =
+        iree_hal_amd_gpu_completion_spin_deadline(completion->spin_ns);
   }
   iree_slim_mutex_lock(&completion->drain_mutex);
   iree_hal_amd_gpu_completion_join_removed(completion, 0, NULL);

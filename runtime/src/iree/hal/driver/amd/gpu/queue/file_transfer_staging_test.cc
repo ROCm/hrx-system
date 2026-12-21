@@ -42,12 +42,20 @@ class FileTransferStagingTest : public MemoryBackendTest,
     // Exact queue selected by the file caller; staging owns no native queue.
     iree_hal_amd_gpu_sdma_native_queue_t* native = nullptr;
     struct Copy {
+      struct Batch {
+        iree_hal_amd_gpu_retirement_callback_t callback = {};
+        std::atomic<size_t> remaining = 0;
+        std::atomic<bool> failed = false;
+        amdf_status_t failure = AMDF_STATUS_OK;
+      };
       // Placed command dominated by this dependency's lifetime.
       iree_hal_amd_gpu_sdma_submission_t command = {};
       // Prepared native copy, immutable until checked retirement.
       std::vector<uint32_t> words;
       // File owner notified by native failure and final retirement.
       iree_hal_amd_gpu_retirement_callback_t callback = {};
+      // Optional multi-span join when count exceeds one SDMA command span.
+      std::shared_ptr<Batch> batch;
     };
     // Stable accepted records, retained through the explicit native stop.
     std::vector<std::unique_ptr<Copy>> copies;
@@ -109,7 +117,7 @@ class FileTransferStagingTest : public MemoryBackendTest,
         UINT64_C(1) << IREE_HAL_BUFFER_INTERFACE_DEVICE_ADDRESS,
         IREE_HAL_MEMORY_ACCESS_NONE, pool_.out()));
     IREE_ASSERT_OK(iree_hal_pool_allocate_buffer(
-        pool_, iree_hal_make_pool_reservation_request(8192, 4096),
+        pool_, iree_hal_make_pool_reservation_request(65536, 4096),
         iree_infinite_timeout(), buffer_.out()));
     const auto view = iree_hal_buffer_memory_view(buffer_);
     const auto* facts =
@@ -195,53 +203,98 @@ class FileTransferStagingTest : public MemoryBackendTest,
                iree_hal_amd_gpu_retirement_callback_t callback) {
               auto* boundary = static_cast<BoundaryQueue*>(queue);
               if (count) {
-                auto copy = std::make_unique<BoundaryQueue::Copy>();
-                copy->words.resize(count * 7);
-                for (iree_host_size_t i = 0; i < count; ++i) {
-                  const auto& operation = operations[i];
-                  uint64_t source = 0, target = 0;
-                  if (operation.type ==
-                      IREE_HAL_TRANSFER_OPERATION_TYPE_UPLOAD) {
-                    source = reinterpret_cast<uintptr_t>(operation.source.host);
-                  } else {
-                    IREE_RETURN_IF_ERROR(
-                        iree_hal_amd_gpu_buffer_reference_resolve(
-                            &operation.source.device, &source));
-                  }
-                  if (operation.type ==
-                      IREE_HAL_TRANSFER_OPERATION_TYPE_DOWNLOAD) {
-                    target = reinterpret_cast<uintptr_t>(operation.target.host);
-                    boundary->downloads.push_back(operation.length);
-                  } else {
-                    IREE_RETURN_IF_ERROR(
-                        iree_hal_amd_gpu_buffer_reference_resolve(
-                            &operation.target.device, &target));
-                  }
-                  iree_hal_amd_gpu_sdma_emit_copy(copy->words.data() + i * 7, 0,
-                                                  source, target,
-                                                  operation.length);
-                }
                 EXPECT_EQ(before ? *static_cast<const uint32_t*>(before) : 0u,
                           0u);
                 EXPECT_EQ(after ? *static_cast<const uint32_t*>(after) : 0u,
                           0u);
-                copy->command.words = copy->words.data();
-                copy->command.word_count = copy->words.size();
-                copy->command.completion.notify =
-                    [](void* user_data, amdf_status_t status,
-                       iree_hal_amd_gpu_sdma_retirement_t retirement) {
-                      auto* copy = static_cast<BoundaryQueue::Copy*>(user_data);
-                      copy->callback.fn(
-                          copy->callback.user_data,
-                          IREE_HAL_AMD_STATUS_FROM_AMDF(status, "native copy"),
-                          nullptr, retirement == IREE_HAL_AMD_GPU_SDMA_RETIRED);
-                    };
-                copy->command.completion.user_data = copy.get();
-                copy->callback = callback;
-                auto* command = &copy->command;
-                boundary->copies.push_back(std::move(copy));
-                iree_hal_amd_gpu_sdma_native_queue_submit(boundary->native,
-                                                          command);
+                constexpr iree_host_size_t kMaxSpanCopies =
+                    IREE_HAL_AMD_GPU_SDMA_MAX_COMMAND_WORDS / 7;
+                const size_t chunk_count =
+                    (count + kMaxSpanCopies - 1) / kMaxSpanCopies;
+                std::shared_ptr<BoundaryQueue::Copy::Batch> batch;
+                if (chunk_count > 1) {
+                  batch = std::make_shared<BoundaryQueue::Copy::Batch>();
+                  batch->callback = callback;
+                  batch->remaining.store(chunk_count);
+                }
+                std::vector<std::unique_ptr<BoundaryQueue::Copy>> pending;
+                pending.reserve(chunk_count);
+                for (iree_host_size_t start = 0; start < count;
+                     start += kMaxSpanCopies) {
+                  const iree_host_size_t span_count =
+                      std::min(kMaxSpanCopies, count - start);
+                  auto copy = std::make_unique<BoundaryQueue::Copy>();
+                  copy->words.resize(span_count * 7);
+                  for (iree_host_size_t i = 0; i < span_count; ++i) {
+                    const auto& operation = operations[start + i];
+                    uint64_t source = 0, target = 0;
+                    if (operation.type ==
+                        IREE_HAL_TRANSFER_OPERATION_TYPE_UPLOAD) {
+                      source =
+                          reinterpret_cast<uintptr_t>(operation.source.host);
+                    } else {
+                      IREE_RETURN_IF_ERROR(
+                          iree_hal_amd_gpu_buffer_reference_resolve(
+                              &operation.source.device, &source));
+                    }
+                    if (operation.type ==
+                        IREE_HAL_TRANSFER_OPERATION_TYPE_DOWNLOAD) {
+                      target =
+                          reinterpret_cast<uintptr_t>(operation.target.host);
+                      boundary->downloads.push_back(operation.length);
+                    } else {
+                      IREE_RETURN_IF_ERROR(
+                          iree_hal_amd_gpu_buffer_reference_resolve(
+                              &operation.target.device, &target));
+                    }
+                    iree_hal_amd_gpu_sdma_emit_copy(copy->words.data() + i * 7,
+                                                    0, source, target,
+                                                    operation.length);
+                  }
+                  copy->command.words = copy->words.data();
+                  copy->command.word_count = copy->words.size();
+                  copy->command.completion.notify =
+                      [](void* user_data, amdf_status_t status,
+                         iree_hal_amd_gpu_sdma_retirement_t retirement) {
+                        auto* copy =
+                            static_cast<BoundaryQueue::Copy*>(user_data);
+                        if (!copy->batch) {
+                          copy->callback.fn(
+                              copy->callback.user_data,
+                              IREE_HAL_AMD_STATUS_FROM_AMDF(status,
+                                                            "native copy"),
+                              nullptr,
+                              retirement == IREE_HAL_AMD_GPU_SDMA_RETIRED);
+                          return;
+                        }
+                        auto* batch = copy->batch.get();
+                        if (!amdf_status_is_ok(status) &&
+                            !batch->failed.exchange(true)) {
+                          batch->failure = status;
+                        }
+                        if (retirement == IREE_HAL_AMD_GPU_SDMA_RETIRED &&
+                            batch->remaining.fetch_sub(1) == 1) {
+                          const amdf_status_t final_status =
+                              batch->failed.load() ? batch->failure
+                                                   : AMDF_STATUS_OK;
+                          batch->callback.fn(
+                              batch->callback.user_data,
+                              IREE_HAL_AMD_STATUS_FROM_AMDF(final_status,
+                                                            "native copy"),
+                              nullptr, true);
+                        }
+                      };
+                  copy->command.completion.user_data = copy.get();
+                  copy->callback = callback;
+                  copy->batch = batch;
+                  pending.push_back(std::move(copy));
+                }
+                for (auto& copy : pending) {
+                  auto* command = &copy->command;
+                  boundary->copies.push_back(std::move(copy));
+                  iree_hal_amd_gpu_sdma_native_queue_submit(boundary->native,
+                                                            command);
+                }
                 return iree_ok_status();
               }
               if (boundary->defer_visibility && before &&
@@ -708,14 +761,21 @@ TEST_P(FileTransferStagingTest, GroupsCapturedRowsAndPreservesPadding) {
   rows.shrink_to_fit();
   IREE_ASSERT_OK(iree_hal_semaphore_signal(ready, 1, nullptr));
   ASSERT_NO_FATAL_FAILURE(RunToCompletion());
-  // Every row is copied once, with multiple rows sharing native submissions.
-  // Drive all windows instead of assuming one particular batching geometry.
-  size_t copied_rows = 0;
+  // Every row's payload bytes are copied once (a row spanning a staging-slot
+  // boundary may split into two pieces), with multiple rows sharing native
+  // submissions. Drive all windows instead of assuming one batching geometry.
+  size_t copied_pieces = 0;
+  size_t copied_bytes = 0;
   for (const auto& copy : queue_.copies) {
     EXPECT_EQ(copy->words.size() % 7, 0u);
-    copied_rows += copy->words.size() / 7;
+    const size_t pieces = copy->words.size() / 7;
+    copied_pieces += pieces;
+    for (size_t i = 0; i < pieces; ++i) {
+      copied_bytes += copy->words[i * 7 + 1] + 1;
+    }
   }
-  EXPECT_EQ(copied_rows, kRowCount);
+  EXPECT_GE(copied_pieces, kRowCount);
+  EXPECT_EQ(copied_bytes, kRowCount * 90u);
   EXPECT_LT(queue_.copies.size(), kRowCount);
   ExpectCompletion(IREE_STATUS_OK);
   iree_io_file_contents_t* contents = nullptr;
@@ -735,9 +795,10 @@ TEST_P(FileTransferStagingTest, GroupsCapturedRowsAndPreservesPadding) {
 }
 
 void FileTransferStagingTest::IndirectRows(bool host_readable, bool malformed) {
-  ASSERT_NO_FATAL_FAILURE(PrepareFile(8192));
-  constexpr size_t kCount = 65;
-  constexpr size_t kCapacity = 68;
+  constexpr size_t kBytes = 65536;
+  ASSERT_NO_FATAL_FAILURE(PrepareFile(kBytes));
+  constexpr size_t kCount = 513;
+  constexpr size_t kCapacity = 516;
   constexpr size_t kMetadataLength = 64 + kCapacity * 64;
   native_.host_mappable = native_.host_visibility_guaranteed = host_readable;
   native_.required_flags = host_readable ? AMDF_MEMORY_FLAG_HOST_VISIBLE : 0;
@@ -768,11 +829,11 @@ void FileTransferStagingTest::IndirectRows(bool host_readable, bool malformed) {
   auto* published = reinterpret_cast<uint8_t*>(address);
   std::memset(published, 0xFF, kMetadataLength);
   std::vector<uint8_t> expected_buffer(buffer_contents_,
-                                       buffer_contents_ + 8192);
+                                       buffer_contents_ + kBytes);
   std::vector<uint8_t> expected_file =
-      GetParam() ? std::vector<uint8_t>(8192) : expected_;
-  const iree_hal_file_binding_t file_binding = {file_, 17, 8192 - 17};
-  const iree_hal_buffer_binding_t buffer_binding = {buffer_, 13, 8192 - 13};
+      GetParam() ? std::vector<uint8_t>(kBytes) : expected_;
+  const iree_hal_file_binding_t file_binding = {file_, 17, kBytes - 17};
+  const iree_hal_buffer_binding_t buffer_binding = {buffer_, 13, kBytes - 13};
   const iree_hal_file_transfer_list_t list = {
       .type = IREE_HAL_FILE_TRANSFER_LIST_TYPE_INDIRECT,
       .indirect = {{metadata, 64, kCapacity * 64}, metadata, 0},
@@ -817,7 +878,7 @@ void FileTransferStagingTest::IndirectRows(bool host_readable, bool malformed) {
     EXPECT_TRUE(queue_.downloads.empty());
   } else {
     // Two full pages and one live record, never the inactive capacity tail.
-    EXPECT_EQ(queue_.downloads, (std::vector<uint64_t>{8, 2048, 2048, 64}));
+    EXPECT_EQ(queue_.downloads, (std::vector<uint64_t>{8, 16384, 16384, 64}));
   }
   if (!malformed) {
     if (GetParam()) {
