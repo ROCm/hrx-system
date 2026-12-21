@@ -69,7 +69,7 @@ IREE_API_EXPORT int iree_string_view_compare(iree_string_view_t lhs,
     }
     return lhs.size < rhs.size ? -1 : 1;
   }
-  int cmp = strncmp(lhs.data, rhs.data, min_size);
+  int cmp = memcmp(lhs.data, rhs.data, min_size);
   if (cmp != 0) {
     return cmp;
   } else if (lhs.size == rhs.size) {
