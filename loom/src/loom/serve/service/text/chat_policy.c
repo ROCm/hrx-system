@@ -13,6 +13,8 @@
 
 void loom_serve_text_chat_policy_deinitialize(
     loom_serve_text_chat_policy_t* policy) {
+  loom_serve_text_delimiter_mask_cache_destroy(
+      policy->constrained.delimiter_cache);
   iree_vm_buffer_release(policy->name_storage);
   iree_vm_buffer_release(policy->defaults);
   memset(policy, 0, sizeof(*policy));
@@ -136,6 +138,27 @@ iree_status_t loom_serve_text_chat_policy_initialize(
   };
   iree_status_t status = loom_runtime_program_bind_service(
       program, IREE_ARRAYSIZE(bindings), bindings);
+  if (iree_status_is_ok(status)) {
+    iree_vm_function_t cs_fn = {0};
+    iree_status_t lookup_st = loom_runtime_program_lookup_service(
+        program, IREE_SV(LOOM_SERVE_TEXT_ROLE_CHAT_CONSTRAINED_STATE), &cs_fn);
+    if (iree_status_is_ok(lookup_st)) {
+      const iree_vm_signature_type_t cs_results[] = {i32, buffer, buffer};
+      const loom_runtime_program_binding_t cs_binding = {
+          IREE_SVL(LOOM_SERVE_TEXT_ROLE_CHAT_CONSTRAINED_STATE),
+          {&i64, 1},
+          {cs_results, IREE_ARRAYSIZE(cs_results)},
+          &out_policy->chat_constrained_state};
+      status = loom_runtime_program_bind_service(program, 1, &cs_binding);
+      if (iree_status_is_ok(status)) {
+        out_policy->has_constrained_state = true;
+      }
+    } else if (iree_status_is_not_found(lookup_st)) {
+      iree_status_ignore(lookup_st);
+    } else {
+      status = lookup_st;
+    }
+  }
   iree_vm_variant_t result = {0};
   if (iree_status_is_ok(status)) {
     status = loom_runtime_program_invoke(
