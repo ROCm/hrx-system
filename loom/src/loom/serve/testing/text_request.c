@@ -316,8 +316,8 @@ static iree_status_t loom_serve_text_request_check_run(
   if (iree_status_is_ok(status)) {
     bool explained;
     status = loom_serve_text_chat_prepare_input(
-        &chat, 0, LOOM_SERVE_TEXT_CHAT_INPUT_RENDERED,
-        LOOM_SERVE_TEXT_CHAT_BOUNDARY_FRESH, FLAG_capacity, 0, host_allocator,
+        &chat, NULL, LOOM_SERVE_TEXT_CHAT_INPUT_RENDERED,
+        LOOM_SERVE_TEXT_CHAT_BOUNDARY_FRESH, FLAG_capacity, host_allocator,
         FLAG_count_only ? NULL : &tokens, &token_count, &media_spans,
         &media_span_count, &explained);
   }

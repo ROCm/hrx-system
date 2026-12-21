@@ -588,6 +588,7 @@ loom_cc_library(
     name = "chat",
     srcs = [
         "chat.c",
+        "chat_input.c",
         "chat_policy.c",
         "completion.c",
         "media.c",
@@ -654,6 +655,7 @@ loom_cc_test(
         "//runtime/src/iree/base",
         "//runtime/src/iree/testing:gtest",
         "//runtime/src/iree/testing:gtest_main",
+        "//runtime/src/iree/vm",
     ],
 )
 

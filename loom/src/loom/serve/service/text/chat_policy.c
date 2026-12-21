@@ -35,6 +35,9 @@ iree_status_t loom_serve_text_chat_policy_initialize(
   iree_vm_module_signature_t begin_signature = {0};
   IREE_RETURN_IF_ERROR(loom_runtime_program_lookup_service_signature(
       program, IREE_SV("chat_begin"), &begin_signature));
+  iree_vm_module_signature_t end_signature = {0};
+  IREE_RETURN_IF_ERROR(loom_runtime_program_lookup_service_signature(
+      program, IREE_SV("chat_end"), &end_signature));
   iree_vm_module_signature_t output_signature = {0};
   IREE_RETURN_IF_ERROR(loom_runtime_program_lookup_service_signature(
       program, IREE_SV("output_next"), &output_signature));
@@ -61,19 +64,24 @@ iree_status_t loom_serve_text_chat_policy_initialize(
   const iree_vm_signature_type_t tool_arguments[] = {buffer, buffer, i64};
   const iree_vm_signature_type_t controlled_tool_arguments[] = {
       buffer, buffer, buffer, i64, i64};
-  const iree_vm_signature_type_t input_arguments[] = {buffer, buffer, i64,
-                                                      i32,    i32,    i64};
+  const iree_vm_signature_type_t input_arguments[] = {
+      buffer, buffer, i64, i32, i32, i64, buffer};
   const iree_vm_signature_type_t output_arguments[] = {buffer, i64, i64, i32,
                                                        buffer};
   const iree_vm_signature_type_t output_results[] = {i64, i64, i64, i64};
   const iree_vm_signature_type_t completion_arguments[] = {
-      buffer, buffer, buffer, buffer, buffer, i64, i64};
-  const iree_vm_signature_type_t completion_results[] = {buffer, i32};
+      buffer, buffer, buffer, buffer, buffer, i64, i64, buffer};
+  const iree_vm_signature_type_t completion_results[] = {buffer, i32, buffer};
   out_policy->has_render_context =
       loom_runtime_program_host_result_count(begin_signature) ==
       IREE_ARRAYSIZE(buffer_state_buffer);
   out_policy->has_output_controls =
       output_signature.arguments.count == IREE_ARRAYSIZE(output_arguments);
+  out_policy->has_input_controls =
+      loom_runtime_program_host_result_count(end_signature) ==
+      IREE_ARRAYSIZE(buffer_state_buffer);
+  const iree_host_size_t omitted_input_controls =
+      out_policy->has_input_controls ? 0 : 1;
   const iree_host_size_t omitted_context =
       out_policy->has_render_context ? 0 : 1;
   const iree_host_size_t omitted_controls =
@@ -99,7 +107,8 @@ iree_status_t loom_serve_text_chat_policy_initialize(
        &out_policy->chat_message},
       {IREE_SVL("chat_end"),
        {end_arguments, IREE_ARRAYSIZE(end_arguments) - omitted_context},
-       {fragment_results, IREE_ARRAYSIZE(fragment_results)},
+       {buffer_state_buffer,
+        IREE_ARRAYSIZE(buffer_state_buffer) - omitted_input_controls},
        &out_policy->chat_end},
       {IREE_SVL("parse_tools"),
        {out_policy->has_output_controls ? controlled_tool_arguments
@@ -114,7 +123,8 @@ iree_status_t loom_serve_text_chat_policy_initialize(
        {fragment_results, IREE_ARRAYSIZE(fragment_results)},
        &out_policy->render_tool},
       {IREE_SVL("prepare_input"),
-       {input_arguments, IREE_ARRAYSIZE(input_arguments)},
+       {input_arguments,
+        IREE_ARRAYSIZE(input_arguments) - omitted_input_controls},
        {buffer_state_buffer, IREE_ARRAYSIZE(buffer_state_buffer)},
        &out_policy->prepare_input},
       {IREE_SVL("output_next"),
@@ -122,8 +132,10 @@ iree_status_t loom_serve_text_chat_policy_initialize(
        {output_results, IREE_ARRAYSIZE(output_results)},
        &out_policy->output_next},
       {IREE_SVL("complete_text"),
-       {completion_arguments, IREE_ARRAYSIZE(completion_arguments)},
-       {completion_results, IREE_ARRAYSIZE(completion_results)},
+       {completion_arguments,
+        IREE_ARRAYSIZE(completion_arguments) - omitted_input_controls},
+       {completion_results,
+        IREE_ARRAYSIZE(completion_results) - omitted_input_controls},
        &out_policy->complete_text},
       {IREE_SVL("request_defaults"),
        {&buffer, 1},
