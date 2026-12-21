@@ -43,9 +43,43 @@ class SpeechHttpTest : public ::testing::Test {
     const loom_serve_http_request_t* request = nullptr;
     IREE_ASSERT_OK(http_.TakeRequest(client_.get(), &claim_, &request));
     ASSERT_NE(request, nullptr);
-    IREE_ASSERT_OK(loom_serve_speech_http_consumer_allocate(
-        claim_, {24000, 1}, 1, iree_allocator_system(), &consumer_));
+  }
+
+  void Allocate(bool events, loom_serve_speech_format_t format = {24000, 1}) {
+    const loom_serve_speech_http_profile_t profile = {
+        .native_pcm = true,
+        .event_stream = events,
+    };
+    IREE_ASSERT_OK(loom_serve_speech_http_consumer_allocate_profile(
+        claim_, format, 1, profile, iree_allocator_system(), &consumer_));
     claim_ = nullptr;
+  }
+
+  void Publish(const loom_serve_speech_block_t& block,
+               loom_service_publication_t expected) {
+    IREE_ASSERT_OK(consumer_->vtable->encode(consumer_, &block));
+    loom_service_publication_t publication;
+    IREE_ASSERT_OK(consumer_->vtable->publish(consumer_, &publication));
+    ASSERT_EQ(publication, expected);
+  }
+
+  void Finish(std::string* response,
+              loom_service_work_result_t work = LOOM_SERVICE_WORK_COMPLETED) {
+    const loom_serve_speech_request_statistics_t statistics = {};
+    if (work == LOOM_SERVICE_WORK_COMPLETED) {
+      ASSERT_TRUE(consumer_->vtable->can_end(consumer_));
+    }
+    bool delivered = false;
+    iree_status_t status = consumer_->vtable->end(
+        consumer_, work, &statistics,
+        work == LOOM_SERVICE_WORK_COMPLETED
+            ? iree_ok_status()
+            : iree_status_from_code(IREE_STATUS_DATA_LOSS),
+        {}, &delivered);
+    consumer_ = nullptr;
+    IREE_ASSERT_OK(status);
+    ASSERT_TRUE(delivered);
+    IREE_ASSERT_OK(http_.Read(client_.release(), false, response));
   }
 
   void TearDown() override {
@@ -85,6 +119,9 @@ class SpeechHttpTest : public ::testing::Test {
 };
 
 TEST_F(SpeechHttpTest, ClosedPublicationDoesNotConsumeTheEncodedBlock) {
+  IREE_ASSERT_OK(loom_serve_speech_http_consumer_allocate(
+      claim_, {24000, 1}, 1, iree_allocator_system(), &consumer_));
+  claim_ = nullptr;
   const float sample = 0.5f;
   const loom_serve_speech_block_t block = {
       .position = 0,
@@ -115,6 +152,51 @@ TEST_F(SpeechHttpTest, ClosedPublicationDoesNotConsumeTheEncodedBlock) {
   IREE_ASSERT_OK(consumer_->vtable->publish(consumer_, &publication));
   EXPECT_EQ(publication, LOOM_SERVICE_PUBLICATION_CLOSED);
   EXPECT_FALSE(consumer_->vtable->is_open(consumer_));
+}
+
+TEST_F(SpeechHttpTest, StreamNativeGeometryAndCommitAfterRelease) {
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      loom_serve_speech_http_consumer_allocate(
+          claim_, {44100, 2}, 1, iree_allocator_system(), &consumer_));
+  ASSERT_EQ(consumer_, nullptr);
+  ASSERT_NO_FATAL_FAILURE(Allocate(true, {44100, 2}));
+  const float samples[] = {0.5f, -0.5f};
+  loom_serve_speech_block_t block = {
+      .frame_count = 1,
+      .samples = iree_make_const_byte_span(samples, sizeof(samples)),
+  };
+  ASSERT_NO_FATAL_FAILURE(Publish(block, LOOM_SERVICE_PUBLICATION_MOVED));
+  IREE_ASSERT_OK(http_.AwaitResponse(client_.get()));
+  block.position = 1;
+  block.complete = true;
+  ASSERT_TRUE(consumer_->vtable->can_write(consumer_));
+  ASSERT_NO_FATAL_FAILURE(Publish(block, LOOM_SERVICE_PUBLICATION_MOVED));
+  std::string response;
+  ASSERT_NO_FATAL_FAILURE(Finish(&response));
+  EXPECT_NE(response.find("text/event-stream"), std::string::npos);
+  const size_t first = response.find(
+      "event: speech.audio.delta\ndata: {\"position\":0,\"frames\":1,"
+      "\"sample_rate\":44100,\"channels\":2,\"audio\":\"AEAAwA==\"}\n\n");
+  const size_t second = response.find(
+      "event: speech.audio.delta\ndata: {\"position\":1,\"frames\":1,"
+      "\"sample_rate\":44100,\"channels\":2,\"audio\":\"AEAAwA==\"}\n\n");
+  const size_t done =
+      response.find("event: speech.audio.done\ndata: {\"frames\":2}\n\n");
+  EXPECT_LT(first, second);
+  EXPECT_LT(second, done);
+  EXPECT_NE(done, std::string::npos);
+}
+
+TEST_F(SpeechHttpTest, ReleaseFailureDoesNotPublishCompletion) {
+  ASSERT_NO_FATAL_FAILURE(Allocate(true));
+  ASSERT_NO_FATAL_FAILURE(
+      Publish({.complete = true}, LOOM_SERVICE_PUBLICATION_EMPTY));
+  IREE_ASSERT_OK(http_.CheckPending(client_.get()));
+  std::string response;
+  ASSERT_NO_FATAL_FAILURE(Finish(&response, LOOM_SERVICE_WORK_FAILED));
+  EXPECT_NE(response.find("HTTP/1.1 500"), std::string::npos);
+  EXPECT_EQ(response.find("speech.audio.done"), std::string::npos);
 }
 
 }  // namespace

@@ -120,6 +120,31 @@ static iree_status_t loom_serve_speech_match_string(
   return status;
 }
 
+static iree_status_t loom_serve_speech_select_format(
+    loom_serve_speech_field_t field, const char* default_name,
+    const char* alternative, bool* out_alternative) {
+  char decoded[sizeof("pcm_native")];
+  iree_host_size_t length = 0;
+  iree_status_t status =
+      iree_json_unescape_string(field.value, sizeof(decoded), decoded, &length);
+  if (iree_status_is_resource_exhausted(status)) {
+    iree_status_free(status);
+  } else if (!iree_status_is_ok(status)) {
+    return status;
+  } else {
+    iree_string_view_t value = iree_make_string_view(decoded, length);
+    *out_alternative =
+        iree_string_view_equal(value, iree_make_cstring_view(alternative));
+    if (*out_alternative ||
+        iree_string_view_equal(value, iree_make_cstring_view(default_name))) {
+      return iree_ok_status();
+    }
+  }
+  return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                          "select %s='%s' or '%s'", field.name, default_name,
+                          alternative);
+}
+
 static iree_status_t loom_serve_speech_request_decode(
     iree_string_view_t object, iree_string_view_t model,
     iree_allocator_t host_allocator, loom_serve_speech_request_t* request) {
@@ -144,17 +169,11 @@ static iree_status_t loom_serve_speech_request_decode(
   IREE_RETURN_IF_ERROR(loom_serve_speech_match_string(
       values[MODEL].value, model, "speech model does not match this deployment",
       host_allocator));
-  if (!values[FORMAT].value.data) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "select response_format='pcm'");
-  }
-  IREE_RETURN_IF_ERROR(loom_serve_speech_match_string(
-      values[FORMAT].value, IREE_SV("pcm"), "select response_format='pcm'",
-      host_allocator));
+  IREE_RETURN_IF_ERROR(loom_serve_speech_select_format(
+      values[FORMAT], "pcm", "pcm_native", &request->profile.native_pcm));
   if (values[STREAM].value.data) {
-    IREE_RETURN_IF_ERROR(loom_serve_speech_match_string(
-        values[STREAM].value, IREE_SV("audio"), "select stream_format='audio'",
-        host_allocator));
+    IREE_RETURN_IF_ERROR(loom_serve_speech_select_format(
+        values[STREAM], "audio", "sse", &request->profile.event_stream));
   }
   if (values[SPEED].value.data &&
       !iree_string_view_atof(values[SPEED].value, &request->speed)) {

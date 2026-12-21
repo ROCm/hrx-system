@@ -22,6 +22,13 @@ iree_status_t loom_serve_speech_http_consumer_allocate(
     iree_host_size_t block_capacity, iree_allocator_t host_allocator,
     loom_serve_speech_consumer_t** out_consumer);
 
+// Opens the chosen PCM16 response profile with the same claim ownership.
+iree_status_t loom_serve_speech_http_consumer_allocate_profile(
+    loom_serve_http_claim_t* claim, loom_serve_speech_format_t format,
+    iree_host_size_t block_capacity, loom_serve_speech_http_profile_t profile,
+    iree_allocator_t host_allocator,
+    loom_serve_speech_consumer_t** out_consumer);
+
 // Creates a voice registration receipt. Preparation publishes no partial HTTP
 // output; end sends the prebuilt JSON only after the voice is ready to use.
 iree_status_t loom_serve_speech_http_voice_consumer_allocate(

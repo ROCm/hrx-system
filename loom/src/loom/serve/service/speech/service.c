@@ -1377,9 +1377,9 @@ static void loom_serve_speech_accept(void* self, loom_serve_http_claim_t* claim,
     iree_status_free(status);
     return;
   }
-  status = loom_serve_speech_http_consumer_allocate(
+  status = loom_serve_speech_http_consumer_allocate_profile(
       claim, service->generator.format, service->generator.block_capacity,
-      service->host_allocator, &pending.consumer);
+      pending.job.request.profile, service->host_allocator, &pending.consumer);
   if (!iree_status_is_ok(status)) {
     loom_serve_speech_job_deinitialize(service, &pending.job);
     loom_serve_speech_admission_error(service, claim, &pending.job,
