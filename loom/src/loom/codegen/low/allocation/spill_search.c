@@ -45,15 +45,37 @@ iree_status_t loom_low_allocation_spill_search_assignment_capacity(
   return iree_ok_status();
 }
 
-static iree_status_t loom_low_allocation_spill_search_traffic_cost(
+static iree_status_t loom_low_allocation_spill_search_cost(
     loom_low_allocation_search_context_t* context,
-    loom_value_ordinal_t value_ordinal, uint64_t* out_cost) {
+    loom_value_ordinal_t value_ordinal,
+    loom_low_allocation_spill_cost_t* out_cost) {
   const loom_low_allocation_spill_plan_traffic_t* traffic = NULL;
   IREE_RETURN_IF_ERROR(loom_low_allocation_spill_traffic_table_lookup(
       context->spill_traffic, value_ordinal, &traffic));
-  *out_cost = loom_low_allocation_spill_plan_traffic_cost(
+  *out_cost = loom_low_allocation_spill_plan_cost(
       traffic, context->rematerialization_flags[value_ordinal]);
+  // Splitting an operand-free definition in its consuming block issues a
+  // private producer at each user. Across blocks a shared definition may
+  // survive, and recreating a composition can reuse its input registers.
+  // Leave those cases to the comparison of complete schedules.
+  if (!traffic->is_local_leaf) {
+    out_cost->reconstruction_bytes = 0;
+  }
   return iree_ok_status();
+}
+
+// A private literal occupies an issue slot. A spill also needs memory ports
+// and address registers. Allocating the transfers can force further spills.
+// Rank 32 bytes of repeated writes like one byte of memory traffic: between
+// equal-width values a store and a reload must save 64 setups to break even.
+// This conservative estimate applies only to victim selection.
+static uint64_t loom_low_allocation_spill_search_rank(
+    loom_low_allocation_spill_cost_t cost, uint64_t temporary_bytes) {
+  const uint64_t memory_bytes =
+      iree_math_saturating_add_u64(cost.memory_bytes, temporary_bytes);
+  return iree_math_saturating_add_u64(
+      iree_math_saturating_mul_u64(memory_bytes, 32u),
+      cost.reconstruction_bytes);
 }
 
 static bool loom_low_allocation_spill_search_relation_forwards_storage(
@@ -87,9 +109,8 @@ loom_low_allocation_spill_search_find_covering_spill_assignment(
     loom_low_allocation_search_context_t* context,
     const loom_low_allocation_assignment_t* source_assignment,
     uint32_t program_point, uint32_t* out_assignment_index,
-    uint64_t* out_traffic_cost) {
+    loom_low_allocation_spill_cost_t* out_cost) {
   *out_assignment_index = UINT32_MAX;
-  *out_traffic_cost = UINT64_MAX;
   if (context->placement->relation_count == 0) {
     return iree_ok_status();
   }
@@ -192,8 +213,8 @@ loom_low_allocation_spill_search_find_covering_spill_assignment(
   if (!can_spill) {
     return iree_ok_status();
   }
-  IREE_RETURN_IF_ERROR(loom_low_allocation_spill_search_traffic_cost(
-      context, covering_result_ordinal, out_traffic_cost));
+  IREE_RETURN_IF_ERROR(loom_low_allocation_spill_search_cost(
+      context, covering_result_ordinal, out_cost));
   *out_assignment_index = result_assignment_index;
   return iree_ok_status();
 }
@@ -320,10 +341,11 @@ loom_low_allocation_spill_search_collect_active_spill_victim_set(
     bool interval_requires_register, uint64_t traffic_limit,
     uint32_t* assignment_indices, loom_value_id_t* ignored_value_ids,
     loom_low_allocation_spill_search_workspace_t* workspace,
-    iree_arena_allocator_t* arena, uint16_t* out_assignment_count,
-    uint32_t* out_unit_count, uint32_t* out_latest_end_point,
-    uint64_t* out_traffic_cost, uint64_t* out_remaining_pressure_area,
-    uint16_t* out_released_value_count, bool* out_blocked) {
+    iree_arena_allocator_t* arena, uint64_t* inout_minimum_memory_bytes,
+    uint16_t* out_assignment_count, uint32_t* out_unit_count,
+    uint32_t* out_latest_end_point, uint64_t* out_traffic_cost,
+    uint64_t* out_remaining_pressure_area, uint16_t* out_released_value_count,
+    bool* out_blocked) {
   *out_assignment_count = 0;
   *out_unit_count = 0;
   *out_latest_end_point = 0;
@@ -382,6 +404,7 @@ loom_low_allocation_spill_search_collect_active_spill_victim_set(
   uint32_t unit_count = 0;
   uint32_t latest_end_point = 0;
   uint64_t traffic_cost = 0;
+  uint64_t memory_bytes = 0;
   uint64_t remaining_pressure_area = 0;
   bool has_covering_spill = false;
   for (uint16_t i = 0; i < conflict_assignment_count; ++i) {
@@ -393,12 +416,12 @@ loom_low_allocation_spill_search_collect_active_spill_victim_set(
         context, conflict_assignment, &can_spill, NULL));
     const loom_low_allocation_assignment_t* assignment = conflict_assignment;
     uint32_t spill_assignment_index = assignment_index;
-    uint64_t assignment_traffic_cost = 0;
+    loom_low_allocation_spill_cost_t cost;
     if (!can_spill) {
       IREE_RETURN_IF_ERROR(
           loom_low_allocation_spill_search_find_covering_spill_assignment(
               context, conflict_assignment, candidate.start_point,
-              &spill_assignment_index, &assignment_traffic_cost));
+              &spill_assignment_index, &cost));
       if (spill_assignment_index == UINT32_MAX) {
         *out_blocked = true;
         break;
@@ -428,8 +451,8 @@ loom_low_allocation_spill_search_collect_active_spill_victim_set(
       const loom_value_ordinal_t value_ordinal =
           loom_module_value_ordinal_scratch_lookup(context->module,
                                                    assignment->value_id);
-      IREE_RETURN_IF_ERROR(loom_low_allocation_spill_search_traffic_cost(
-          context, value_ordinal, &assignment_traffic_cost));
+      IREE_RETURN_IF_ERROR(
+          loom_low_allocation_spill_search_cost(context, value_ordinal, &cost));
     }
     if (!interval_requires_register && assignment->end_point <= interval_end) {
       *out_blocked = true;
@@ -450,8 +473,13 @@ loom_low_allocation_spill_search_collect_active_spill_victim_set(
     assignment_indices[assignment_count] = spill_assignment_index;
     ++assignment_count;
     unit_count += assignment->unit_count;
-    traffic_cost =
-        iree_math_saturating_add_u64(traffic_cost, assignment_traffic_cost);
+    // A victim incurs either memory traffic or repeated register writes.
+    // Rank the aggregate work but keep memory traffic separately for pruning
+    // alternative assignments.
+    traffic_cost = iree_math_saturating_add_u64(
+        traffic_cost, loom_low_allocation_spill_search_rank(cost, 0));
+    memory_bytes =
+        iree_math_saturating_add_u64(memory_bytes, cost.memory_bytes);
     // Further victims cannot reduce traffic. Equal costs still compete on
     // victim count, footprint, remaining lifetime, and location order.
     if (traffic_cost > traffic_limit) {
@@ -532,6 +560,12 @@ loom_low_allocation_spill_search_collect_active_spill_victim_set(
     *out_remaining_pressure_area = remaining_pressure_area;
     *out_released_value_count = released_value_count;
   }
+  // A set pruned on rank can still require less memory than the winner.
+  // Its priced prefix bounds the transfers of any completion of that set.
+  if (!*out_blocked || traffic_cost > traffic_limit) {
+    *inout_minimum_memory_bytes =
+        iree_min(*inout_minimum_memory_bytes, memory_bytes);
+  }
   if (has_covering_spill) {
     for (uint16_t i = 0; i < assignment_count; ++i) {
       const uint32_t active_position =
@@ -611,6 +645,7 @@ iree_status_t loom_low_allocation_spill_search_find_victims(
   uint32_t best_unit_count = 0;
   uint32_t best_latest_end_point = 0;
   uint64_t best_traffic_cost = 0;
+  uint64_t minimum_memory_bytes = UINT64_MAX;
   uint64_t best_remaining_pressure_area = 0;
   uint16_t best_released_value_count = 0;
   uint32_t best_location_base = 0;
@@ -678,10 +713,10 @@ iree_status_t loom_low_allocation_spill_search_find_victims(
             context, interval, capacity, component, candidate_origin, base,
             interval_requires_register, traffic_limit,
             candidate_assignment_indices, ignored_value_ids, workspace, arena,
-            &candidate_assignment_count, &candidate_unit_count,
-            &candidate_latest_end_point, &candidate_traffic_cost,
-            &candidate_remaining_pressure_area, &candidate_released_value_count,
-            &blocked));
+            &minimum_memory_bytes, &candidate_assignment_count,
+            &candidate_unit_count, &candidate_latest_end_point,
+            &candidate_traffic_cost, &candidate_remaining_pressure_area,
+            &candidate_released_value_count, &blocked));
     if (!blocked &&
         loom_low_allocation_spill_search_spill_victim_set_is_better(
             use_pressure_efficiency, candidate_assignment_count,
@@ -724,27 +759,27 @@ iree_status_t loom_low_allocation_spill_search_find_victims(
         loom_low_allocation_search_candidate_assignment(
             context, interval, capacity->descriptor_reg_class_id,
             capacity->location_kind, best_location_base, interval->unit_count);
-    uint64_t incoming_traffic_cost = 0;
+    loom_low_allocation_spill_cost_t incoming_cost;
     const loom_value_ordinal_t value_ordinal =
         loom_module_value_ordinal_scratch_lookup(context->module,
                                                  interval->value_id);
-    IREE_RETURN_IF_ERROR(loom_low_allocation_spill_search_traffic_cost(
-        context, value_ordinal, &incoming_traffic_cost));
+    IREE_RETURN_IF_ERROR(loom_low_allocation_spill_search_cost(
+        context, value_ordinal, &incoming_cost));
     // Both rankings break ties between zero-cost sets identically. Otherwise
-    // absolute ranking already priced the cheapest active set. A different
-    // choice must pay at least the lesser of that and the incoming spill,
-    // before the ranking-only charge for its definition.
+    // the pressure ranking can spill the incoming definition or any active
+    // set. Only unavoidable transfers bound the traffic of that trial.
     if (!use_pressure_efficiency && best_traffic_cost != 0) {
       out_victim_set->minimum_pressure_traffic_bytes =
-          iree_min(best_traffic_cost, incoming_traffic_cost);
+          iree_min(minimum_memory_bytes, incoming_cost.memory_bytes);
     }
     // A spilled result still needs physical storage at its definition. Charge
     // one spill/reload round trip for that temporary footprint instead of
     // treating an incoming spill as an immediately free register assignment.
     const uint64_t definition_bytes =
         ((uint64_t)incoming.unit_count * capacity->spill_unit_bits + 7u) / 8u;
-    incoming_traffic_cost = iree_math_saturating_add_u64(incoming_traffic_cost,
-                                                         definition_bytes * 2u);
+    const uint64_t incoming_traffic_cost =
+        loom_low_allocation_spill_search_rank(incoming_cost,
+                                              definition_bytes * 2u);
     // Compare traffic per remaining register lifetime. Spilling the incoming
     // value can require another victim when its definition is materialized;
     // a longer-lived active victim also removes pressure at later definitions.

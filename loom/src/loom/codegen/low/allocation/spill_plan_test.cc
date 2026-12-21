@@ -123,22 +123,24 @@ TEST(LowAllocationSpillPlanTest, ChargesReconstructionWithoutMemoryTraffic) {
   };
   const uint8_t closed = LOOM_LOW_REMATERIALIZATION_VALUE_CLOSED;
   const uint8_t stable = LOOM_LOW_REMATERIALIZATION_VALUE_STABLE_CAPTURE;
-  EXPECT_EQ(loom_low_allocation_spill_plan_traffic_cost(&traffic, 0), 140u);
-  EXPECT_EQ(loom_low_allocation_spill_plan_traffic_cost(&traffic, closed),
-            140u);
-  EXPECT_EQ(loom_low_allocation_spill_plan_traffic_cost(&traffic, stable),
-            140u);
-  EXPECT_EQ(
-      loom_low_allocation_spill_plan_traffic_cost(&traffic, closed | stable),
-      0u);
+  for (uint8_t flags : {uint8_t{0}, closed, stable}) {
+    const auto cost = loom_low_allocation_spill_plan_cost(&traffic, flags);
+    EXPECT_EQ(cost.memory_bytes, 140u);
+    EXPECT_EQ(cost.reconstruction_bytes, 0u);
+  }
+  const auto repeated =
+      loom_low_allocation_spill_plan_cost(&traffic, closed | stable);
+  EXPECT_EQ(repeated.memory_bytes, 0u);
+  EXPECT_EQ(repeated.reconstruction_bytes, 132u);
   // A narrow observation still needs its original payload even when the
   // complete producer can be reconstructed independently.
   traffic.has_narrow_uses = true;
-  EXPECT_EQ(
-      loom_low_allocation_spill_plan_traffic_cost(&traffic, closed | stable),
-      140u);
+  const auto narrow =
+      loom_low_allocation_spill_plan_cost(&traffic, closed | stable);
+  EXPECT_EQ(narrow.memory_bytes, 140u);
+  EXPECT_EQ(narrow.reconstruction_bytes, 0u);
   traffic.store_bytes = UINT64_MAX - 3;
-  EXPECT_EQ(loom_low_allocation_spill_plan_traffic_cost(&traffic, 0),
+  EXPECT_EQ(loom_low_allocation_spill_plan_cost(&traffic, 0).memory_bytes,
             UINT64_MAX);
 }
 

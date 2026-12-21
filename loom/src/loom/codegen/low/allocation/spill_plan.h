@@ -28,6 +28,8 @@ typedef struct loom_low_allocation_spill_plan_traffic_t {
   // such reads share a full-width reload. Rebuilding the whole producer at
   // each narrow use would multiply materialization work.
   bool has_narrow_uses;
+  // All uses of this operand-free definition are in its own block.
+  bool is_local_leaf;
   // Predicted bytes stored by the current synthetic spill plan.
   uint64_t store_bytes;
   // Predicted operand-use reloads in the current synthetic spill plan.
@@ -303,10 +305,19 @@ iree_status_t loom_low_allocation_spill_traffic_table_lookup(
     loom_value_ordinal_t value_ordinal,
     const loom_low_allocation_spill_plan_traffic_t** out_traffic);
 
-// Predicts memory bytes after reconstruction using retained producer flags.
-// Victim selection and complete allocation comparisons use the same cost;
-// the underlying traffic record remains available for spill materialization.
-uint64_t loom_low_allocation_spill_plan_traffic_cost(
+// Predicted cost of releasing one register allocation. A value is either
+// transferred through spill storage or recreated from a closed recipe.
+typedef struct loom_low_allocation_spill_cost_t {
+  // Memory bytes transferred by stores and reloads.
+  uint64_t memory_bytes;
+  // Extra register result bytes written when rebuilding the producer.
+  uint64_t reconstruction_bytes;
+} loom_low_allocation_spill_cost_t;
+
+// Prices one eviction from retained use and producer facts. Selection and
+// complete allocation comparisons share the estimate. Only memory_bytes
+// counts against a bound on spill storage traffic.
+loom_low_allocation_spill_cost_t loom_low_allocation_spill_plan_cost(
     const loom_low_allocation_spill_plan_traffic_t* traffic,
     uint8_t rematerialization_flags);
 

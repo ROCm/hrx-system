@@ -1672,11 +1672,9 @@ iree_status_t loom_low_allocation_spill_traffic_table_initialize(
 static void loom_low_allocation_spill_plan_value_reload_traffic(
     loom_low_allocation_spill_traffic_table_t* table, loom_value_id_t value_id,
     const loom_value_t* value, uint32_t unit_count, uint32_t spill_byte_size,
-    uint32_t* out_reload_count, uint64_t* out_reload_bytes,
-    bool* out_has_narrow_uses) {
+    loom_low_allocation_spill_plan_traffic_t* out_traffic) {
   const loom_module_t* module = table->value_domain->module;
   const loom_region_t* body = table->cfg_graph->region;
-  *out_has_narrow_uses = false;
   iree_host_size_t first_touched_scope_index = IREE_HOST_SIZE_MAX;
 
   const loom_block_t* block = NULL;
@@ -1688,6 +1686,12 @@ static void loom_low_allocation_spill_plan_value_reload_traffic(
 
   uint32_t reload_count = 0;
   uint64_t reload_bytes = 0;
+  const loom_op_t* definition =
+      loom_value_is_block_arg(value) ? NULL : loom_value_def_op(value);
+  const loom_block_t* leaf_block = definition && definition->operand_count == 0
+                                       ? definition->parent_block
+                                       : NULL;
+  bool has_narrow_uses = false;
   const bool can_group_slices = value->use_count > 1;
   const loom_use_t* uses = loom_value_uses(value);
   for (uint32_t i = 0; i < value->use_count; ++i) {
@@ -1697,6 +1701,9 @@ static void loom_low_allocation_spill_plan_value_reload_traffic(
     }
 
     const loom_op_t* user_op = loom_use_user_op(uses[i]);
+    if (leaf_block != user_op->parent_block) {
+      leaf_block = NULL;
+    }
     uint32_t reload_byte_size = 0;
     const bool is_slice_reload =
         loom_low_allocation_spill_plan_slice_reload_byte_size(
@@ -1704,7 +1711,7 @@ static void loom_low_allocation_spill_plan_value_reload_traffic(
     if (loom_low_slice_isa(user_op)) {
       const loom_type_t result_type =
           loom_module_value_type(module, loom_low_slice_result(user_op));
-      *out_has_narrow_uses |=
+      has_narrow_uses |=
           loom_low_register_type_unit_count(result_type) < unit_count;
     }
 
@@ -1741,8 +1748,12 @@ static void loom_low_allocation_spill_plan_value_reload_traffic(
     first_touched_scope_index = group->next_scope_index;
     *group = (loom_low_allocation_spill_plan_slice_group_t){0};
   }
-  *out_reload_count = reload_count;
-  *out_reload_bytes = reload_bytes;
+  *out_traffic = (loom_low_allocation_spill_plan_traffic_t){
+      .has_narrow_uses = has_narrow_uses,
+      .is_local_leaf = leaf_block != NULL,
+      .reload_count = reload_count,
+      .reload_bytes = reload_bytes,
+  };
 }
 
 static uint32_t loom_low_allocation_spill_plan_value_store_count(
@@ -1793,37 +1804,35 @@ static iree_status_t loom_low_allocation_spill_plan_compute_traffic(
   IREE_RETURN_IF_ERROR(loom_low_allocation_spill_plan_byte_size(
       unit_count, table->descriptor_set->reg_classes[class_id].spill_unit_bits,
       &byte_size));
-  uint32_t reload_count = 0;
-  uint64_t reload_bytes = 0;
-  bool has_narrow_uses = false;
   loom_low_allocation_spill_plan_value_reload_traffic(
-      table, value_id, value, unit_count, byte_size, &reload_count,
-      &reload_bytes, &has_narrow_uses);
+      table, value_id, value, unit_count, byte_size, out_traffic);
   const uint32_t store_count = loom_low_allocation_spill_plan_value_store_count(
-      module, table->cfg_graph, value_id, value, reload_count);
-  *out_traffic = (loom_low_allocation_spill_plan_traffic_t){
-      .store_count = store_count,
-      .has_narrow_uses = has_narrow_uses,
-      .store_bytes = (uint64_t)store_count * byte_size,
-      .reload_count = reload_count,
-      .reload_bytes = reload_bytes,
-  };
+      module, table->cfg_graph, value_id, value, out_traffic->reload_count);
+  out_traffic->store_count = store_count;
+  out_traffic->store_bytes = (uint64_t)store_count * byte_size;
   return iree_ok_status();
 }
 
-uint64_t loom_low_allocation_spill_plan_traffic_cost(
+loom_low_allocation_spill_cost_t loom_low_allocation_spill_plan_cost(
     const loom_low_allocation_spill_plan_traffic_t* traffic,
     uint8_t rematerialization_flags) {
   if (!traffic->has_narrow_uses &&
       iree_all_bits_set(rematerialization_flags,
                         LOOM_LOW_REMATERIALIZATION_VALUE_CLOSED |
                             LOOM_LOW_REMATERIALIZATION_VALUE_STABLE_CAPTURE)) {
-    // Stable whole-value users can initialize a closed recipe without memory
-    // traffic. Ownership-sensitive and narrow uses retain the original value.
-    return 0;
+    // Each whole-value reload can recreate the result in a register. One
+    // replaces the original definition, so only the remaining writes add work.
+    return (loom_low_allocation_spill_cost_t){
+        .reconstruction_bytes =
+            traffic->reload_count > 1
+                ? traffic->reload_bytes - traffic->store_bytes
+                : 0,
+    };
   }
-  return iree_math_saturating_add_u64(traffic->store_bytes,
-                                      traffic->reload_bytes);
+  return (loom_low_allocation_spill_cost_t){
+      .memory_bytes = iree_math_saturating_add_u64(traffic->store_bytes,
+                                                   traffic->reload_bytes),
+  };
 }
 
 iree_status_t loom_low_allocation_spill_traffic_table_lookup(
