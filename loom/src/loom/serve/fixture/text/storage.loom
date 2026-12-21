@@ -65,8 +65,11 @@ func.def public @fixture_storage(%maximum: i64, %span_capacity: i64, %context: i
   %plan_bytes = scalar.muli %packets, %record_bytes : i64
   %stop_record_bytes = scalar.constant 20 : i64
   %stop_bytes = scalar.muli %span_capacity, %stop_record_bytes : i64
+  %mask_record_bytes = scalar.constant 8 : i64
+  %mask_bytes = scalar.muli %span_capacity, %mask_record_bytes : i64
   %metadata_prefix_bytes = scalar.addi %header_bytes, %plan_bytes : i64
-  %metadata_bytes = scalar.addi %metadata_prefix_bytes, %stop_bytes : i64
+  %metadata_with_stops = scalar.addi %metadata_prefix_bytes, %stop_bytes : i64
+  %metadata_bytes = scalar.addi %metadata_with_stops, %mask_bytes : i64
   %c2 = index.constant 2 : index
   %c3 = index.constant 3 : index
   %c4 = index.constant 4 : index
