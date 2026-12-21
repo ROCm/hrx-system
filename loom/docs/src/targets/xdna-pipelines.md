@@ -399,6 +399,43 @@ the tighter of the bound on individual records and the sum of the
 maximum displacement and maximum segment length. This sets the required
 binding size for both gather and scatter. It adds no device instructions.
 
+### Assemble each record from selected rows
+
+Suppose twelve requests use the same matrix. Their inputs may be far
+apart in memory. The worker wants 64 elements from each input for the
+current matrix panel. One FIFO record can carry all twelve pieces.
+
+Hold the row table for the whole traversal. In the loop over bands,
+reserve one record. Loop over the selected entries, copying each piece
+from `offset[i] + band * pitch` to the subview at `i * piece_size`.
+Complete the copies before publishing the record. The consumer sees the
+pieces in table order. Size the ring for the largest group. A smaller
+group changes how many pieces each record carries and leaves the slot
+stride unchanged. The table can specify a positive count for each job.
+An empty job belongs outside the loop that admits FIFO records.
+
+On AIE4 the shim reads all bands of each selected input in one task.
+A column DMA transposes them into contiguous records in SRAM. A
+repeating band index reuses that panel. For example, 32 bands of 128
+bytes cost 4 KiB per selected input in system memory even if the worker
+reads the panel sixteen times. Column storage covers the maximum panel
+and the task list. The input must stay unchanged throughout the group.
+
+To share the panel, publish to a memory-tile FIFO. A second strand
+accepts each record, splits its read with `channel.fanout`, and copies
+it to one FIFO per consumer. Match the number of **records**, regardless
+of how many rows are selected. On AIE4 concurrent consumers share one
+column sender. Each receives the live width at its own ring origin and
+stride. The gather strand can also forward each record itself on AIE4.
+
+Reverse the copies to return a result to each selected address. The
+worker publishes the bands once. AIE4 collects them in column SRAM
+and issues one write task per destination. The destination must be
+exclusive to the traversal, and writes to different bands must be
+disjoint. Repeated destinations within a band retain table order.
+The group completes after the last write. AIE2P can execute the same
+transfer loops on neighboring cores.
+
 ### Replay one selected region
 
 An expert can stream its visitors once per weight panel. Publish one

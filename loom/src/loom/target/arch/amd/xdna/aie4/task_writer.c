@@ -103,6 +103,25 @@ static iree_status_t loom_aie4_writer_send(
   return iree_ok_status();
 }
 
+static iree_status_t loom_aie4_writer_result(loom_aie4_writer_t* code,
+                                             loom_value_id_t base,
+                                             const loom_value_id_t* result,
+                                             int32_t count) {
+  loom_op_t* op;
+  for (int32_t i = 0; i < count; ++i) {
+    const loom_named_attr_t offset = {.name_id = code->offset,
+                                      .value = loom_attr_i64(4 * (i - 8))};
+    const loom_value_id_t operands[] = {result[i], base};
+    IREE_RETURN_IF_ERROR(loom_low_build_resolved_descriptor_op(
+        code->builder, code->set,
+        &code->set->descriptors[AIE4_CORE_DESCRIPTOR_REF_CORE_STORE_R_32], 0,
+        operands, IREE_ARRAYSIZE(operands),
+        loom_make_named_attr_slice(&offset, 1), NULL, 0, NULL, 0,
+        LOOM_LOCATION_UNKNOWN, &op));
+  }
+  return iree_ok_status();
+}
+
 static iree_status_t loom_aie4_build_repeat(loom_aie4_writer_t* code,
                                             loom_value_id_t base) {
   loom_value_id_t argument[AIE4_REPEAT_ARGUMENTS];
@@ -127,18 +146,9 @@ static iree_status_t loom_aie4_build_repeat(loom_aie4_writer_t* code,
   BINARY(task, ADD_R, task, argument[AIE4_REPEAT_FIRST_SLOT]);
 #undef BINARY
   const loom_value_id_t result[] = {address, task};
+  IREE_RETURN_IF_ERROR(
+      loom_aie4_writer_result(code, base, result, IREE_ARRAYSIZE(result)));
   loom_op_t* op;
-  for (int32_t i = 0; i < 2; ++i) {
-    const loom_named_attr_t offset = {.name_id = code->offset,
-                                      .value = loom_attr_i64(4 * (i - 8))};
-    const loom_value_id_t operands[] = {result[i], base};
-    IREE_RETURN_IF_ERROR(loom_low_build_resolved_descriptor_op(
-        code->builder, code->set,
-        &code->set->descriptors[AIE4_CORE_DESCRIPTOR_REF_CORE_STORE_R_32], 0,
-        operands, IREE_ARRAYSIZE(operands),
-        loom_make_named_attr_slice(&offset, 1), NULL, 0, NULL, 0,
-        LOOM_LOCATION_UNKNOWN, &op));
-  }
   return loom_low_return_build(code->builder, NULL, 0, LOOM_LOCATION_UNKNOWN,
                                &op);
 }
@@ -179,9 +189,12 @@ iree_status_t loom_aie4_build_task_writer(loom_builder_t* builder,
       loom_aie4_writer_constant(&code, false, AIE4_LIST_DEPTH - 1, &mask));
   IREE_RETURN_IF_ERROR(loom_aie4_writer_constant(
       &code, false, AIE4_COLUMN_BD_BYTES / 4, &stride));
-  loom_block_t *header, *read, *issue, *advance, *finish;
+  const bool panel = (mode & AIE4_LIST_PANEL) != 0;
+  loom_block_t *header, *read = NULL, *issue, *advance, *finish;
   IREE_RETURN_IF_ERROR(loom_region_append_block(module, region, &header));
-  IREE_RETURN_IF_ERROR(loom_region_append_block(module, region, &read));
+  if (!panel) {
+    IREE_RETURN_IF_ERROR(loom_region_append_block(module, region, &read));
+  }
   IREE_RETURN_IF_ERROR(loom_region_append_block(module, region, &issue));
   IREE_RETURN_IF_ERROR(loom_region_append_block(module, region, &advance));
   IREE_RETURN_IF_ERROR(loom_region_append_block(module, region, &finish));
@@ -203,19 +216,23 @@ iree_status_t loom_aie4_build_task_writer(loom_builder_t* builder,
   loom_value_id_t ordinal, active;
   BINARY(ordinal, MUL_R, index, argument[AIE4_LIST_STEP]);
   BINARY(active, CMP_ULT, ordinal, argument[AIE4_LIST_BOUND]);
-  IREE_RETURN_IF_ERROR(loom_low_cond_br_build(
-      builder, active, read, finish, LOOM_LOCATION_UNKNOWN, &terminator));
+  IREE_RETURN_IF_ERROR(
+      loom_low_cond_br_build(builder, active, panel ? issue : read, finish,
+                             LOOM_LOCATION_UNKNOWN, &terminator));
 
   // An empty segment advances the input list without consuming a slot or
   // issuing a task. All three counts (segments, tasks, records) can differ.
-  loom_builder_set_block(builder, read);
-  loom_value_id_t position, pointer, length, nonempty;
-  BINARY(position, MUL_R, index, argument[AIE4_LIST_LENGTH_STRIDE]);
-  BINARY(pointer, ADD_P, position, argument[AIE4_LIST_LENGTHS]);
-  IREE_RETURN_IF_ERROR(loom_aie4_writer_load(&code, pointer, 0, &length));
-  BINARY(nonempty, CMP_NE, length, zero);
-  IREE_RETURN_IF_ERROR(loom_low_cond_br_build(
-      builder, nonempty, issue, advance, LOOM_LOCATION_UNKNOWN, &terminator));
+  loom_value_id_t position, pointer;
+  loom_value_id_t length = argument[AIE4_PANEL_SEGMENT_WORDS], nonempty = one;
+  if (!panel) {
+    loom_builder_set_block(builder, read);
+    BINARY(position, MUL_R, index, argument[AIE4_LIST_LENGTH_STRIDE]);
+    BINARY(pointer, ADD_P, position, argument[AIE4_LIST_LENGTHS]);
+    IREE_RETURN_IF_ERROR(loom_aie4_writer_load(&code, pointer, 0, &length));
+    BINARY(nonempty, CMP_NE, length, zero);
+    IREE_RETURN_IF_ERROR(loom_low_cond_br_build(
+        builder, nonempty, issue, advance, LOOM_LOCATION_UNKNOWN, &terminator));
+  }
 
   loom_builder_set_block(builder, issue);
   loom_value_id_t displacement, high, low, carry;
@@ -230,9 +247,11 @@ iree_status_t loom_aie4_build_task_writer(loom_builder_t* builder,
         loom_aie4_writer_load(&code, pointer, 1, &displacement));
     BINARY(high, ADD_R, high, displacement);
   }
-  loom_value_id_t units;
-  BINARY(units, LSHL_R, length, argument[AIE4_LIST_LENGTH_SHIFT]);
-  BINARY(length, MUL_R, units, argument[AIE4_LIST_LENGTH_SCALE]);
+  loom_value_id_t units = LOOM_VALUE_ID_INVALID;
+  if (!panel) {
+    BINARY(units, LSHL_R, length, argument[AIE4_LIST_LENGTH_SHIFT]);
+    BINARY(length, MUL_R, units, argument[AIE4_LIST_LENGTH_SCALE]);
+  }
   loom_value_id_t wrap = LOOM_VALUE_ID_INVALID;
   if (mode & AIE4_LIST_PITCHED) {
     loom_value_id_t burst;
@@ -262,6 +281,20 @@ iree_status_t loom_aie4_build_task_writer(loom_builder_t* builder,
   // Use the extra, unqueued slot for all terminal writes. Arrival of the
   // last word proves that the engine returned every outstanding credit.
   loom_builder_set_block(builder, finish);
+  if (panel) {
+    // The actual number of segments is already available as the terminal
+    // index, including a count expressed in units other than one.
+    loom_value_id_t result[AIE4_PANEL_RESULTS], total;
+    BINARY(result[AIE4_PANEL_COLUMN_STRIDE], MUL_R, index,
+           argument[AIE4_PANEL_PIECE_WORDS]);
+    BINARY(total, MUL_R, index, argument[AIE4_PANEL_SEGMENT_WORDS]);
+    BINARY(result[AIE4_PANEL_CORE_LENGTH], OR_R, argument[AIE4_PANEL_ORIGIN],
+           result[AIE4_PANEL_COLUMN_STRIDE]);
+    BINARY(result[AIE4_PANEL_COLUMN_LENGTH], OR_R, argument[AIE4_PANEL_ACQUIRE],
+           total);
+    IREE_RETURN_IF_ERROR(
+        loom_aie4_writer_result(&code, base, result, IREE_ARRAYSIZE(result)));
+  }
   loom_value_id_t marker = argument[AIE4_LIST_MARKER];
   loom_value_id_t words;
   const bool pitched = (mode & AIE4_LIST_PITCHED) != 0;

@@ -92,6 +92,15 @@ A pitched list uses window_count rows at window_stride bytes. The selected
 length of each row is an exact multiple of window_group FIFO records.
 The writer derives both the total length and the row wrap in the same task.
 
+fifo.transpose visits precedes a list whose selected segments fill one
+column panel. A segment supplies period pieces of length bytes, one
+per band. Each local FIFO record concatenates the selected pieces of
+one band. The list is nonempty and has no per-segment length or window.
+The panel immediately follows the completion word in column SRAM.
+On input the core receives all bands visits times. On output it
+publishes them once. With a live count the writer returns the core
+length, column length and band stride in its first three argument words.
+
 fifo.replay.indexed and fifo.drain.indexed use one selected segment in
 column SRAM at via_offset. The shim transfers the segment once. An
 optional words_offset shortens it to a positive number of whole
@@ -367,6 +376,7 @@ AIE4_ARRAY_DESCRIPTOR_SET = DescriptorSet(
             "fifo.limit",
             ("value_column", "value_row", "value_limit", "value_unit", "value_program"),
         ),
+        _operation("fifo.transpose", ("visits",)),
     ),
     requires_explicit_asm_surface=True,
 )

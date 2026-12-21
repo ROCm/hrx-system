@@ -233,6 +233,12 @@ void loom_aie4_add_fifo_endpoint(loom_aie4_fifo_plan_t* plan, uint32_t index,
 void loom_aie4_add_relay(loom_aie4_fifo_plan_t* plan, uint32_t index,
                          const loom_aie4_fifo_t* fifo);
 
+// Install the local half of a list and its transposed column panel.
+// The channels stay idle until their ordered worker group starts.
+iree_status_t loom_aie4_prepare_list_panel(loom_aie4_controller_t* job,
+                                           const loom_aie4_fifo_t* fifo,
+                                           uint32_t shape);
+
 // Installs local descriptors, locks and program memory while cores are
 // disabled. A memory relay can start as soon as its routes are established.
 iree_status_t loom_aie4_prepare_fifos(

@@ -2016,6 +2016,14 @@ TEST_F(ControllerTest, RejectsUnrepresentableOrConflictingFifos) {
            run + LoadTaskList(2, 4, 2),       // No half-word selector.
            run + LoadTaskList(2, 130996, 8),  // Selector overlaps arguments.
            run + LoadTaskList(4, 4, 4, 3145536),  // Token past column SRAM.
+           run + "fifo.transpose 0\n" + LoadTaskList(1, 4, 4),
+           run + "fifo.transpose 1\n" + store,
+           // The single selected segment follows the terminal word.
+           // The list fits but its packed payload overlaps the replay.
+           pair + "fifo.transpose 2\n" + LoadTaskList(1, 4, 4) + next +
+               replay(128),
+           pair + replay(128) + next + "fifo.transpose 2\n" +
+               LoadTaskList(1, 4, 4),
            // Four packed tasks and four terminals occupy bytes [0,192).
            // Their completion word conflicts even if no payload overlaps.
            pair + LoadTaskList(4, 4, 4) + next + replay(192),

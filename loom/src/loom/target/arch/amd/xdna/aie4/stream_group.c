@@ -36,8 +36,8 @@ iree_string_view_t loom_aie4_attach_stream(loom_aie4_progress_t* cursor,
                                : stream->phase->transfers;
   const loom_pipeline_indexed_transport_t* indexed =
       stream->index ? stream->index->traversal : NULL;
-  const bool counted =
-      indexed && (indexed->limit.width || indexed->count.width);
+  const bool counted = indexed && !indexed->within_record &&
+                       (indexed->limit.width || indexed->count.width);
   // Each admission still waits for a live FIFO credit. Match the stream
   // length against the sum of all sites on a completed core invocation.
   // Work between records can vary without changing that sum.
@@ -175,12 +175,18 @@ static bool loom_aie4_place_lists(loom_aie4_stream_t* streams, bool fresh_group,
         (!fresh_group && stream->peer != UINT8_MAX)) {
       continue;
     }
-    const uint32_t bytes = loom_aie4_task_list_bytes(
-        (uint32_t)stream->index->traversal->segments, stream->index->mode);
+    const loom_pipeline_indexed_transport_t* traversal =
+        stream->index->traversal;
+    uint64_t bytes = loom_aie4_task_list_bytes((uint32_t)traversal->segments,
+                                               stream->index->mode);
+    if (traversal->within_record) {
+      bytes +=
+          traversal->segments * stream->transfer.length * stream->index->period;
+    }
     if (bytes > scratch->limit - scratch->used) {
       return false;
     }
-    scratch->limit -= bytes;
+    scratch->limit -= (uint32_t)bytes;
     stream->task_offset = scratch->limit;
   }
   return true;

@@ -70,6 +70,8 @@ typedef struct loom_aie4_stream_index_t {
   const loom_aie4_action_t* source;
   // Invocation channel supplying the relative address.
   iree_host_size_t channel;
+  // Number of payload endpoints sharing this selector's lifetime.
+  iree_host_size_t endpoint_count;
   // Tile holding the offset record.
   loom_xdna_tile_coordinate_t tile;
   // Byte offset of the record on that tile, assigned on admission.

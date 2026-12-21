@@ -682,17 +682,23 @@ static iree_status_t loom_aie4_select_stream(
             "a forwarded input and its distributor in the same ordered child"));
   }
   const bool forwarded = channel->reader != NULL;
+  const loom_pipeline_indexed_transport_t* indexed = worker->transport.indexed;
   if (forwarded) {
-    // Separate distributors need matching fixed counts. An indexed
-    // distributor copies each record in the producing iteration itself.
+    // A separate distributor needs an exact count of FIFO records.
+    // Selecting pieces within each record leaves that count intact.
+    const bool grouped = indexed && indexed->within_record;
     const bool matched =
-        batch ? worker->transport.input &&
+        batch ? (worker->transport.input || grouped) &&
                     phase->transfers % batch->record_count == 0 &&
                     phase->transfers / batch->record_count ==
                         batch->records->admissions
               : channel->reader == worker;
+    // A selected panel fills the record with consecutive pieces. All
+    // receivers take the same live prefix of that maximum width.
+    const uint64_t pieces_per_record = grouped ? indexed->segments : 1;
     if (!matched || channel->writer || !worker->transport.sources_stable ||
-        phase->record_byte_offset || end != channel->storage.length) {
+        phase->record_byte_offset ||
+        pieces_per_record * (uint64_t)end != channel->storage.length) {
       return loom_xdna_worker_reject(
           pipeline->pass, copy->op,
           IREE_SV(
@@ -706,7 +712,6 @@ static iree_status_t loom_aie4_select_stream(
                                .via_offset = UINT32_MAX,
                                .peer = UINT8_MAX};
   const loom_pipeline_invocations_t* invocations = &source->invocations;
-  const loom_pipeline_indexed_transport_t* indexed = worker->transport.indexed;
   const bool strided = transfer.pattern && transfer.pattern->field_count;
   if (indexed) {
     if (indexed->minimum < 0 ||
@@ -728,8 +733,45 @@ static iree_status_t loom_aie4_select_stream(
     const uint32_t wrap = 1u << LOOM_AIE4_SHIM_WRAP_BITS;
     const uint64_t period = phase->byte_stride ? phase->period : 1u;
     const bool distinct = indexed->displacement.stride || indexed->limit.stride;
+    const bool grouped = indexed->within_record;
+    if (grouped) {
+      const loom_xdna_tile_facts_t* memory = loom_xdna_array_tile_kind_facts(
+          pipeline->family, LOOM_XDNA_TILE_KIND_MEMORY);
+      if (strided || phase->window ||
+          period * transfer.length >
+              memory->memory.local_capacity / indexed->segments ||
+          phase->transfers / period >
+              loom_xdna_dma_queued_repetitions(&memory->dma)) {
+        *out_valid = false;
+        return loom_xdna_worker_reject(
+            pipeline->pass, indexed->load,
+            IREE_SV("a panel of contiguous pieces fitting one column and its "
+                    "DMA queues"));
+      }
+      const bool ingress =
+          transfer.descriptor == AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_DMA_LOAD;
+      const uint64_t pitch = (uint64_t)phase->byte_stride;
+      const uint64_t span = (period - 1) * pitch + transfer.length;
+      // Different selectors can name the same rows. Their order is
+      // unchanged. A write to another band must be disjoint.
+      const bool ordered =
+          period == 1 || (pitch >= transfer.length &&
+                          (indexed->displacement_multiple >= span ||
+                           (uint64_t)(indexed->maximum - indexed->minimum) <=
+                               pitch - transfer.length));
+      if (ingress ? !worker->transport.sources_stable
+                  : !ordered || !worker->transport.destination_exclusive ||
+                        phase->transfers != period) {
+        *out_valid = false;
+        return loom_xdna_worker_reject(
+            pipeline->pass, indexed->load,
+            ingress ? IREE_SV("stable input throughout the panel traversal")
+                    : IREE_SV("exclusive output with disjoint bands written "
+                              "once per selector"));
+      }
+    }
     const bool queued =
-        indexed->count.width || indexed->limit_may_be_empty ||
+        grouped || indexed->count.width || indexed->limit_may_be_empty ||
         !indexed->displacement.width || indexed->maximum > UINT32_MAX ||
         (distinct && indexed->segments > LOOM_AIE4_SHIM_POOL_SLOTS) ||
         (indexed->limit.width &&
@@ -754,7 +796,8 @@ static iree_status_t loom_aie4_select_stream(
           pipeline->pass, indexed->load,
           IREE_SV("one bounded shim traversal of a composite record"));
     }
-    if (!bounded && (queued || indexed->segments > 1 || indexed->limit.width) &&
+    if (!bounded && !grouped &&
+        (queued || indexed->segments > 1 || indexed->limit.width) &&
         ((phase->window &&
           (rows == 1 || strided ||
            (period > 1 && phase->byte_stride != transfer.length))) ||
@@ -805,7 +848,8 @@ static iree_status_t loom_aie4_select_stream(
     } else if (queued) {
       stream.index->mode =
           (indexed->maximum > UINT32_MAX ? AIE4_LIST_WIDE : 0) |
-          (rows > 1 ? AIE4_LIST_PITCHED : 0);
+          (rows > 1 ? AIE4_LIST_PITCHED : 0) |
+          (grouped && indexed->count.width ? AIE4_LIST_PANEL : 0);
     }
   }
   // A column holds one packed selection. A live row traversal packs the
@@ -839,6 +883,7 @@ static iree_status_t loom_aie4_select_stream(
   IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
       pipeline->pass->arena, count, sizeof(*endpoints), (void**)&endpoints));
   if (indexed) {
+    stream.index->endpoint_count = count;
     pipeline->workers[worker - source->workers].streams = endpoints;
   }
   for (iree_host_size_t i = 0; *out_valid && i < count; ++i) {
@@ -1146,8 +1191,7 @@ static void loom_aie4_schedule_index(loom_aie4_pipeline_t* pipeline,
                                      loom_aie4_progress_t* cursor) {
   loom_aie4_stream_index_t* index = cursor->streams->index;
   loom_aie4_channel_t* channel = &pipeline->channels[index->channel];
-  const iree_host_size_t count =
-      iree_max(1, index->traversal->destination_count);
+  const iree_host_size_t count = index->endpoint_count;
   if (!cursor->next) {
     uint64_t position;
     if (loom_aie4_acquire(channel, worker, &position)) {

@@ -176,6 +176,15 @@ static iree_status_t loom_aie4_emit_stream(loom_builder_t* builder,
       values[count++] =
           stream->index->offset + (uint32_t)traversal->limit.offset;
       values[count++] = (uint32_t)traversal->limit.stride;
+      if (traversal->within_record) {
+        // The shim walks segments. The local ring walks the transposed
+        // bands once per visit.
+        values[4] = traversal->segments * stream->index->period;
+        const uint64_t visits = phase->transfers / stream->index->period;
+        IREE_RETURN_IF_ERROR(loom_aie4_emit_instruction(
+            builder, set, AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_TRANSPOSE,
+            loom_symbol_ref_null(), 1, &visits, NULL, transfer->location));
+      }
     } else if (indirect) {
       descriptor = ingress ? AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_REPLAY_INDEXED
                            : AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_DRAIN_INDEXED;

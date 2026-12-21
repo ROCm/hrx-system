@@ -246,6 +246,9 @@ typedef struct loom_pipeline_indexed_transport_t {
   iree_host_size_t destination_count;
   // The selected inner prefix can have no records.
   bool limit_may_be_empty;
+  // Selection fills successive pieces of each admitted record. Otherwise
+  // each segment traverses a sequence of complete records.
+  bool within_record;
   // Record projections relative to the selected origin, in transfer order.
   loom_pipeline_transport_phase_t phases[];
 } loom_pipeline_indexed_transport_t;

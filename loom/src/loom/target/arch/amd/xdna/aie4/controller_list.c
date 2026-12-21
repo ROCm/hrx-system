@@ -9,6 +9,13 @@
 #include "loom/ops/low/ops.h"
 #include "loom/target/arch/amd/xdna/aie4/array_descriptors.h"
 
+static const loom_aie4_endpoint_t* loom_aie4_external_endpoint(
+    const loom_aie4_fifo_t* fifo) {
+  const loom_aie4_transfer_t* external =
+      fifo->relay ? &fifo->relay->transfer : &fifo->transfer;
+  return &external->endpoints[!fifo->ingress];
+}
+
 // Unit conversion is exact. The bound counts whole steps, so dividing
 // out the power of two and multiplying by the inverse of the odd factor
 // modulo 2^32 replaces an integer division in every task.
@@ -42,9 +49,7 @@ iree_string_view_t loom_aie4_plan_repeat(const loom_xdna_array_family_t* family,
                                          const loom_aie4_fifo_t* fifo,
                                          loom_xdna_tile_coordinate_t* out_tile,
                                          uint32_t* out_arguments) {
-  const loom_aie4_transfer_t* external =
-      fifo->relay ? &fifo->relay->transfer : &fifo->transfer;
-  const loom_aie4_endpoint_t* shim = &external->endpoints[!fifo->ingress];
+  const loom_aie4_endpoint_t* shim = loom_aie4_external_endpoint(fifo);
   const loom_named_attr_slice_t attributes = loom_low_op_attrs(fifo->limit);
 #define VALUE(name) loom_aie4_array_array_fifo_limit_value_##name(attributes)
   const uint32_t row = (uint32_t)VALUE(row).i64;
@@ -267,8 +272,7 @@ bool loom_aie4_connect_lists(const loom_xdna_array_family_t* family,
     loom_aie4_fifo_t* fifo =
         &fifos->members[iree_math_count_trailing_zeros_u64(mask)];
     loom_aie4_list_t* list = fifo->list;
-    const loom_aie4_endpoint_t* shim =
-        &fifo->transfer.endpoints[!fifo->ingress];
+    const loom_aie4_endpoint_t* shim = loom_aie4_external_endpoint(fifo);
     const uint16_t column = shim->tile.column;
     const loom_xdna_tile_coordinate_t tile = {column, 1};
     const uint32_t bank = shim->engine.pool_base / AIE4_BANK_BYTES;
@@ -316,7 +320,7 @@ iree_status_t loom_aie4_receive_list(loom_aie4_controller_t* job,
                                      const loom_aie4_fifo_t* fifo,
                                      uint32_t channel) {
   const loom_aie4_list_t* list = fifo->list;
-  const loom_aie4_endpoint_t* shim = &fifo->transfer.endpoints[!fifo->ingress];
+  const loom_aie4_endpoint_t* shim = loom_aie4_external_endpoint(fifo);
   const loom_aie4_dma_engine_t engine = loom_aie4_memory_receiver(channel);
   loom_aie4_page_builder_t* page = &job->page;
   const uint32_t bytes = AIE4_COLUMN_BD_BYTES + AIE4_LIST_ARGUMENT_BYTES;
@@ -441,7 +445,7 @@ enum {
 static iree_status_t loom_aie4_install_list(loom_aie4_page_builder_t* page,
                                             const loom_aie4_fifo_t* fifo) {
   const loom_aie4_list_t* list = fifo->list;
-  const loom_aie4_endpoint_t* shim = &fifo->transfer.endpoints[!fifo->ingress];
+  const loom_aie4_endpoint_t* shim = loom_aie4_external_endpoint(fifo);
   const uint32_t memory = list->column_base;
   const loom_aie4_dma_engine_t tx = loom_aie4_memory_sender(list->sender);
   const loom_aie4_dma_engine_t rx = loom_aie4_memory_receiver(list->receiver);
@@ -525,8 +529,7 @@ void loom_aie4_join_lists(loom_aie4_page_builder_t* page,
   for (uint64_t mask = members; mask; mask &= mask - 1) {
     const loom_aie4_fifo_t* fifo =
         &fifos->members[iree_math_count_trailing_zeros_u64(mask)];
-    const loom_aie4_endpoint_t* shim =
-        &fifo->transfer.endpoints[!fifo->ingress];
+    const loom_aie4_endpoint_t* shim = loom_aie4_external_endpoint(fifo);
     const uint32_t marker =
         shim->base + 4 * fifo->list->arguments[AIE4_LIST_MARKER];
     loom_aie4_masked(page, AIE4_MASK_POLL32, marker, 1, 1);
@@ -540,8 +543,7 @@ iree_status_t loom_aie4_stop_lists(loom_aie4_page_builder_t* page,
   for (uint64_t mask = members; mask; mask &= mask - 1) {
     const loom_aie4_fifo_t* fifo =
         &fifos->members[iree_math_count_trailing_zeros_u64(mask)];
-    const loom_aie4_endpoint_t* shim =
-        &fifo->transfer.endpoints[!fifo->ingress];
+    const loom_aie4_endpoint_t* shim = loom_aie4_external_endpoint(fifo);
     const loom_aie4_list_t* list = fifo->list;
     IREE_RETURN_IF_ERROR(
         loom_aie4_reserve(page, 2 * 40 + 12 + AIE4_LIST_PATH_BYTES, 0));
