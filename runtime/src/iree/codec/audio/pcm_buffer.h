@@ -25,6 +25,16 @@ IREE_API_EXPORT iree_status_t iree_codec_audio_pcm_buffer_decode(
     iree_allocator_t host_allocator,
     iree_codec_audio_pcm_buffer_t** out_buffer);
 
+// As above, with an additional duration limit of |max_frames| at the positive
+// |sample_rate| of the consumer. The original geometry is preserved. Rounding
+// the decoded duration up to a whole frame at |sample_rate| must fit the limit.
+// |max_bytes| independently bounds decoded storage even for compressed audio.
+IREE_API_EXPORT iree_status_t iree_codec_audio_pcm_buffer_decode_frames(
+    const iree_codec_audio_source_t* source, uint64_t max_frames,
+    uint32_t sample_rate, iree_host_size_t max_bytes,
+    iree_allocator_t host_allocator,
+    iree_codec_audio_pcm_buffer_t** out_buffer);
+
 // Returns a source whose sample bytes are borrowed until |buffer| is freed.
 IREE_API_EXPORT iree_codec_audio_source_t
 iree_codec_audio_pcm_buffer_source(const iree_codec_audio_pcm_buffer_t* buffer);

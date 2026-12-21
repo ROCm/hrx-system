@@ -152,6 +152,7 @@ iree_runtime_cc_test(
     }),
     deps = [
         ":decoder",
+        ":pcm_buffer",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/tooling:flags",
         "//runtime/src/iree/testing:gtest",

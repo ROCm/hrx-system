@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "iree/base/tooling/flags.h"
+#include "iree/codec/audio/pcm_buffer.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
 #include "iree/vm/test_allocator.h"
@@ -141,6 +142,35 @@ TEST(AudioDecoderTest, CompressedSamplesMatchIndependentDecoder) {
         IREE_EXPECT_NOT_OK(Decode(encoded, 16000, 1, block, &decoded));
       }
     }
+  }
+}
+
+TEST(AudioDecoderTest, CompressedAudioHonorsDurationAndDecodedStorageLimits) {
+  for (const auto& fixture :
+       {std::make_pair("sample.flac", IREE_CODEC_TEST_AUDIO_FLAC),
+        std::make_pair("sample.mp3", IREE_CODEC_TEST_AUDIO_MP3)}) {
+    if (!fixture.second) {
+      continue;
+    }
+    const auto encoded = File(fixture.first);
+    const iree_codec_audio_source_t source = {
+        .data = iree_make_const_byte_span(encoded.data(), encoded.size()),
+        .encoding = IREE_CODEC_AUDIO_ENCODING_CONTAINER,
+    };
+    // Both fixtures contain 1607 frames at 16 kHz, or 2410.5 at 24 kHz.
+    const size_t size = 1607 * sizeof(float);
+    iree_codec_audio_pcm_buffer_t* buffer = nullptr;
+    auto decode = [&](uint64_t frames, size_t bytes) {
+      return iree_codec_audio_pcm_buffer_decode_frames(
+          &source, frames, 24000, bytes, iree_allocator_system(), &buffer);
+    };
+    IREE_ASSERT_OK(decode(2411, size));
+    EXPECT_EQ(iree_codec_audio_pcm_buffer_source(buffer).frame_count, 1607u);
+    iree_codec_audio_pcm_buffer_free(buffer);
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, decode(2410, size));
+    EXPECT_EQ(buffer, nullptr);
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, decode(2411, size - 1));
+    EXPECT_EQ(buffer, nullptr);
   }
 }
 

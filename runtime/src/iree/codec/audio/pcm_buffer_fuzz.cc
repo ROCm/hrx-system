@@ -125,8 +125,21 @@ void Exercise(const AudioInput& input) {
       input.data(), &source);
   iree_codec_audio_pcm_buffer_t* buffer = nullptr;
   if (iree_status_is_ok(status)) {
-    status = iree_codec_audio_pcm_buffer_decode(
-        &source, kMaximumDecodedBytes, iree_allocator_system(), &buffer);
+    // The generated fixtures have at most kMaximumInputLength frames at
+    // 16 kHz or higher. Keep both bounds independent for mutated containers.
+    status = iree_codec_audio_pcm_buffer_decode_frames(
+        &source, kMaximumInputLength, 16000, kMaximumDecodedBytes,
+        iree_allocator_system(), &buffer);
+  }
+  if (iree_status_is_ok(status)) {
+    const auto decoded = iree_codec_audio_pcm_buffer_source(buffer);
+    uint64_t duration = 0;
+    IREE_CHECK_OK(iree_codec_audio_frame_count(
+        decoded.frame_count, decoded.sample_rate, 16000, &duration));
+    if (duration > kMaximumInputLength ||
+        decoded.data.data_length > kMaximumDecodedBytes) {
+      iree_abort();
+    }
   }
   if (input.require_success && !iree_status_is_ok(status)) {
     IREE_CHECK_OK(status);

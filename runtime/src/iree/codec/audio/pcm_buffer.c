@@ -17,9 +17,42 @@ struct iree_codec_audio_pcm_buffer_t {
   iree_codec_audio_source_t source;
 };
 
+static iree_status_t iree_codec_audio_pcm_buffer_limit_error(
+    iree_host_size_t max_frames, uint32_t sample_rate) {
+  if (!sample_rate) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT, "%s",
+        max_frames ? "decoded audio exceeds the byte limit"
+                   : "one audio frame exceeds the decoded byte limit");
+  }
+  return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                          "decoded audio exceeds %zu frames at %" PRIu32 " Hz",
+                          max_frames, sample_rate);
+}
+
+// The inverse of iree_codec_audio_frame_count's ceil is
+// floor(max_frames * input_rate / sample_rate). Splitting off whole seconds
+// keeps the fractional product within uint64_t. If the full result overflows,
+// the byte limit is necessarily tighter.
+static iree_host_size_t iree_codec_audio_pcm_buffer_input_limit(
+    uint32_t input_rate, uint64_t max_frames, uint32_t sample_rate,
+    iree_host_size_t byte_limited_frames) {
+  if (!sample_rate) {
+    return byte_limited_frames;
+  }
+  const uint64_t fraction =
+      (max_frames % sample_rate) * input_rate / sample_rate;
+  uint64_t frames = 0;
+  if (!iree_checked_mul_u64(max_frames / sample_rate, input_rate, &frames) ||
+      !iree_checked_add_u64(frames, fraction, &frames)) {
+    return byte_limited_frames;
+  }
+  return (iree_host_size_t)iree_min(frames, byte_limited_frames);
+}
+
 static iree_status_t iree_codec_audio_pcm_buffer_read_all(
     iree_codec_audio_decoder_t* decoder, iree_host_size_t max_frames,
-    iree_codec_audio_pcm_buffer_t* buffer) {
+    uint32_t limit_rate, iree_codec_audio_pcm_buffer_t* buffer) {
   const iree_host_size_t frame_bytes = buffer->source.channels * sizeof(float);
   iree_host_size_t capacity = 0;
   iree_host_size_t length = 0;
@@ -44,8 +77,7 @@ static iree_status_t iree_codec_audio_pcm_buffer_read_all(
           &count, &complete);
     }
     if (iree_status_is_ok(status) && count > max_frames - length) {
-      status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                                "decoded audio exceeds the byte limit");
+      status = iree_codec_audio_pcm_buffer_limit_error(max_frames, limit_rate);
     }
     if (iree_status_is_ok(status)) {
       length += count;
@@ -57,8 +89,9 @@ static iree_status_t iree_codec_audio_pcm_buffer_read_all(
   return status;
 }
 
-iree_status_t iree_codec_audio_pcm_buffer_decode(
-    const iree_codec_audio_source_t* source, iree_host_size_t max_bytes,
+static iree_status_t iree_codec_audio_pcm_buffer_decode_limited(
+    const iree_codec_audio_source_t* source, uint64_t max_frames,
+    uint32_t sample_rate, iree_host_size_t max_bytes,
     iree_allocator_t host_allocator,
     iree_codec_audio_pcm_buffer_t** out_buffer) {
   *out_buffer = NULL;
@@ -82,27 +115,33 @@ iree_status_t iree_codec_audio_pcm_buffer_decode(
   }
   const uint64_t frame_bytes =
       (uint64_t)buffer->source.channels * sizeof(float);
-  if (iree_status_is_ok(status) && frame_bytes > max_bytes) {
-    status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                              "one audio frame exceeds the decoded byte limit");
+  iree_host_size_t input_limit = 0;
+  // Report the tighter bound. Zero keeps the byte-only diagnostic.
+  uint32_t limit_rate = 0;
+  if (iree_status_is_ok(status)) {
+    const iree_host_size_t byte_limit =
+        (iree_host_size_t)(max_bytes / frame_bytes);
+    input_limit = iree_codec_audio_pcm_buffer_input_limit(
+        buffer->source.sample_rate, max_frames, sample_rate, byte_limit);
+    if (input_limit < byte_limit) {
+      limit_rate = buffer->source.sample_rate;
+    }
+    if (!input_limit || (!decoder && source->frame_count > input_limit)) {
+      status = iree_codec_audio_pcm_buffer_limit_error(input_limit, limit_rate);
+    }
   }
   if (iree_status_is_ok(status) && decoder) {
-    status = iree_codec_audio_pcm_buffer_read_all(
-        decoder, max_bytes / frame_bytes, buffer);
+    status = iree_codec_audio_pcm_buffer_read_all(decoder, input_limit,
+                                                  limit_rate, buffer);
   } else if (iree_status_is_ok(status)) {
-    if (source->frame_count > max_bytes / frame_bytes) {
-      status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                                "decoded audio exceeds the byte limit");
-    } else {
-      float* samples = NULL;
-      const iree_host_size_t length = source->frame_count * frame_bytes;
-      status = iree_allocator_malloc_uninitialized(host_allocator, length,
-                                                   (void**)&samples);
-      buffer->source.data = iree_make_const_byte_span(samples, length);
-      if (iree_status_is_ok(status)) {
-        status = iree_codec_audio_source_read(source, 0, source->frame_count,
-                                              samples);
-      }
+    float* samples = NULL;
+    const iree_host_size_t length = source->frame_count * frame_bytes;
+    status = iree_allocator_malloc_uninitialized(host_allocator, length,
+                                                 (void**)&samples);
+    buffer->source.data = iree_make_const_byte_span(samples, length);
+    if (iree_status_is_ok(status)) {
+      status =
+          iree_codec_audio_source_read(source, 0, source->frame_count, samples);
     }
   }
   iree_codec_audio_decoder_free(decoder);
@@ -130,6 +169,29 @@ iree_status_t iree_codec_audio_pcm_buffer_decode(
     iree_codec_audio_pcm_buffer_free(buffer);
   }
   return status;
+}
+
+iree_status_t iree_codec_audio_pcm_buffer_decode(
+    const iree_codec_audio_source_t* source, iree_host_size_t max_bytes,
+    iree_allocator_t host_allocator,
+    iree_codec_audio_pcm_buffer_t** out_buffer) {
+  return iree_codec_audio_pcm_buffer_decode_limited(source, 0, 0, max_bytes,
+                                                    host_allocator, out_buffer);
+}
+
+iree_status_t iree_codec_audio_pcm_buffer_decode_frames(
+    const iree_codec_audio_source_t* source, uint64_t max_frames,
+    uint32_t sample_rate, iree_host_size_t max_bytes,
+    iree_allocator_t host_allocator,
+    iree_codec_audio_pcm_buffer_t** out_buffer) {
+  if (!sample_rate) {
+    *out_buffer = NULL;
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "audio frame limit requires a positive sample rate");
+  }
+  return iree_codec_audio_pcm_buffer_decode_limited(
+      source, max_frames, sample_rate, max_bytes, host_allocator, out_buffer);
 }
 
 iree_codec_audio_source_t iree_codec_audio_pcm_buffer_source(
