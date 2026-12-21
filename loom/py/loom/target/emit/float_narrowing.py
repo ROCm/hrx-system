@@ -40,16 +40,8 @@ class NarrowFloatNan(Enum):
 
 
 @unique
-class NarrowFloatSubnormalRounding(Enum):
-    """Mechanism used to round destination subnormal values."""
-
-    RNE_FLOAT_ADD = "rne_float_add"
-    INTEGER = "integer"
-
-
-@unique
-class BfloatNarrowing(Enum):
-    """BF16 fptrunc recipes in selection order, most specific first.
+class FloatNarrowing(Enum):
+    """Float narrowing guarantees in selection order, most specific first.
 
     Exact representability describes the finite values. A separate proof
     rules out NaNs. Without either proof we round ties to even and quiet NaNs.
@@ -76,11 +68,11 @@ class BfloatNarrowing(Enum):
             guards.append(Guard.value_float_exactly_representable_as("input", "result"))
         return tuple(guards)
 
-    def report_key(self, source_name: str) -> str:
+    def report_key(self, source_name: str, result_name: str) -> str:
         if self.exact_finite_values:
             suffix = "_preserve_nan" if self.preserve_nan else ""
-            return f"exactly_representable_{source_name}_to_bfloat16{suffix}"
-        return f"exact_{source_name}_to_bfloat16"
+            return f"exactly_representable_{source_name}_to_{result_name}{suffix}"
+        return f"exact_{source_name}_to_{result_name}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,6 +91,14 @@ class BinaryFloatFormat:
             raise ValueError("binary float fields do not fill its bit width")
         if not 0 < self.exponent_bias < (1 << self.exponent_bits) - 1:
             raise ValueError("binary float exponent bias is not representable")
+
+    @property
+    def sign_mask(self) -> int:
+        return 1 << (self.bit_width - 1)
+
+    @property
+    def infinity_bits(self) -> int:
+        return ((1 << self.exponent_bits) - 1) << self.mantissa_bits
 
 
 F32_FORMAT = BinaryFloatFormat(
@@ -135,6 +135,13 @@ class NarrowFloatFormat:
     @property
     def bit_width(self) -> int:
         return 1 + self.exponent_bits + self.mantissa_bits
+
+    @property
+    def nan_fraction_mask(self) -> int:
+        """Fraction bits set in a retained payload or a canonical NaN."""
+        if self.nan is NarrowFloatNan.PRESERVE_PAYLOAD:
+            return 1 << (self.mantissa_bits - 1)
+        return (1 << self.mantissa_bits) - 1
 
 
 F16_FORMAT = NarrowFloatFormat(
@@ -208,6 +215,18 @@ class IntegerNarrowingImmediateForms:
 
 
 @dataclass(frozen=True, slots=True)
+class SignificandRoundingDescriptors:
+    """Steps for rounding a scaled significand independent of float controls."""
+
+    # Clamp a nonnegative rounded encoding at the last destination code.
+    minimum: Descriptor
+    # Raise a nonnegative input to an exact exponent boundary.
+    maximum: Descriptor
+    # Unary steps from positive normal F32 bits to the nearest even integer.
+    round_f32_bits: tuple[Descriptor, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class IntegerNarrowingDescriptors:
     """Integer-carrier target descriptors required by exact narrowing."""
 
@@ -226,6 +245,8 @@ class IntegerNarrowingDescriptors:
     immediate_forms: IntegerNarrowingImmediateForms | None = None
     # A vector packet may construct each uniform literal from a scalar.
     integer_splat: Descriptor | None = None
+    # Optional exact rounding of the scaled, normal binary32 significand.
+    significand: SignificandRoundingDescriptors | None = None
 
     def __post_init__(self) -> None:
         if self.integer_bit_width < 2:
@@ -234,7 +255,7 @@ class IntegerNarrowingDescriptors:
 
 @dataclass(frozen=True, slots=True)
 class FloatNarrowingDescriptors:
-    """Floating-source target descriptors required by exact narrowing."""
+    """Floating-source descriptors with nearest-even, same-width addition."""
 
     integer: IntegerNarrowingDescriptors
     float_constant: Descriptor
@@ -280,11 +301,7 @@ class FloatNarrowingRecipe(Protocol):
         rhs: ValueRef,
     ) -> ValueRef: ...
 
-    def reinterpret_float_as_integer(
-        self, result_name: str, descriptor: Descriptor | None, value: ValueRef
-    ) -> ValueRef: ...
-
-    def reinterpret_integer_as_float(
+    def unary(
         self, result_name: str, descriptor: Descriptor | None, value: ValueRef
     ) -> ValueRef: ...
 
@@ -311,6 +328,13 @@ class _DescriptorRecipe:
     def __init__(self, descriptors: IntegerNarrowingDescriptors) -> None:
         self.descriptors = descriptors
         self.emits: list[EmitDescriptorOp] = []
+        # A folded immediate can precede a register use of the same bits.
+        # Keep those literals separate so finish() drops the early definition.
+        self.integer_literals: dict[int, ValueRef] | None = (
+            {}
+            if descriptors.immediate_forms in (None, IntegerNarrowingImmediateForms())
+            else None
+        )
 
     def _operation(
         self,
@@ -505,6 +529,11 @@ class _DescriptorRecipe:
 
     def integer_constant(self, result_name: str, value: int) -> ValueRef:
         result = ValueRef.temporary(result_name)
+        if self.integer_literals is not None:
+            existing = self.integer_literals.get(value)
+            if existing is not None:
+                return existing
+            self.integer_literals[value] = result
         descriptor = self.descriptors.integer_constant
         splat = self.descriptors.integer_splat
         literal = ValueRef.temporary(result_name + "_scalar") if splat else result
@@ -579,24 +608,11 @@ class _DescriptorRecipe:
             {"lhs": lhs, "rhs": rhs},
         )
 
-    def reinterpret_float_as_integer(
+    def unary(
         self, result_name: str, descriptor: Descriptor | None, value: ValueRef
     ) -> ValueRef:
         if descriptor is None:
-            raise ValueError("scalar narrowing requires a float-to-integer reinterpret")
-        return self._operation(
-            ValueRef.temporary(result_name),
-            descriptor,
-            {"input": value},
-        )
-
-    def reinterpret_integer_as_float(
-        self, result_name: str, descriptor: Descriptor | None, value: ValueRef
-    ) -> ValueRef:
-        if descriptor is None:
-            raise ValueError(
-                "scalar narrowing requires an integer-to-float reinterpret"
-            )
+            raise ValueError("typed narrowing requires an explicit bitcast")
         return self._operation(
             ValueRef.temporary(result_name),
             descriptor,
@@ -638,99 +654,72 @@ class _DescriptorRecipe:
         )
 
 
-def build_f32_to_bf16_emits(
-    descriptors: FloatNarrowingDescriptors,
-    input_ref: ValueRef,
-    result_ref: ValueRef,
-    *,
-    narrowing: BfloatNarrowing,
-) -> tuple[EmitDescriptorOp, ...]:
-    """Reinterprets F32 and produces the rounded BF16 payload."""
-
-    recipe = _DescriptorRecipe(descriptors.integer)
-    input_bits = recipe.reinterpret_float_as_integer(
-        "input_bits", descriptors.reinterpret_float_as_integer, input_ref
-    )
-    return build_f32_bits_to_bf16_with_recipe(
-        recipe, input_bits, result_ref, narrowing=narrowing
+def _is_nan(
+    recipe: FloatNarrowingRecipe, source: BinaryFloatFormat, magnitude: ValueRef
+) -> ValueRef:
+    return recipe.integer_binary(
+        "is_nan",
+        recipe.descriptors.integer_greater_than_nonnegative,
+        magnitude,
+        recipe.integer_constant("source_infinity_bits", source.infinity_bits),
     )
 
 
-def build_f32_bits_to_bf16_emits(
-    descriptors: IntegerNarrowingDescriptors,
-    input_bits_ref: ValueRef,
-    result_ref: ValueRef,
-    *,
-    narrowing: BfloatNarrowing,
-) -> tuple[EmitDescriptorOp, ...]:
-    """Rounds integer-carried F32 bits to BF16."""
-
-    return build_f32_bits_to_bf16_with_recipe(
-        _DescriptorRecipe(descriptors), input_bits_ref, result_ref, narrowing=narrowing
-    )
-
-
-def build_f32_bits_to_bf16_with_recipe(
+def _narrow_fraction(
     recipe: FloatNarrowingRecipe,
+    source: BinaryFloatFormat,
+    destination: NarrowFloatFormat,
     input_bits: ValueRef,
     result_ref: ValueRef,
-    *,
-    narrowing: BfloatNarrowing,
+    narrowing: FloatNarrowing,
 ) -> tuple[EmitDescriptorOp, ...]:
-    """Narrows F32 bits using independent finite-format and NaN guarantees."""
+    """Round the entire signed encoding when only the fraction gets shorter."""
+    ops = recipe.descriptors
+    constant, binary = recipe.integer_constant, recipe.integer_binary
+    distance = source.mantissa_bits - destination.mantissa_bits
+    shift = constant("shift", distance)
+    padded = source.bit_width < ops.integer_bit_width
+    result = ValueRef.temporary("payload") if padded else result_ref
 
-    integer_descriptors = recipe.descriptors
-    shift = recipe.integer_constant("shift", 16)
+    # Normal and subnormal encodings have the same spacing ratio.
+    # Even a carry from the largest finite value cannot reach the sign bit.
     upper = recipe.integer_binary_to(
-        result_ref
-        if narrowing is BfloatNarrowing.EXACT_NOT_NAN
+        result
+        if narrowing is FloatNarrowing.EXACT_NOT_NAN
         else ValueRef.temporary("upper"),
-        integer_descriptors.integer_shift_right_logical,
+        ops.integer_shift_right_logical,
         input_bits,
         shift,
     )
     finite = upper
     if not narrowing.exact_finite_values:
-        one = recipe.integer_constant("one", 1)
-        retained_lsb = recipe.integer_binary(
-            "retained_lsb", integer_descriptors.integer_bitwise_and, upper, one
-        )
-        rounding_bias = recipe.integer_constant("rounding_bias", 0x7FFF)
-        bias = recipe.integer_binary(
-            "bias", integer_descriptors.integer_add, rounding_bias, retained_lsb
-        )
-        rounded = recipe.integer_binary(
-            "rounded", integer_descriptors.integer_add, input_bits, bias
-        )
+        odd = binary("odd", ops.integer_bitwise_and, upper, constant("one", 1))
+        halfway = constant("rounding_bias", (1 << (distance - 1)) - 1)
+        bias = binary("bias", ops.integer_add, halfway, odd)
+        # A destructive add can reuse the bias while the input stays live
+        # for NaN classification.
+        rounded = binary("rounded", ops.integer_add, bias, input_bits)
         finite = recipe.integer_binary_to(
-            ValueRef.temporary("finite") if narrowing.preserve_nan else result_ref,
-            integer_descriptors.integer_shift_right_logical,
+            ValueRef.temporary("finite") if narrowing.preserve_nan else result,
+            ops.integer_shift_right_logical,
             rounded,
             shift,
         )
 
-    if not narrowing.preserve_nan:
-        return recipe.finish()
+    if narrowing.preserve_nan:
+        mask = constant("nonsign_mask", source.sign_mask - 1)
+        magnitude = binary("magnitude", ops.integer_bitwise_and, input_bits, mask)
+        is_nan = _is_nan(recipe, source, magnitude)
+        # The upper bits already carry the sign and all-ones exponent.
+        # Quiet the retained payload or set every fraction bit.
+        fraction = constant("quiet_nan_bits", destination.nan_fraction_mask)
+        nan = binary("nan", ops.integer_bitwise_or, upper, fraction)
+        recipe.integer_select_to(result, nan, finite, is_nan)
 
-    nonsign_mask = recipe.integer_constant("nonsign_mask", 0x7FFFFFFF)
-    magnitude = recipe.integer_binary(
-        "magnitude",
-        integer_descriptors.integer_bitwise_and,
-        input_bits,
-        nonsign_mask,
-    )
-    infinity_bits = recipe.integer_constant("infinity_bits", 0x7F800000)
-    is_nan = recipe.integer_binary(
-        "is_nan",
-        integer_descriptors.integer_greater_than_nonnegative,
-        magnitude,
-        infinity_bits,
-    )
-    quiet_nan_bit = recipe.integer_constant("quiet_nan_bit", 0x0040)
-    nan = recipe.integer_binary(
-        "nan", integer_descriptors.integer_bitwise_or, upper, quiet_nan_bit
-    )
-    recipe.integer_select_to(result_ref, nan, finite, is_nan)
+    if padded:
+        # The unused high bits can contain a sign extension or a duplicate lane.
+        mask = constant("payload_mask", (1 << destination.bit_width) - 1)
+        recipe.integer_binary_to(result_ref, ops.integer_bitwise_and, result, mask)
     return recipe.finish()
 
 
@@ -741,13 +730,12 @@ def build_float_to_narrow_float_emits(
     input_ref: ValueRef,
     result_ref: ValueRef,
     *,
-    subnormal_rounding: NarrowFloatSubnormalRounding,
-    preserve_nan: bool = True,
+    narrowing: FloatNarrowing = FloatNarrowing.RNE_PRESERVE_NAN,
 ) -> tuple[EmitDescriptorOp, ...]:
     """Rounds a binary float using same-width arithmetic and integer carriers."""
 
     recipe = _DescriptorRecipe(descriptors.integer)
-    input_bits = recipe.reinterpret_float_as_integer(
+    input_bits = recipe.unary(
         "input_bits", descriptors.reinterpret_float_as_integer, input_ref
     )
     return build_float_bits_to_narrow_float_with_recipe(
@@ -756,9 +744,8 @@ def build_float_to_narrow_float_emits(
         narrow_format,
         input_bits,
         result_ref,
-        subnormal_rounding=subnormal_rounding,
-        preserve_nan=preserve_nan,
-        float_descriptors=descriptors,
+        narrowing=narrowing,
+        rne_add=descriptors,
     )
 
 
@@ -769,9 +756,10 @@ def build_integer_bits_to_narrow_float_emits(
     input_bits_ref: ValueRef,
     result_ref: ValueRef,
     *,
-    preserve_nan: bool = True,
+    narrowing: FloatNarrowing = FloatNarrowing.RNE_PRESERVE_NAN,
+    sticky: ValueRef | None = None,
 ) -> tuple[EmitDescriptorOp, ...]:
-    """Rounds integer-carried source bits without materializing a wider float."""
+    """Rounds an integer-carried source directly to the destination encoding."""
 
     recipe = _DescriptorRecipe(descriptors)
     return build_float_bits_to_narrow_float_with_recipe(
@@ -780,9 +768,8 @@ def build_integer_bits_to_narrow_float_emits(
         narrow_format,
         input_bits_ref,
         result_ref,
-        subnormal_rounding=NarrowFloatSubnormalRounding.INTEGER,
-        preserve_nan=preserve_nan,
-        float_descriptors=None,
+        narrowing=narrowing,
+        sticky=sticky,
     )
 
 
@@ -824,11 +811,11 @@ def _float_add_magnitude(
     magic = recipe.float_constant(
         "subnormal_magic", magic_bits, arithmetic.float_constant
     )
-    value = recipe.reinterpret_integer_as_float(
+    value = recipe.unary(
         "magnitude", arithmetic.reinterpret_integer_as_float, magnitude
     )
     scaled = recipe.float_add("scaled", arithmetic.float_add, value, magic)
-    scaled_bits = recipe.reinterpret_float_as_integer(
+    scaled_bits = recipe.unary(
         "scaled_bits", arithmetic.reinterpret_float_as_integer, scaled
     )
     subnormal = binary(
@@ -860,14 +847,58 @@ def _float_add_magnitude(
     return recipe.integer_select("bounded", limit, finite, above)
 
 
-def _integer_magnitude(
+def _round_significand(
+    recipe: FloatNarrowingRecipe,
+    rounding: SignificandRoundingDescriptors,
+    value: ValueRef,
+    exponent: ValueRef,
+    p: int,
+    k: int,
+    bias: int,
+) -> ValueRef:
+    """Rounds a p-bit fraction to k bits with one normal F32 intermediate."""
+    ops = recipe.descriptors
+    constant, binary = recipe.integer_constant, recipe.integer_binary
+    first = bias + 1
+    adjustment = F32_FORMAT.exponent_bias + k - first
+    remainder = value
+    if adjustment <= 0:
+        # Half the smallest destination subnormal and everything below it
+        # round to zero. Keep even that part of the F32 range normal.
+        floor = constant("floor", (bias - k) << p)
+        remainder = binary("floored", rounding.maximum, value, floor)
+
+    # Each exponent increment above the first normal contributes 2**k to
+    # the destination code. It is even, so it can be added after rounding.
+    start = constant("first_normal", first << p)
+    base = binary("base", rounding.maximum, exponent, start)
+    whole = binary("whole", ops.integer_subtract, base, start)
+    increments = binary(
+        "increments", ops.integer_shift_right_logical, whole, constant("shift", p - k)
+    )
+
+    # The first normal becomes 2**k. Smaller magnitudes are in units of the
+    # least destination subnormal. Larger ones keep the same fraction in
+    # [2**k, 2**(k+1)), including the carry into the next exponent.
+    bits = binary("remainder", ops.integer_subtract, remainder, whole)
+    bits = binary("rebased", ops.integer_add, bits, constant("bias", adjustment << p))
+    if p < F32_FORMAT.mantissa_bits:
+        padding = constant("padding", F32_FORMAT.mantissa_bits - p)
+        bits = binary("significand", ops.integer_shift_left, bits, padding)
+    for i, step in enumerate(rounding.round_f32_bits):
+        bits = recipe.unary(f"round_{i}", step, bits)
+    return binary("nearest", ops.integer_add, increments, bits)
+
+
+def _encoded_magnitude(
     recipe: FloatNarrowingRecipe,
     source: BinaryFloatFormat,
     destination: NarrowFloatFormat,
+    input_bits: ValueRef,
     magnitude: ValueRef,
     maximum: int,
 ) -> ValueRef:
-    """Rounds one scaled integer for both normal and subnormal results."""
+    """Rounds an integer-carried magnitude for normal and subnormal results."""
     ops = recipe.descriptors
     constant = recipe.integer_constant
     binary = recipe.integer_binary
@@ -876,65 +907,77 @@ def _integer_magnitude(
     bias = source.exponent_bias - destination.exponent_bias
     shift = p - k
 
+    # When bias > k, even treating a source subnormal as a normal with
+    # exponent field zero gives less than half the least destination unit.
+    if ops.significand and bias > k and p <= F32_FORMAT.mantissa_bits:
+        # The exponent is complete before any discarded low word is folded
+        # into the fraction. Its mask also encodes positive infinity.
+        exponent = binary(
+            "exponent",
+            ops.integer_bitwise_and,
+            input_bits,
+            constant("exponent_mask", source.infinity_bits),
+        )
+        rounded = _round_significand(
+            recipe, ops.significand, magnitude, exponent, p, k, bias
+        )
+        return binary(
+            "bounded", ops.significand.minimum, rounded, constant("limit", maximum)
+        )
+
     # Map the last destination code back into the source. For IEEE overflow
     # this is the power of two beyond the last binade. Clamping there preserves
     # the rounding midpoint between the largest finite value and infinity.
     high = (bias << p) + (maximum << shift)
-    infinity = ((1 << source.exponent_bits) - 1) << p
     value = magnitude
-    if high < infinity:
+    if high < source.infinity_bits:
         ceiling = constant("ceiling", high)
         above = binary("above", ops.integer_greater_than_nonnegative, value, ceiling)
         value = recipe.integer_select("capped", ceiling, value, above)
 
-    # With the same exponent bias (F16 to E5M2), subnormals have the
-    # same spacing ratio as normals. Round the encoding directly.
     one = constant("one", 1)
-    scale = None
-    if bias:
-        # Half the least destination subnormal rounds to even zero. Lower
-        # values share that answer and need no separate underflow path.
-        low = max(0, bias - k)
-        if low:
-            floor = constant("floor", low << p)
-            below = binary("below", ops.integer_less_than_nonnegative, value, floor)
-            value = recipe.integer_select("bounded", floor, value, below)
-            value = binary("relative", ops.integer_subtract, value, floor)
+    # Half the least destination subnormal rounds to even zero. Lower
+    # values share that answer and need no separate underflow path.
+    low = max(0, bias - k)
+    if low:
+        floor = constant("floor", low << p)
+        below = binary("below", ops.integer_less_than_nonnegative, value, floor)
+        value = recipe.integer_select("bounded", floor, value, below)
+        value = binary("relative", ops.integer_subtract, value, floor)
 
-        # From the lower bound to the first normal destination exponent, each
-        # exponent step doubles the significand's weight. For relative source
-        # encoding y and exponent s, y + (1 - s) * 2**p restores the hidden
-        # bit. Cap s at the first normal exponent and that same expression
-        # becomes the entire rebiased encoding, including higher exponents.
-        exponent_shift = constant("exponent_shift", p)
-        exponent = binary(
-            "exponent", ops.integer_shift_right_logical, value, exponent_shift
-        )
-        if not low:
-            # A source subnormal has effective exponent one and no hidden bit.
-            tiny = binary("tiny", ops.integer_less_than_nonnegative, exponent, one)
-            exponent = recipe.integer_select("effective_exponent", one, exponent, tiny)
-        first_normal = bias + 1 - low
-        limit = constant("first_normal", first_normal)
-        normal = binary("normal", ops.integer_greater_than_nonnegative, exponent, limit)
-        scale = recipe.integer_select("scale", limit, exponent, normal)
-        offset = binary("offset", ops.integer_shift_left, scale, exponent_shift)
-        value = binary("relative_fraction", ops.integer_subtract, value, offset)
-        hidden = constant("hidden", 1 << p)
-        value = binary("significand", ops.integer_add, value, hidden)
-        shift += first_normal
+    # From the lower bound to the first normal destination exponent, each
+    # exponent step doubles the significand's weight. For relative source
+    # encoding y and exponent s, y + (1 - s) * 2**p restores the hidden
+    # bit. Cap s at the first normal exponent and that same expression
+    # becomes the entire rebiased encoding, including higher exponents.
+    exponent_shift = constant("exponent_shift", p)
+    exponent = binary(
+        "exponent", ops.integer_shift_right_logical, value, exponent_shift
+    )
+    if not low:
+        # A source subnormal has effective exponent one and no hidden bit.
+        tiny = binary("tiny", ops.integer_less_than_nonnegative, exponent, one)
+        exponent = recipe.integer_select("effective_exponent", one, exponent, tiny)
+    first_normal = bias + 1 - low
+    limit = constant("first_normal", first_normal)
+    normal = binary("normal", ops.integer_greater_than_nonnegative, exponent, limit)
+    scale = recipe.integer_select("scale", limit, exponent, normal)
+    offset = binary("offset", ops.integer_shift_left, scale, exponent_shift)
+    value = binary("relative_fraction", ops.integer_subtract, value, offset)
+    hidden = constant("hidden", 1 << p)
+    value = binary("significand", ops.integer_add, value, hidden)
+    shift += first_normal
 
-        # The desired magnitude is value / 2**(shift - scale). If all
-        # destination bits fit above that point, only one shift is variable.
-        if destination.bit_width - 1 + shift <= ops.integer_bit_width:
-            value = binary("scaled", ops.integer_shift_left, value, scale)
-            scale = None
-
-    distance = constant("round_shift", shift)
-    if scale is None:
+    # The desired magnitude is value / 2**(shift - scale). If all
+    # destination bits fit above that point, only one shift is variable.
+    if destination.bit_width - 1 + shift <= ops.integer_bit_width:
+        value = binary("scaled", ops.integer_shift_left, value, scale)
+        distance = constant("round_shift", shift)
         round_bias = constant("round_bias", (1 << (shift - 1)) - 1)
     else:
-        distance = binary("distance", ops.integer_subtract, distance, scale)
+        distance = binary(
+            "distance", ops.integer_subtract, constant("round_shift", shift), scale
+        )
         halfway = constant("maximum_halfway", 1 << (shift - 1))
         halfway = binary("halfway", ops.integer_shift_right_logical, halfway, scale)
         round_bias = binary("round_bias", ops.integer_subtract, halfway, one)
@@ -948,9 +991,9 @@ def build_float_bits_to_narrow_float_with_recipe(
     input_bits: ValueRef,
     result_ref: ValueRef,
     *,
-    subnormal_rounding: NarrowFloatSubnormalRounding,
-    preserve_nan: bool,
-    float_descriptors: FloatNarrowingDescriptors | None,
+    narrowing: FloatNarrowing = FloatNarrowing.RNE_PRESERVE_NAN,
+    rne_add: FloatNarrowingDescriptors | None = None,
+    sticky: ValueRef | None = None,
 ) -> tuple[EmitDescriptorOp, ...]:
     """Builds exact narrowing after the source bits have been materialized."""
 
@@ -965,9 +1008,26 @@ def build_float_bits_to_narrow_float_with_recipe(
     if source_format.bit_width > descriptors.integer_bit_width:
         raise ValueError("source format does not fit the integer carrier")
 
+    # A split input carries every sign and exponent bit in its high word.
+    # Only rounding and NaN classification need the discarded fraction bits.
+    rounding_bits = input_bits
+    if sticky is not None:
+        rounding_bits = recipe.integer_binary(
+            "jammed", descriptors.integer_bitwise_or, input_bits, sticky
+        )
+
+    if (
+        source_format.exponent_bits == narrow_format.exponent_bits
+        and source_format.exponent_bias == narrow_format.exponent_bias
+        and narrow_format.overflow is NarrowFloatOverflow.INFINITY
+    ):
+        return _narrow_fraction(
+            recipe, source_format, narrow_format, rounding_bits, result_ref, narrowing
+        )
+
     constant = recipe.integer_constant
     binary = recipe.integer_binary
-    sign_mask = 1 << (source_format.bit_width - 1)
+    sign_mask = source_format.sign_mask
     sign = binary(
         "sign",
         descriptors.integer_bitwise_and,
@@ -983,7 +1043,7 @@ def build_float_bits_to_narrow_float_with_recipe(
     magnitude = binary(
         "magnitude_bits",
         descriptors.integer_bitwise_and,
-        input_bits,
+        rounding_bits,
         constant("nonsign_mask", sign_mask - 1),
     )
 
@@ -994,20 +1054,16 @@ def build_float_bits_to_narrow_float_with_recipe(
         if narrow_format.overflow is NarrowFloatOverflow.INFINITY
         else canonical_nan - 1
     )
-    if subnormal_rounding is NarrowFloatSubnormalRounding.RNE_FLOAT_ADD:
-        if float_descriptors is None:
-            raise ValueError(
-                "floating-point subnormal rounding requires float descriptors"
-            )
+    if rne_add is not None:
         result = _float_add_magnitude(
-            recipe, source_format, narrow_format, magnitude, limit, float_descriptors
+            recipe, source_format, narrow_format, magnitude, limit, rne_add
         )
     else:
-        result = _integer_magnitude(
-            recipe, source_format, narrow_format, magnitude, limit
+        result = _encoded_magnitude(
+            recipe, source_format, narrow_format, input_bits, magnitude, limit
         )
 
-    if preserve_nan:
+    if narrowing.preserve_nan:
         if narrow_format.nan is NarrowFloatNan.PRESERVE_PAYLOAD:
             upper = binary(
                 "source_nan_payload",
@@ -1018,7 +1074,7 @@ def build_float_bits_to_narrow_float_with_recipe(
                     source_format.mantissa_bits - narrow_format.mantissa_bits,
                 ),
             )
-            quiet_bit = 1 << (narrow_format.mantissa_bits - 1)
+            quiet_bit = narrow_format.nan_fraction_mask
             fraction = binary(
                 "fraction",
                 descriptors.integer_bitwise_and,
@@ -1033,15 +1089,7 @@ def build_float_bits_to_narrow_float_with_recipe(
             )
         else:
             nan = constant("nan", canonical_nan)
-        source_infinity = (
-            (1 << source_format.exponent_bits) - 1
-        ) << source_format.mantissa_bits
-        is_nan = binary(
-            "is_nan",
-            descriptors.integer_greater_than_nonnegative,
-            magnitude,
-            constant("source_infinity_bits", source_infinity),
-        )
+        is_nan = _is_nan(recipe, source_format, magnitude)
         result = recipe.integer_select("unsigned_result", nan, result, is_nan)
     recipe.integer_binary_to(result_ref, descriptors.integer_bitwise_or, sign, result)
     return recipe.finish()

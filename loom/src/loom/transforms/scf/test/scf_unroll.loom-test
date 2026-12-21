@@ -596,24 +596,23 @@ func.def @dynamic_exact_unroll_factor(%input: i32) -> (i32) {
 
 // ====
 
-func.def @dynamic_zero_factor_clears_policy() {
+func.def @computed_zero_retains_loop(%end: index) {
   %start = index.constant 0 : index
-  %end = index.constant 3 : index
   %step = index.constant 1 : index
-  %factor = index.constant 0 : index
-  scf.for %i = [%start to %end step %step] unroll(%factor) {
+  %factor = index.sub %step, %step : index
+  scf.for %i = [%start to %end step %step] unroll(%factor) schedule(interleaved) {
     test.use %i : index
   }
   func.return
 }
 
 // ----
-func.def @dynamic_zero_factor_clears_policy() {
+func.def @computed_zero_retains_loop(%end: index) {
   %start = index.constant 0 : index
-  %end = index.constant 3 : index
   %step = index.constant 1 : index
-  %factor = index.constant 0 : index
-  scf.for %i = [%start to %end step %step] {
+  %factor = index.sub %step, %step : index
+  %5 = index.constant 0 : index
+  scf.for %i = [%start to %end step %step] unroll(%5) {
     test.use %i : index
   }
   func.return
@@ -1520,4 +1519,35 @@ func.def @disjunctive_condition_does_not_prove_unroll(%remaining: index, %other_
     scf.yield %next_remaining : index
   }
   func.return %terminal : index
+}
+
+// ====
+
+// RUN: pass unroll-scf-for
+
+// Retaining a dynamic loop leaves the policy of each nested loop intact.
+func.def @unroll_inside_retained_loop(%count: index) {
+  %start = index.constant 0 : index
+  %end = index.constant 2 : index
+  %step = index.constant 1 : index
+  scf.for %outer = [%start to %count step %step] unroll(%start) {
+    scf.for %inner = [%start to %end step %step] unroll {
+      test.use %inner : index
+    }
+  }
+  func.return
+}
+
+// ----
+func.def @unroll_inside_retained_loop(%count: index) {
+  %start = index.constant 0 : index
+  %end = index.constant 2 : index
+  %step = index.constant 1 : index
+  scf.for %outer = [%start to %count step %step] unroll(%start) {
+    %inner_0 = index.constant 0 : index
+    test.use %inner_0 : index
+    %inner_1 = index.constant 1 : index
+    test.use %inner_1 : index
+  }
+  func.return
 }

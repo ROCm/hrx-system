@@ -26,12 +26,28 @@ static iree_status_t loom_spirv_emit_branch_label(
       LOOM_SPIRV_OP_BRANCH, operands, IREE_ARRAYSIZE(operands));
 }
 
-static uint32_t loom_spirv_emit_for_loop_control(const loom_op_t* op) {
-  if (loom_low_scf_for_unroll_factor_is_present(op) ||
-      loom_low_scf_for_has_unroll_policy(op)) {
+static uint32_t loom_spirv_emit_for_loop_control(
+    const loom_spirv_emit_state_t* state, const loom_op_t* op) {
+  if (loom_low_scf_for_has_unroll_policy(op)) {
     return LOOM_SPIRV_LOOP_CONTROL_UNROLL_MASK;
   }
-  return LOOM_SPIRV_LOOP_CONTROL_NONE;
+  const loom_value_id_t factor = loom_low_scf_for_unroll_factor(op);
+  if (factor == LOOM_VALUE_ID_INVALID) {
+    return LOOM_SPIRV_LOOP_CONTROL_NONE;
+  }
+  const loom_op_t* constant =
+      loom_value_def_op(loom_module_value(state->module, factor));
+  loom_low_descriptor_packet_t packet;
+  loom_low_descriptor_packet_initialize(state->function_plan->descriptor_set,
+                                        constant, &packet);
+  switch (loom_spirv_emit_packet_immediate(&packet)) {
+    case 0:
+      return LOOM_SPIRV_LOOP_CONTROL_DONT_UNROLL_MASK;
+    case 1:
+      return LOOM_SPIRV_LOOP_CONTROL_NONE;
+    default:
+      return LOOM_SPIRV_LOOP_CONTROL_UNROLL_MASK;
+  }
 }
 
 static const loom_op_t* loom_spirv_emit_region_terminator(
@@ -449,7 +465,7 @@ iree_status_t loom_spirv_emit_scf_for(loom_spirv_emit_state_t* state,
   const uint32_t loop_merge_operands[] = {
       merge_label_id,
       continue_label_id,
-      loom_spirv_emit_for_loop_control(op),
+      loom_spirv_emit_for_loop_control(state, op),
   };
   IREE_RETURN_IF_ERROR(loom_spirv_binary_write_instruction(
       loom_spirv_emit_section(state, LOOM_SPIRV_MODULE_SECTION_FUNCTION),

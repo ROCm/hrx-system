@@ -12,17 +12,18 @@ from loom.target.contracts import (
     ValueRef,
 )
 from loom.target.emit.float_narrowing import (
+    BF16_FORMAT,
     F8E4M3_FORMAT,
     F8E5M2_FORMAT,
     F16_FORMAT,
     F16_SOURCE_FORMAT,
+    F32_FORMAT,
     F64_FORMAT,
-    BfloatNarrowing,
+    FloatNarrowing,
     FloatNarrowingDescriptors,
     IntegerNarrowingDescriptors,
     IntegerNarrowingImmediateForms,
-    build_f32_bits_to_bf16_emits,
-    build_f32_to_bf16_emits,
+    build_float_to_narrow_float_emits,
     build_integer_bits_to_narrow_float_emits,
 )
 from loom.target.low_descriptors import Descriptor, Immediate, ImmediateKind
@@ -163,17 +164,21 @@ def test_bfloat_rounding_and_nan_selection_use_independent_proofs() -> None:
     for facts in ((), (exact,), (not_nan,), (exact, not_nan)):
         narrowing = next(
             case
-            for case in BfloatNarrowing
+            for case in FloatNarrowing
             if all(guard in facts for guard in case.fact_guards())
         )
-        float_emits = build_f32_to_bf16_emits(
+        float_emits = build_float_to_narrow_float_emits(
             float_descriptors,
+            F32_FORMAT,
+            BF16_FORMAT,
             ValueRef.operand("input"),
             ValueRef.result("result"),
             narrowing=narrowing,
         )
-        bits_emits = build_f32_bits_to_bf16_emits(
+        bits_emits = build_integer_bits_to_narrow_float_emits(
             integer_descriptors,
+            F32_FORMAT,
+            BF16_FORMAT,
             ValueRef.temporary("input_bits"),
             ValueRef.result("result"),
             narrowing=narrowing,
@@ -190,11 +195,13 @@ def test_bfloat_rounding_and_nan_selection_use_independent_proofs() -> None:
 
 
 def test_representable_bfloat_payload_only_needs_the_upper_bits() -> None:
-    (shift,) = build_f32_bits_to_bf16_emits(
+    (shift,) = build_integer_bits_to_narrow_float_emits(
         _integer_descriptors(immediate_forms=_immediate_forms()),
+        F32_FORMAT,
+        BF16_FORMAT,
         ValueRef.temporary("input_bits"),
         ValueRef.result("result"),
-        narrowing=BfloatNarrowing.EXACT_NOT_NAN,
+        narrowing=FloatNarrowing.EXACT_NOT_NAN,
     )
     assert shift.descriptor.key == "test.shift_right_logical.immediate"
     assert shift.immediates == {"shift": 16}
@@ -202,11 +209,13 @@ def test_representable_bfloat_payload_only_needs_the_upper_bits() -> None:
 
 
 def test_representable_f32_to_bf16_keeps_nan_handling_without_rounding() -> None:
-    emits = build_f32_bits_to_bf16_emits(
+    emits = build_integer_bits_to_narrow_float_emits(
         _integer_descriptors(immediate_forms=_immediate_forms()),
+        F32_FORMAT,
+        BF16_FORMAT,
         ValueRef.operand("input"),
         ValueRef.result("result"),
-        narrowing=BfloatNarrowing.EXACT_PRESERVE_NAN,
+        narrowing=FloatNarrowing.EXACT_PRESERVE_NAN,
     )
 
     assert tuple(emit.descriptor.key for emit in emits) == (
@@ -249,6 +258,22 @@ def test_immediate_forms_fold_literals_and_preserve_live_constants() -> None:
     assert any(emit.descriptor.key.endswith(".immediate") for emit in folded)
 
 
+def test_register_literal_is_defined_after_the_folded_use() -> None:
+    emits = build_integer_bits_to_narrow_float_emits(
+        _integer_descriptors(immediate_forms=_immediate_forms()),
+        F32_FORMAT,
+        F16_FORMAT,
+        ValueRef.operand("input"),
+        ValueRef.result("result"),
+    )
+    # The hidden bit folds into an add. The halfway bit needs a register
+    # for the variable shift, even though it has the same value.
+    uses = [
+        emit.descriptor.key for emit in emits if emit.immediates == {"value": 1 << 23}
+    ]
+    assert uses == ["test.add.immediate", "test.constant"]
+
+
 def test_equal_exponent_layouts_round_with_only_constant_shifts() -> None:
     emits = _f16_to_f8e5m2_emits(
         _integer_descriptors(immediate_forms=_immediate_forms())
@@ -269,9 +294,9 @@ def test_out_of_range_literals_keep_the_register_form() -> None:
         _integer_descriptors(immediate_forms=_immediate_forms(shift=narrow_shift))
     )
 
-    assert "sign_shift" in _constant_names(emits)
+    assert "shift" in _constant_names(emits)
     assert any(
         emit.descriptor.key == "test.shift_right_logical"
-        and emit.operands.get("rhs") == ValueRef.temporary("sign_shift")
+        and emit.operands.get("rhs") == ValueRef.temporary("shift")
         for emit in emits
     )

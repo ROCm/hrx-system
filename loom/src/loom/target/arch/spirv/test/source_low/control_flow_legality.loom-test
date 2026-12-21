@@ -105,3 +105,18 @@ low.func.def target<spirv.logical.core>(@target) @named_entry() asm {
 ^entry:
   return
 }
+
+// ====
+// RUN: verify
+
+spirv.target<vulkan1_3> @target
+
+// A runtime argument cannot determine the literal mask on OpLoopMerge.
+low.func.def target<spirv.logical.core>(@target) @runtime_factor(%count: reg<spirv.id : i32>, %factor: reg<spirv.id : i32>) asm {
+  %begin = OpConstant.i32 0
+  %step = OpConstant.i32 1
+  // ERROR@+1: STRUCTURE/032 {op_name="low.scf.for", field_name="unroll_factor", required_origin="a nonnegative integer OpConstant for SPIR-V loop control"}
+  low.scf.for signed [%begin to %count step %step] unroll(%factor) do(%iv: reg<spirv.id : i32>) {
+  }
+  return
+}

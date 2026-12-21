@@ -120,6 +120,37 @@ check.scenario @shared_low_bits_values {
   check.return
 }
 
+// Both results use the original halfwords. The first store overwrites the
+// input, and the second replaces the last 64 bytes of the first store.
+func.def @shared_halfwords(%data: buffer) {
+  %base = index.constant 0 : offset
+  %shift = index.constant 128 : offset
+  %input = buffer.view %data[%base] : buffer -> view<192xi16>
+  %bytes = buffer.view %data[%base] : buffer -> view<192xi8>
+  %words = buffer.view %data[%shift] : buffer -> view<192xi32>
+  %values = vector.load %input[0] : view<192xi16> -> vector<192xi16>
+  %wide = vector.extsi %values : vector<192xi16> to vector<192xi32>
+  %low = vector.trunci %values : vector<192xi16> to vector<192xi8>
+  vector.store %low, %bytes[0] : vector<192xi8>, view<192xi8>
+  vector.store %wide, %words[0] : vector<192xi32>, view<192xi32>
+  func.return
+}
+
+check.scenario @shared_halfwords_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %data = check.generate.iota offset(-256) step(1) : tensor<448xi16>
+    %bytes = check.tensor.view %data offset(0) : tensor<448xi16> -> tensor<128xi8>
+    %words = check.tensor.view %data offset(128) : tensor<448xi16> -> tensor<192xi32>
+    %low = check.generate.iota offset(0) step(1) : tensor<128xi8>
+    %wide = check.generate.iota offset(-256) step(1) : tensor<192xi32>
+    check.compare<@shared_halfwords>(%data) : (tensor<448xi16>) -> () {
+      check.expect.bitwise actual(%bytes) expected(%low) : tensor<128xi8>
+      check.expect.bitwise actual(%words) expected(%wide) : tensor<192xi32>
+    }
+  }
+  check.return
+}
+
 // The first writes overwrite the last group of reads, including lane 80.
 func.def @overlapping_bytes(%data: buffer) {
   %base = index.constant 0 : offset

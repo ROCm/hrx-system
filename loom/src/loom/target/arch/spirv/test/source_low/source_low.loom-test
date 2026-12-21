@@ -37,8 +37,7 @@ func.def target(@target) @spirv_i32_compare_select(%lhs: i32, %rhs: i32) -> (i32
 
 // ----
 low.func.def target<spirv.logical.core>(@target) abi(shader_entry_point) @spirv_i32_compare_select(%lhs: reg<spirv.id : i32>, %rhs: reg<spirv.id : i32>) -> (reg<spirv.id : i32>) asm {
-  %9 = OpSLessThan %lhs, %rhs
-  %selected = OpSelect %9, %lhs, %rhs
+  %selected = OpExtInst.GLSL.std.450.SMin.i32 %lhs, %rhs
   return %selected
 }
 
@@ -516,10 +515,9 @@ low.kernel.def target<spirv.logical.core>(@hal_target) abi_layout({signature = (
   %17 = OpPtrAccessChain.storage_buffer.i64.byte_offset %input_aligned, %byte_offset_aligned
   %loaded = OpLoad.storage_buffer.i64 %17
   %sum = OpIAdd.i64 %loaded, %loaded
-  %20 = OpSGreaterThan.i64 %sum, %loaded
-  %selected = OpSelect.i64 %20, %sum, %loaded
-  %22 = OpPtrAccessChain.storage_buffer.i64.byte_offset %output_aligned, %byte_offset_aligned
-  OpStore.storage_buffer.i64 %22, %selected
+  %selected = OpExtInst.GLSL.std.450.SMax.i64 %sum, %loaded
+  %21 = OpPtrAccessChain.storage_buffer.i64.byte_offset %output_aligned, %byte_offset_aligned
+  OpStore.storage_buffer.i64 %21, %selected
   return
 }
 

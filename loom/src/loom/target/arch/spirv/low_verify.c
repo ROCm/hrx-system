@@ -1162,6 +1162,40 @@ static iree_status_t loom_spirv_low_verify_scf_for_bound(
   return iree_ok_status();
 }
 
+// OpLoopMerge encodes a literal control mask. Source lowering resolves SSA
+// policies before this boundary. Hand-authored Low must supply the same proof.
+static iree_status_t loom_spirv_low_verify_unroll_factor(
+    loom_low_verify_context_t* context, loom_spirv_low_verify_state_t* state,
+    const loom_op_t* op, loom_value_id_t factor) {
+  const loom_value_t* value = loom_module_value(state->module, factor);
+  const loom_op_t* def =
+      loom_value_is_block_arg(value) ? NULL : loom_value_def_op(value);
+  if (def && (loom_low_const_isa(def) || loom_low_op_isa(def))) {
+    const loom_low_descriptor_packet_kind_t kind =
+        loom_low_descriptor_packet_kind(def);
+    const loom_spirv_packet_row_t* row =
+        loom_spirv_packet_row_for_descriptor_ordinal(
+            loom_low_descriptor_packet_ordinal(def, kind));
+    if (row && row->form == LOOM_SPIRV_PACKET_FORM_SCALAR_CONSTANT &&
+        loom_spirv_low_value_type_is_loop_counter(
+            loom_spirv_packet_row_result_type(row))) {
+      const loom_named_attr_slice_t attrs =
+          loom_low_descriptor_packet_attrs(def, kind);
+      if (attrs.count && attrs.entries[0].value.i64 >= 0) {
+        return iree_ok_status();
+      }
+    }
+  }
+  const loom_diagnostic_param_t params[] = {
+      loom_param_string(IREE_SV("low.scf.for")),
+      loom_param_string(IREE_SV("unroll_factor")),
+      loom_param_string(
+          IREE_SV("a nonnegative integer OpConstant for SPIR-V loop control")),
+  };
+  return loom_spirv_low_emit(context, op, LOOM_ERR_STRUCTURE_032, params,
+                             IREE_ARRAYSIZE(params));
+}
+
 static iree_status_t loom_spirv_low_verify_scf_for(
     loom_low_verify_context_t* context, loom_spirv_low_verify_state_t* state,
     const loom_op_t* op) {
@@ -1180,6 +1214,11 @@ static iree_status_t loom_spirv_low_verify_scf_for(
   IREE_RETURN_IF_ERROR(loom_spirv_low_verify_scf_for_bound(
       context, state, op, loom_low_scf_for_step(op), lower_bound,
       lower_bound_type));
+  const loom_value_id_t factor = loom_low_scf_for_unroll_factor(op);
+  if (factor != LOOM_VALUE_ID_INVALID) {
+    IREE_RETURN_IF_ERROR(
+        loom_spirv_low_verify_unroll_factor(context, state, op, factor));
+  }
 
   const loom_region_t* body_region = loom_low_scf_for_body(op);
   const loom_block_t* body_block = loom_region_const_entry_block(body_region);

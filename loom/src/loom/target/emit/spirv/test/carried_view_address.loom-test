@@ -7,7 +7,7 @@ func.def @advance(%input: view<1xi32>, %position_value: i32, %count: index) -> (
   %position = index.cast %position_value : i32 to index
   %begin = index.constant 0 : index
   %step = index.constant 1 : index
-  %last = scf.for %iteration = [%begin to %count step %step](%window = %input : view<1xi32>) -> (view<1xi32>) {
+  %last = scf.for %iteration = [%begin to %count step %step](%window = %input : view<1xi32>) -> (view<1xi32>) unroll(%begin) {
     %next = view.subview %window[%position] : view<1xi32> -> view<1xi32>
     scf.yield %next : view<1xi32>
   }
@@ -88,7 +88,7 @@ func.def @advance(%input: view<1xi32>, %position_value: i32, %count: index) -> (
          %32 = OpLabel
   %iteration = OpPhi %int %begin %17 %37 %35
      %window = OpPhi %v2int %input %17 %next %35
-               OpLoopMerge %34 %35 None
+               OpLoopMerge %34 %35 DontUnroll
                OpBranch %33
          %33 = OpLabel
          %43 = OpSConvert %ulong %position_value

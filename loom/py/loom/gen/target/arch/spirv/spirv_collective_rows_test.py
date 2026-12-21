@@ -67,22 +67,22 @@ def test_workgroup_integer_identities_and_combines_match_source_semantics() -> N
     rows = arithmetic_rows()
     for width in (8, 16, 32, 64):
         expected = {
-            "addi": ("iadd", None, 0),
-            "muli": ("imul", None, 1),
-            "minsi": ("s_less_than", "select", (1 << (width - 1)) - 1),
-            "maxsi": ("s_greater_than", "select", -(1 << (width - 1))),
-            "minui": ("u_less_than", "select", -1),
-            "maxui": ("u_greater_than", "select", 0),
-            "andi": ("bitwise_and", None, -1),
-            "ori": ("bitwise_or", None, 0),
-            "xori": ("bitwise_xor", None, 0),
+            "addi": ("iadd", 0),
+            "muli": ("imul", 1),
+            "minsi": ("ext_inst.glsl_std_450.minsi", (1 << (width - 1)) - 1),
+            "maxsi": ("ext_inst.glsl_std_450.maxsi", -(1 << (width - 1))),
+            "minui": ("ext_inst.glsl_std_450.minui", -1),
+            "maxui": ("ext_inst.glsl_std_450.maxui", 0),
+            "andi": ("bitwise_and", -1),
+            "ori": ("bitwise_or", 0),
+            "xori": ("bitwise_xor", 0),
         }
         for kind, combine in expected.items():
             assert _combine(rows[indices[f"i{width}", kind]]) == combine
     for kinds, combine in (
-        (("addi", "xori"), ("logical_not_equal", None, 0)),
-        (("muli", "maxsi", "minui", "andi"), ("logical_and", None, 1)),
-        (("minsi", "maxui", "ori"), ("logical_or", None, 0)),
+        (("addi", "xori"), ("logical_not_equal", 0)),
+        (("muli", "maxsi", "minui", "andi"), ("logical_and", 1)),
+        (("minsi", "maxui", "ori"), ("logical_or", 0)),
     ):
         for kind in kinds:
             assert _combine(rows[indices["i1", kind]]) == combine
@@ -98,7 +98,7 @@ def test_workgroup_rows_share_transport_and_preserve_native_float_constants() ->
     rows = arithmetic_rows()
     indices = source_arithmetic_indices()
     for width, one in ((16, 0x3C00), (32, 0x3F800000), (64, 0x3FF0000000000000)):
-        assert _combine(rows[indices[f"f{width}", "addf"]]) == ("fadd", None, 0)
-        assert _combine(rows[indices[f"f{width}", "mulf"]]) == ("fmul", None, one)
+        assert _combine(rows[indices[f"f{width}", "addf"]]) == ("fadd", 0)
+        assert _combine(rows[indices[f"f{width}", "mulf"]]) == ("fmul", one)
         assert f".constant = SPIRV_LOGICAL_CORE_DESCRIPTOR_REF_OP_CONSTANT_F{width}" in tables
         assert f".input_cast = SPIRV_LOGICAL_CORE_DESCRIPTOR_REF_OP_BITCAST_I{width}_F{width}" not in tables

@@ -20,7 +20,8 @@ CHECK-NOT: *OpSLessThan*
 spirv.target<vulkan1_3> @target
 
 low.func.def target<spirv.logical.core>(@target) abi(shader_entry_point) @signed_i64_counter(%lower: reg<spirv.id : i64>, %upper: reg<spirv.id : i64>, %step: reg<spirv.id : i64>, %seed: reg<spirv.id : i64>) -> (reg<spirv.id : i64>) asm {
-  %result = low.scf.for signed [%lower to %upper step %step] iter_args(%seed: reg<spirv.id : i64>) -> (reg<spirv.id : i64>) unroll do(%iv: reg<spirv.id : i64>, %previous: reg<spirv.id : i64>) {
+  %one = OpConstant.i64 1
+  %result = low.scf.for signed [%lower to %upper step %step] iter_args(%seed: reg<spirv.id : i64>) -> (reg<spirv.id : i64>) unroll(%one) do(%iv: reg<spirv.id : i64>, %previous: reg<spirv.id : i64>) {
     low.scf.yield %iv : reg<spirv.id : i64>
   }
   return %result
@@ -28,7 +29,7 @@ low.func.def target<spirv.logical.core>(@target) abi(shader_entry_point) @signed
 
 // ----
 CHECK: * = OpSLessThan %bool %iv *
-CHECK: OpLoopMerge * Unroll
+CHECK: OpLoopMerge * None
 
 // ====
 

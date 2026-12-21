@@ -114,6 +114,7 @@ loom_generated_cc_library(
         "forwarding_equivalence.h",
         "ops.h",
         "selectify_facts.h",
+        "unroll.h",
     ],
     args = ["--dialect=scf"],
     extra_output_flags = [

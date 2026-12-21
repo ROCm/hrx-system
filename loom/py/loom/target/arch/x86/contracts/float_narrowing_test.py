@@ -11,7 +11,7 @@ import pytest
 from loom.dialect.scalar import conversion
 from loom.dialect.vector import defs as vector
 from loom.target.arch.x86.contracts.float_narrowing import (
-    packed_bfloat_narrowing_rules,
+    packed_fraction_narrowing_rules,
     x86_float_narrowing_rules,
 )
 from loom.target.arch.x86.descriptors import (
@@ -164,24 +164,28 @@ def test_exact_bfloat_value_rule_separates_rounding_from_nan_handling(
     ("descriptor_set", "evex"),
     [(X86_AVX2_DESCRIPTOR_SET, False), (X86_AVX512_CORE_DESCRIPTOR_SET, True)],
 )
-def test_packed_bfloat_rules_pair_each_carrier_with_guarded_nan_elision(
+def test_packed_fraction_rules_pair_each_carrier_with_guarded_nan_elision(
     descriptor_set: DescriptorSet, evex: bool
 ) -> None:
-    rules = packed_bfloat_narrowing_rules(
+    rules = packed_fraction_narrowing_rules(
         lambda key: descriptor_by_key(descriptor_set, key), evex=evex
     )
-    expected_inputs = [
-        Vector("f32", minimum_lanes=1, maximum_lanes=4),
-        Vector("f32", lanes=8),
-    ]
-    if evex:
-        expected_inputs.append(Vector("f32", lanes=16))
-    expected = [
-        (input_type, preserve_nan)
-        for input_type in expected_inputs
-        for preserve_nan in (False, True)
-    ]
-    for rule, (input_type, preserve_nan) in zip(rules, expected, strict=True):
+    expected = []
+    for source, destination, xmm in (("f32", "bf16", 4), ("f16", "f8E5M2", 8)):
+        inputs = [
+            Vector(source, minimum_lanes=1, maximum_lanes=xmm),
+            Vector(source, lanes=2 * xmm),
+        ]
+        if evex:
+            inputs.append(Vector(source, lanes=4 * xmm))
+        expected.extend(
+            (input_type, destination, preserve_nan)
+            for input_type in inputs
+            for preserve_nan in (False, True)
+        )
+    for rule, (input_type, destination, preserve_nan) in zip(
+        rules, expected, strict=True
+    ):
         assert rule.source_op is vector.vector_fptrunc
         types = {
             guard.field: guard.type_pattern
@@ -190,7 +194,7 @@ def test_packed_bfloat_rules_pair_each_carrier_with_guarded_nan_elision(
         }
         assert types == {
             "input": input_type,
-            "result": replace(input_type, element=None, elements=("bf16",)),
+            "result": replace(input_type, element=None, elements=(destination,)),
         }
         assert any(
             guard.kind is GuardKind.VALUE_STATIC_ELEMENT_COUNT_EQ

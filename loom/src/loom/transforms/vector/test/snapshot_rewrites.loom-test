@@ -839,7 +839,7 @@ func.def @narrow_disjoint(%storage: buffer) {
   %28 = vector.fptrunc %27 : vector<1xf64> to vector<1xf32>
   %29 = vector.extract %28[0] : vector<1xf32> -> f32
   view.store %29, %output[48] : f32, view<49xf32>
-  scf.for %11 = [%8 to %9 step %10] {
+  scf.for %11 = [%8 to %9 step %10] unroll(%8) {
     %12 = vector.load %input[%11] : view<49xf64> -> vector<4xf64>
     %13 = vector.fptrunc %12 : vector<4xf64> to vector<4xf32>
     %14 = index.constant 4 : index

@@ -21,6 +21,9 @@ from loom.target.arch.spirv.ordinary_vector import (
     OrdinaryVectorInstructionType,
     OrdinaryVectorType,
 )
+from loom.target.arch.spirv.ordinary_vector_integer import (
+    ORDINARY_VECTOR_INTEGER_COMPONENT_TYPE_PAIRS,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -215,6 +218,21 @@ ROUNDING_MATH_OPERATIONS = tuple(
 )
 
 INTEGER_MATH_OPERATIONS = (
+    *(
+        ExtendedMathOperation(
+            source_op_key=operation,
+            operand_names=("lhs", "rhs"),
+            instruction_name=instruction,
+            instruction_c_enum=f"LOOM_SPIRV_GLSL_STD_450_{instruction.upper()}",
+            source_types=("i8", "i16", "i32", "i64"),
+        )
+        for operation, instruction in (
+            ("minsi", "SMin"),
+            ("maxsi", "SMax"),
+            ("minui", "UMin"),
+            ("maxui", "UMax"),
+        )
+    ),
     ExtendedMathOperation(
         source_op_key="find_umsb",
         operand_names=("input",),
@@ -252,4 +270,11 @@ EXTENDED_MATH_INSTRUCTIONS = tuple(
         else value_type.source_types
     )[0]
     in operation.source_types
+) + tuple(
+    # The subgroup's unsigned extrema produce unsigned scalar partials.
+    # Keep that carrier while combining them in workgroup memory.
+    ExtendedMathInstruction(operation, pair.unsigned)
+    for pair in ORDINARY_VECTOR_INTEGER_COMPONENT_TYPE_PAIRS
+    for operation in INTEGER_MATH_OPERATIONS
+    if operation.source_op_key in ("minui", "maxui")
 )

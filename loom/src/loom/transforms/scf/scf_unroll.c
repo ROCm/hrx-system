@@ -21,6 +21,7 @@
 #include "loom/ops/index/ops.h"
 #include "loom/ops/op_defs.h"
 #include "loom/ops/scf/ops.h"
+#include "loom/ops/scf/unroll.h"
 #include "loom/pass/report.h"
 #include "loom/pass/value_facts.h"
 #include "loom/rewrite/materialize.h"
@@ -447,7 +448,7 @@ static iree_status_t loom_scf_unroll_append_policy_absent_report_detail(
 
 static iree_status_t loom_scf_unroll_append_clear_report_detail(
     const loom_scf_unroll_context_t* context, loom_op_t* op,
-    int64_t unroll_factor, loom_scf_for_unroll_schedule_t schedule) {
+    loom_scf_for_unroll_schedule_t schedule) {
   if (!context->reports_enabled) {
     return iree_ok_status();
   }
@@ -462,10 +463,10 @@ static iree_status_t loom_scf_unroll_append_clear_report_detail(
       IREE_SV("policy"), IREE_SV("factor"));
   fields[field_count++] = loom_pass_report_detail_string_field(
       IREE_SV("schedule"), loom_scf_unroll_schedule_name(schedule));
-  fields[field_count++] = loom_pass_report_detail_int64_field(
-      IREE_SV("unroll_factor"), unroll_factor);
+  fields[field_count++] =
+      loom_pass_report_detail_int64_field(IREE_SV("unroll_factor"), 1);
   fields[field_count++] = loom_pass_report_detail_string_field(
-      IREE_SV("clear_reason"), IREE_SV("factor_le_one"));
+      IREE_SV("clear_reason"), IREE_SV("factor_one"));
   return loom_pass_report_append_detail(context->pass, IREE_SV("scf-unroll"),
                                         fields, field_count);
 }
@@ -902,13 +903,12 @@ static iree_status_t loom_scf_unroll_adjust_tied_results_for_policy_clear(
   return iree_ok_status();
 }
 
-static iree_status_t loom_scf_unroll_clear_policy(
+static iree_status_t loom_scf_unroll_clear_unit_factor(
     loom_scf_unroll_context_t* context, loom_op_t* op, loom_op_t* yield,
-    int64_t unroll_factor, loom_scf_for_unroll_schedule_t schedule,
-    bool* out_changed) {
+    loom_scf_for_unroll_schedule_t schedule, bool* out_changed) {
   *out_changed = false;
-  IREE_RETURN_IF_ERROR(loom_scf_unroll_append_clear_report_detail(
-      context, op, unroll_factor, schedule));
+  IREE_RETURN_IF_ERROR(
+      loom_scf_unroll_append_clear_report_detail(context, op, schedule));
 
   loom_value_slice_t iter_args = loom_scf_for_iter_args(op);
   loom_value_slice_t yielded_values = loom_scf_yield_values(yield);
@@ -1578,12 +1578,10 @@ static bool loom_scf_unroll_plan_full_domain(
     const loom_scf_unroll_context_t* context, loom_op_t* op,
     loom_scf_unroll_trip_count_t* out_domain) {
   if (loom_scf_for_pipeline_depth_is_present(op) ||
-      !loom_scf_unroll_policy_present(op) ||
+      !loom_scf_for_has_unroll(op) ||
       (loom_scf_for_has_unroll_schedule(op) &&
        loom_scf_for_unroll_schedule(op) !=
-           LOOM_SCF_FOR_UNROLL_SCHEDULE_LINEAR) ||
-      (loom_scf_for_has_unroll_policy(op) &&
-       loom_scf_for_unroll_factor_is_present(op))) {
+           LOOM_SCF_FOR_UNROLL_SCHEDULE_LINEAR)) {
     return false;
   }
   loom_op_t* yield = NULL;
@@ -1602,8 +1600,6 @@ static bool loom_scf_unroll_plan_full_domain(
         factor <= 1 || factor != domain.count) {
       return false;
     }
-  } else if (!loom_scf_for_has_unroll_policy(op)) {
-    return false;
   }
   *out_domain = domain;
   return true;
@@ -1659,7 +1655,7 @@ static iree_status_t loom_scf_unroll_try_unroll(
   if (iree_any_bit_set(op->flags, LOOM_OP_FLAG_DEAD)) {
     return iree_ok_status();
   }
-  if (!loom_scf_unroll_policy_present(op)) {
+  if (!loom_scf_for_has_unroll(op)) {
     return loom_scf_unroll_append_policy_absent_report_detail(context, op);
   }
   if (loom_scf_for_pipeline_depth_is_present(op)) {
@@ -1668,24 +1664,11 @@ static iree_status_t loom_scf_unroll_try_unroll(
         IREE_SV("consumed by pipeline-scf-for before unroll-scf-for"));
   }
 
-  bool has_unroll_factor = loom_scf_for_unroll_factor_is_present(op);
-  bool has_unroll_policy = loom_scf_for_has_unroll_policy(op);
-  bool has_unroll_schedule = loom_scf_for_has_unroll_schedule(op);
-  if (has_unroll_factor && has_unroll_policy) {
-    return loom_scf_unroll_emit_policy_error(
-        context, op, IREE_SV("unroll"), 2,
-        IREE_SV("either bare unroll or unroll factor, not both"));
-  }
-  if (has_unroll_schedule && !has_unroll_factor && !has_unroll_policy) {
-    return loom_scf_unroll_emit_policy_error(
-        context, op, IREE_SV("schedule"), 0,
-        IREE_SV("paired with bare unroll or unroll factor"));
-  }
-  loom_scf_for_unroll_schedule_t unroll_schedule =
-      LOOM_SCF_FOR_UNROLL_SCHEDULE_LINEAR;
-  if (has_unroll_schedule) {
-    unroll_schedule = loom_scf_for_unroll_schedule(op);
-  }
+  const bool has_unroll_factor = loom_scf_for_unroll_factor_is_present(op);
+  const loom_scf_for_unroll_schedule_t unroll_schedule =
+      loom_scf_for_has_unroll_schedule(op)
+          ? loom_scf_for_unroll_schedule(op)
+          : LOOM_SCF_FOR_UNROLL_SCHEDULE_LINEAR;
   const bool uses_scheduled_tile =
       unroll_schedule != LOOM_SCF_FOR_UNROLL_SCHEDULE_LINEAR;
 
@@ -1711,9 +1694,28 @@ static iree_status_t loom_scf_unroll_try_unroll(
           context, op, IREE_SV("unroll_factor"), unroll_factor,
           IREE_SV("nonnegative unroll factor"));
     }
-    if (unroll_factor <= 1) {
-      return loom_scf_unroll_clear_policy(context, op, yield, unroll_factor,
-                                          unroll_schedule, out_changed);
+    if (unroll_factor == 0) {
+      // Make the resolved policy available to structured emitters without
+      // requiring them to evaluate the specialization expression.
+      if (!loom_scf_for_unroll_disabled(context->module, op)) {
+        loom_builder_set_before(&context->rewriter->builder, op);
+        loom_value_id_t zero = LOOM_VALUE_ID_INVALID;
+        IREE_RETURN_IF_ERROR(loom_scf_unroll_build_index_constant(
+            context, op, 0, loom_type_scalar(LOOM_SCALAR_TYPE_INDEX), &zero));
+        IREE_RETURN_IF_ERROR(loom_rewriter_set_operand(
+            context->rewriter, op, op->operand_count - 1, zero));
+        *out_changed = true;
+      }
+      if (loom_scf_for_has_unroll_schedule(op)) {
+        IREE_RETURN_IF_ERROR(loom_scf_for_rewrite_unroll_schedule(
+            context->rewriter, op, loom_attr_absent()));
+        *out_changed = true;
+      }
+      return iree_ok_status();
+    }
+    if (unroll_factor == 1) {
+      return loom_scf_unroll_clear_unit_factor(context, op, yield,
+                                               unroll_schedule, out_changed);
     }
     if (unroll_factor > UINT32_MAX) {
       return loom_scf_unroll_emit_policy_error(

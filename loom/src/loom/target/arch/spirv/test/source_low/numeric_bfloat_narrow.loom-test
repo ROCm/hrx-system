@@ -14,7 +14,7 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @narrow_bfloat(%
   %9 = OpBitwiseAnd %7, %8 : reg<spirv.id>
   %10 = OpConstant.i32 32767 : reg<spirv.id>
   %11 = OpIAdd %10, %9 : reg<spirv.id>
-  %12 = OpIAdd %5, %11 : reg<spirv.id>
+  %12 = OpIAdd %11, %5 : reg<spirv.id>
   %13 = OpShiftRightLogical %12, %6 : reg<spirv.id>
   %14 = OpConstant.i32 2147483647 : reg<spirv.id>
   %15 = OpBitwiseAnd %5, %14 : reg<spirv.id>
@@ -66,7 +66,7 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @store_narrow_bf
   %11 = OpBitwiseAnd %9, %10 : reg<spirv.id>
   %12 = OpConstant.i32 32767 : reg<spirv.id>
   %13 = OpIAdd %12, %11 : reg<spirv.id>
-  %14 = OpIAdd %7, %13 : reg<spirv.id>
+  %14 = OpIAdd %13, %7 : reg<spirv.id>
   %15 = OpShiftRightLogical %14, %8 : reg<spirv.id>
   %16 = OpConstant.i32 2147483647 : reg<spirv.id>
   %17 = OpBitwiseAnd %7, %16 : reg<spirv.id>

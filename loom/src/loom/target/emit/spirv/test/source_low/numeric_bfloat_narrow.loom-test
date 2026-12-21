@@ -75,7 +75,7 @@ func.def @store_narrow_bfloat(%input: f32, %output: buffer) {
          %23 = OpShiftRightLogical %int %21 %int_16
          %25 = OpBitwiseAnd %int %23 %int_1
          %27 = OpIAdd %int %int_32767 %25
-         %28 = OpIAdd %int %21 %27
+         %28 = OpIAdd %int %27 %21
          %29 = OpShiftRightLogical %int %28 %int_16
          %31 = OpBitwiseAnd %int %21 %int_2147483647
          %34 = OpSGreaterThan %bool %31 %int_2139095040

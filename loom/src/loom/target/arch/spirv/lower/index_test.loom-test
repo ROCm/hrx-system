@@ -44,9 +44,7 @@ low.func.def target<spirv.logical.core>(@target) abi(shader_entry_point) @positi
   %13 = OpSConvert.i32.i64 %factor
   %product = OpIMul.i64 %12, %13
   %15 = OpSConvert.i32.i64 %c1
-  %16 = OpSGreaterThan.i64 %product, %15
-  %17 = OpSConvert.i32.i64 %c1
-  %result = OpSelect.i64 %16, %product, %17
+  %result = OpExtInst.GLSL.std.450.SMax.i64 %product, %15
   return %result
 }
 

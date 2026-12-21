@@ -30,10 +30,10 @@ from loom.target.emit.float_narrowing import (
     F32_FORMAT,
     F32_NARROW_FORMAT,
     F64_FORMAT,
-    BfloatNarrowing,
     BinaryFloatFormat,
+    FloatNarrowing,
     IntegerNarrowingDescriptors,
-    build_f32_bits_to_bf16_emits,
+    SignificandRoundingDescriptors,
     build_integer_bits_to_narrow_float_emits,
 )
 
@@ -79,6 +79,7 @@ def _guards(source: str, result: str, lanes: int) -> tuple[Guard, ...]:
 
 def _narrowing_descriptors(lanes: int) -> IntegerNarrowingDescriptors:
     suffix = "i32" if lanes <= 1 else f"v{lanes}i32"
+    floating = "f32" if lanes <= 1 else f"v{lanes}f32"
 
     def op(name: str):
         return logical_core_descriptor(f"spirv.op_{name}.{suffix}")
@@ -99,6 +100,19 @@ def _narrowing_descriptors(lanes: int) -> IntegerNarrowingDescriptors:
         integer_greater_than_equal_nonnegative=op("s_greater_than_equal"),
         integer_greater_than_nonnegative=op("s_greater_than"),
         integer_select=op("select"),
+        # RoundEven is correctly rounded regardless of float controls. Its
+        # input is normal and its integral result converts to I32 exactly.
+        significand=SignificandRoundingDescriptors(
+            minimum=op("ext_inst.glsl_std_450.minsi"),
+            maximum=op("ext_inst.glsl_std_450.maxsi"),
+            round_f32_bits=(
+                logical_core_descriptor(f"spirv.op_bitcast.{suffix}.{floating}"),
+                logical_core_descriptor(
+                    f"spirv.op_ext_inst.glsl_std_450.roundevenf.{floating}"
+                ),
+                op(f"convert_f_to_s.{floating}"),
+            ),
+        ),
     )
 
 
@@ -114,22 +128,20 @@ def _binary64_to_binary32(
     head = binary("shift_left_logical", fraction, constant(5))
     tail = binary("shift_right_logical", low, constant(27))
     discarded = binary("bitwise_and", low, constant((1 << 27) - 1))
-    sticky = select(binary("i_not_equal", discarded, zero), one, zero)
+    sticky = binary("ext_inst.glsl_std_450.minui", discarded, one)
     fraction = binary("bitwise_or", head, binary("bitwise_or", tail, sticky))
     significand = binary("bitwise_or", fraction, constant(1 << 25))
 
     magnitude = binary("bitwise_and", high, constant(0x7FFFFFFF))
     exponent = binary("shift_right_logical", magnitude, constant(20))
     first_normal = constant(1023 - 127 + 1)
-    normal = binary("s_greater_than", exponent, first_normal)
-    base = select(normal, first_normal, exponent)
+    base = binary("ext_inst.glsl_std_450.minsi", exponent, first_normal)
     whole = binary("isub", exponent, base)
     # A normal input drops two bits. Each lower exponent drops one more.
     # Dropping 27 bits rounds every 26-bit significand to zero, including
     # all source subnormals, without ever shifting a word by its full width.
     distance = binary("isub", constant(1023 - 127 + 3), base)
-    limit = constant(27)
-    distance = select(binary("s_greater_than", distance, limit), limit, distance)
+    distance = binary("ext_inst.glsl_std_450.minsi", distance, constant(27))
     half = binary("shift_left_logical", one, binary("isub", distance, one))
     upper = binary("shift_right_logical", significand, distance)
     odd = binary("bitwise_and", upper, one)
@@ -162,7 +174,7 @@ def _narrow_rule(
     *,
     word_input: bool,
     word_result: bool,
-    narrowing: BfloatNarrowing | None,
+    narrowing: FloatNarrowing,
 ) -> DescriptorRule:
     recipe = IntegerRecipe(32, max(1, lanes))
     source_format = _SOURCES[source]
@@ -170,6 +182,7 @@ def _narrow_rule(
     bits = ValueRef.operand("input")
     result = ValueRef.result("result")
     carrier = result if word_result else ValueRef.temporary("carrier")
+    sticky = None
     if source == "f64":
         low, high = ValueRef.temporary("low"), ValueRef.temporary("high")
         recipe.split_lane_bits("f64", bits, "i32", (low, high))
@@ -180,22 +193,15 @@ def _narrow_rule(
             # the high word. Set the last bit on loss to retain which side
             # of each destination midpoint the input lies on, including NaN
             # payloads whose only nonzero bit is in the low word.
-            zero = recipe.constant(0)
-            sticky = recipe.select(
-                recipe.binary("i_not_equal", low, zero), recipe.constant(1), zero
+            sticky = recipe.binary(
+                "ext_inst.glsl_std_450.minui", low, recipe.constant(1)
             )
-            bits = recipe.binary("bitwise_or", high, sticky)
+            bits = high
             source_format = _F64_HIGH
     elif not word_input:
         bits = recipe.import_float_bits(bits, source, source_format.bit_width)
 
-    if source == "f32" and narrowing is not None:
-        recipe.emits.extend(
-            build_f32_bits_to_bf16_emits(
-                descriptors, bits, carrier, narrowing=narrowing
-            )
-        )
-    elif destination != "f32":
+    if destination != "f32":
         recipe.emits.extend(
             build_integer_bits_to_narrow_float_emits(
                 descriptors,
@@ -203,7 +209,8 @@ def _narrow_rule(
                 result_format,
                 bits,
                 carrier,
-                preserve_nan=narrowing is None or narrowing.preserve_nan,
+                narrowing=narrowing,
+                sticky=sticky,
             )
         )
 
@@ -217,10 +224,8 @@ def _narrow_rule(
     return recipe.rule(
         vector.vector_fptrunc if lanes else conversion.scalar_fptrunc,
         *_guards(source, destination, lanes),
-        *(narrowing.fact_guards() if narrowing else ()),
-        report_key=narrowing.report_key(_NAMES[source])
-        if narrowing
-        else f"exact_{_NAMES[source]}_to_{_NAMES[destination]}",
+        *narrowing.fact_guards(),
+        report_key=narrowing.report_key(_NAMES[source], _NAMES[destination]),
     )
 
 
@@ -232,11 +237,11 @@ def float_width_narrow_rules(lanes: int) -> tuple[DescriptorRule, ...]:
         for destination, narrow in _DESTINATIONS.items():
             if wide.bit_width <= narrow.bit_width:
                 continue
-            modes = (None,)
+            modes = (FloatNarrowing.RNE_PRESERVE_NAN,)
             if destination == "bf16":
                 modes = tuple(
                     mode
-                    for mode in BfloatNarrowing
+                    for mode in FloatNarrowing
                     if source == "f32" or not mode.exact_finite_values
                 )
             rules.extend(

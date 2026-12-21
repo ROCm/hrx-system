@@ -18,6 +18,7 @@
 #include "loom/ops/op_defs.h"
 #include "loom/ops/scalar/ops.h"
 #include "loom/ops/scf/ops.h"
+#include "loom/ops/scf/unroll.h"
 #include "loom/ops/vector/ops.h"
 #include "loom/pass/report.h"
 #include "loom/pass/value_facts.h"
@@ -177,10 +178,9 @@ static iree_status_t loom_scf_pipeline_collect_loop(
     return iree_ok_status();
   }
   const bool pipeline = loom_scf_for_pipeline_depth_is_present(op);
-  const bool unroll = loom_scf_for_unroll_factor_is_present(op) ||
-                      loom_scf_for_has_unroll_policy(op) ||
-                      loom_scf_for_has_unroll_schedule(op);
-  if (!pipeline && !(list->active != UINT32_MAX && unroll)) {
+  if (!pipeline &&
+      (list->active == UINT32_MAX || !loom_scf_for_has_unroll(op) ||
+       loom_scf_for_unroll_disabled(list->module, op))) {
     return iree_ok_status();
   }
   if (list->count == list->capacity) {

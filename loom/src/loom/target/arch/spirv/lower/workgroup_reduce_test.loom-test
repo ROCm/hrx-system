@@ -62,35 +62,33 @@ low.kernel.def target<spirv.logical.core> abi_layout({signature = (buffer, buffe
     %51, %52 = low.scf.for unsigned [%27 to %26 step %47] iter_args(%29: reg<spirv.id : i8>, %35: reg<spirv.id : i64>) -> (reg<spirv.id : i8>, reg<spirv.id : i64>) do(%48: reg<spirv.id : i32>, %49: reg<spirv.id : i8>, %50: reg<spirv.id : i64>) {
       %53 = OpAccessChain.workgroup.u8.element_index %33, %48
       %54 = OpLoad.workgroup.u8 %53 : reg<spirv.id : i8>
-      %55 = OpULessThan.u8 %49, %54
-      %56 = OpSelect.u8 %55, %49, %54 : reg<spirv.id : i8>
-      %57 = OpAccessChain.workgroup.u64.element_index %39, %48
-      %58 = OpLoad.workgroup.u64 %57 : reg<spirv.id : i64>
-      %59 = OpULessThan.u64 %50, %58
-      %60 = OpSelect.u64 %59, %50, %58 : reg<spirv.id : i64>
-      low.scf.yield %56, %60 : reg<spirv.id : i8>, reg<spirv.id : i64>
+      %55 = OpExtInst.GLSL.std.450.UMin.u8 %49, %54 : reg<spirv.id : i8>
+      %56 = OpAccessChain.workgroup.u64.element_index %39, %48
+      %57 = OpLoad.workgroup.u64 %56 : reg<spirv.id : i64>
+      %58 = OpExtInst.GLSL.std.450.UMin.u64 %50, %57 : reg<spirv.id : i64>
+      low.scf.yield %55, %58 : reg<spirv.id : i8>, reg<spirv.id : i64>
     }
-    %61 = OpGroupNonUniformUMin.reduce.u8 %51 : reg<spirv.id : i8>
-    %62 = OpGroupNonUniformUMin.reduce.u64 %52 : reg<spirv.id : i64>
+    %59 = OpGroupNonUniformUMin.reduce.u8 %51 : reg<spirv.id : i8>
+    %60 = OpGroupNonUniformUMin.reduce.u64 %52 : reg<spirv.id : i64>
     low.scf.if %40 {
-      OpStore.workgroup.u8 %44, %61
-      OpStore.workgroup.u64 %45, %62
+      OpStore.workgroup.u8 %44, %59
+      OpStore.workgroup.u64 %45, %60
     }
   }
   OpControlBarrier.workgroup.workgroup.acq_rel
-  %63 = OpLoad.workgroup.u8 %44 : reg<spirv.id : i8>
-  %byte_minimum = OpBitcast.u8.i8 %63
-  %65 = OpLoad.workgroup.u64 %45 : reg<spirv.id : i64>
-  %wide_minimum = OpBitcast.u64.i64 %65
-  %67 = OpBitcast.i8.u8 %byte_minimum
-  %68 = OpUConvert.u8.u64 %67
-  %byte_result = OpBitcast.u64.i64 %68
-  %70 = OpConstant.i32 1 : reg<spirv.id : index>
-  %71 = OpShiftLeftLogical %item, %70 : reg<spirv.id : index>
-  %72 = OpPtrAccessChain.storage_buffer.i64.address_index %output, %71
-  OpStore.storage_buffer.i64 %72, %byte_result
-  %74 = OpPtrAccessChain.storage_buffer.i64.element_index %72, %70
-  OpStore.storage_buffer.i64 %74, %wide_minimum
+  %61 = OpLoad.workgroup.u8 %44 : reg<spirv.id : i8>
+  %byte_minimum = OpBitcast.u8.i8 %61
+  %63 = OpLoad.workgroup.u64 %45 : reg<spirv.id : i64>
+  %wide_minimum = OpBitcast.u64.i64 %63
+  %65 = OpBitcast.i8.u8 %byte_minimum
+  %66 = OpUConvert.u8.u64 %65
+  %byte_result = OpBitcast.u64.i64 %66
+  %68 = OpConstant.i32 1 : reg<spirv.id : index>
+  %69 = OpShiftLeftLogical %item, %68 : reg<spirv.id : index>
+  %70 = OpPtrAccessChain.storage_buffer.i64.address_index %output, %69
+  OpStore.storage_buffer.i64 %70, %byte_result
+  %72 = OpPtrAccessChain.storage_buffer.i64.element_index %70, %68
+  OpStore.storage_buffer.i64 %72, %wide_minimum
   return
 }
 

@@ -241,3 +241,64 @@ low.func.def target<x86.avx512.core> abi(object_function) @narrow_f64_f32_16_mem
   avx512.vmovdqu32.store.ymm %18, %output {disp32 = 32}
   return
 }
+
+// ====
+
+func.def @narrow_e5m2_zmm(%input: vector<32xf16>) -> (vector<32xf8E5M2>) {
+  %result = vector.fptrunc %input : vector<32xf16> to vector<32xf8E5M2>
+  func.return %result : vector<32xf8E5M2>
+}
+
+// ----
+low.func.def target<x86.avx512.core> abi(object_function) abi_layout({signature = (vector<32xf16>) -> (vector<32xf8E5M2>)}) @narrow_e5m2_zmm(%input: reg<x86.zmm>) -> (reg<x86.ymm>) asm {
+  %5 = avx512.vmovdqu64.rodata.zmm @__low_rodata_8ea8f8df
+  %6 = avx512.vmovdqu64.rodata.zmm @__low_rodata_0aec11df
+  %7 = avx512.vmovdqu64.rodata.zmm @__low_rodata_518ca91f
+  %8 = avx512.vmovdqu64.rodata.zmm @__low_rodata_fe11925f
+  %9 = avx512.vmovdqu64.rodata.zmm @__low_rodata_e85d0bdf
+  %10 = avx512.vpsrlw.zmm %input, 8
+  %11 = vpandd %10, %5
+  %12 = vpaddw %11, %6
+  %13 = vpaddw %input, %12
+  %14 = avx512.vpsrlw.zmm %13, 8
+  %15 = vpandd %input, %7
+  %16 = vpcmpw %15, %8, 6
+  %17 = vpord %10, %9
+  %18 = vpblendmw %16, %17, %14
+  %result = avx512.vpmovwb.ymm.zmm %18
+  return %result
+}
+
+// ====
+
+// RUN: emit source-low output=low
+x86.target<avx512> @target {features = [-avx512vl]}
+
+func.def target(@target) @narrow_e5m2_without_vl(%input: vector<16xf16>) -> (vector<16xf8E5M2>) {
+  %result = vector.fptrunc %input : vector<16xf16> to vector<16xf8E5M2>
+  func.return %result : vector<16xf8E5M2>
+}
+
+// ----
+low.func.def target<x86.avx512_features.core>(@target) abi(object_function) abi_layout({signature = (vector<16xf16>) -> (vector<16xf8E5M2>)}) @narrow_e5m2_without_vl(%input: reg<x86.ymm>) -> (reg<x86.xmm>) asm {
+  %5 = avx2.vmovdqu.rodata.ymm @__low_rodata_3e968fbf
+  %6 = avx2.vmovdqu.rodata.ymm @__low_rodata_127d7c3f
+  %7 = avx2.vmovdqu.rodata.ymm @__low_rodata_9d8d0fdf
+  %8 = avx2.vmovdqu.rodata.ymm @__low_rodata_0aee8c7f
+  %9 = avx2.vmovdqu.rodata.ymm @__low_rodata_f3a7393f
+  %10 = vpsrlw.ymm %input, 8
+  %11 = vpand.ymm %10, %5
+  %12 = vpaddw.ymm %11, %6
+  %13 = vpaddw.ymm %input, %12
+  %14 = vpsrlw.ymm %13, 8
+  %15 = vpand.ymm %input, %7
+  %16 = vpcmpgtw.ymm %15, %8
+  %17 = vpor.ymm %10, %9
+  %18 = vpblendvb.ymm %14, %17, %16
+  %19 = avx2.vmovdqu.rodata.ymm @__low_rodata_eef44b1f
+  %20 = vpshufb.ymm %18, %19
+  %21 = vextractf128.xmm %20, 0
+  %22 = vextractf128.xmm %20, 1
+  %result = vpunpcklqdq.xmm %21, %22
+  return %result
+}

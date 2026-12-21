@@ -4,6 +4,8 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+from collections.abc import Iterator
+
 from loom.ir import parse_scalar_type_kind
 from loom.target.arch.spirv.atomic import (
     ATOMIC_FLOAT_OPERATIONS,
@@ -397,19 +399,29 @@ def _atomic_result_recipes() -> dict[str, AsmResultValueType]:
     return recipes
 
 
-def _extended_math_result_recipes() -> dict[str, AsmResultValueType]:
-    recipes = {}
+def _component_results() -> Iterator[
+    tuple[str, OrdinaryVectorComponentType | OrdinaryVectorType]
+]:
+    for row in (
+        *ORDINARY_VECTOR_INSTRUCTIONS,
+        *FUSED_MULTIPLY_ADD_INSTRUCTIONS,
+        *ORDINARY_VECTOR_SHUFFLE_INSTRUCTIONS,
+        *ORDINARY_VECTOR_FLOAT_BINARY_INSTRUCTIONS,
+        *ORDINARY_VECTOR_FLOAT_SCALE_INSTRUCTIONS,
+        *ORDINARY_VECTOR_FLOAT_COMPARE_INSTRUCTIONS,
+        *ORDINARY_VECTOR_FLOAT_PRESERVE_COMPARE_INSTRUCTIONS,
+        *ORDINARY_VECTOR_INTEGER_INSTRUCTIONS,
+        *INTEGER_BIT_COUNT_INSTRUCTIONS,
+        *INTEGER_BIT_FIELD_EXTRACT_INSTRUCTIONS,
+        *INTEGER_DOT_INSTRUCTIONS,
+        *ORDINARY_VECTOR_CONVERSION_INSTRUCTIONS,
+        *ORDINARY_VECTOR_BIT_LAYOUT_INSTRUCTIONS,
+        *SPIRV_SUBGROUP_BALLOT_PACKING_INSTRUCTIONS,
+        *SPIRV_SUBGROUP_INSTRUCTIONS,
+    ):
+        yield row.key, row.result_type
     for row in EXTENDED_MATH_INSTRUCTIONS:
-        component_type = row.value_type
-        lane_count = 0
-        if isinstance(row.value_type, OrdinaryVectorType):
-            component_type = row.value_type.component_type
-            lane_count = row.value_type.lane_count
-        recipes[row.descriptor_key] = AsmResultValueType(
-            _scalar_recipe(component_type.source_types[0]).element_type,
-            vector_lane_count=lane_count,
-        )
-    return recipes
+        yield row.descriptor_key, row.value_type
 
 
 def _cooperative_matrix_result_keys() -> list[str]:
@@ -530,53 +542,30 @@ def test_result_asm_recipes_cover_every_spirv_descriptor_family() -> None:
         else:
             add_scalar_recipe(row.key, row.result_type.source_type)
 
-    for row in (
-        *ORDINARY_VECTOR_INSTRUCTIONS,
-        *FUSED_MULTIPLY_ADD_INSTRUCTIONS,
-        *ORDINARY_VECTOR_SHUFFLE_INSTRUCTIONS,
-        *ORDINARY_VECTOR_FLOAT_BINARY_INSTRUCTIONS,
-        *ORDINARY_VECTOR_FLOAT_SCALE_INSTRUCTIONS,
-        *ORDINARY_VECTOR_FLOAT_COMPARE_INSTRUCTIONS,
-        *ORDINARY_VECTOR_FLOAT_PRESERVE_COMPARE_INSTRUCTIONS,
-        *ORDINARY_VECTOR_INTEGER_INSTRUCTIONS,
-        *INTEGER_BIT_COUNT_INSTRUCTIONS,
-        *INTEGER_BIT_FIELD_EXTRACT_INSTRUCTIONS,
-        *INTEGER_DOT_INSTRUCTIONS,
-        *ORDINARY_VECTOR_CONVERSION_INSTRUCTIONS,
-        *ORDINARY_VECTOR_BIT_LAYOUT_INSTRUCTIONS,
-        *SPIRV_SUBGROUP_BALLOT_PACKING_INSTRUCTIONS,
-        *SPIRV_SUBGROUP_INSTRUCTIONS,
-    ):
+    for key, result_type in _component_results():
         component_type = (
-            row.result_type.component_type
-            if isinstance(row.result_type, OrdinaryVectorType)
-            else row.result_type
+            result_type.component_type
+            if isinstance(result_type, OrdinaryVectorType)
+            else result_type
         )
         uses_carrier_only_type = not component_type.source_types or (
-            isinstance(row.result_type, OrdinaryVectorComponentType)
+            isinstance(result_type, OrdinaryVectorComponentType)
             and component_type.kind == OrdinaryVectorComponentKind.OFFSET
         )
         if uses_carrier_only_type:
-            add_carrier_only(row.key)
+            add_carrier_only(key)
             continue
         lane_count = (
-            row.result_type.lane_count
-            if isinstance(row.result_type, OrdinaryVectorType)
-            else 0
+            result_type.lane_count if isinstance(result_type, OrdinaryVectorType) else 0
         )
         scalar_recipe = _scalar_recipe(component_type.source_types[0])
         add_recipe(
-            row.key,
+            key,
             AsmResultValueType(
                 scalar_recipe.element_type,
                 vector_lane_count=lane_count,
             ),
         )
-
-    extended_math_recipes = _extended_math_result_recipes()
-    assert expected_recipes.keys().isdisjoint(extended_math_recipes)
-    assert carrier_only_keys.isdisjoint(extended_math_recipes)
-    expected_recipes.update(extended_math_recipes)
 
     add_carrier_only("spirv.op_copy_object.offset64")
     add_scalar_recipe("spirv.op_iadd.nuw.i32", "i32")

@@ -1108,7 +1108,7 @@ low_scf_for = Op(
             "unroll_factor",
             REGISTER,
             optional=True,
-            doc="Optional dynamic target-domain unroll factor.",
+            doc="Optional target-domain unroll factor. Zero requests that the target keep the loop structured. One leaves the choice to the target.",
         ),
     ],
     attrs=[

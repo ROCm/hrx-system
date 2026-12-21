@@ -54,10 +54,8 @@ typedef struct loom_spirv_workgroup_arithmetic_t {
   int64_t identity_bits;
   // Native subgroup reduction instruction.
   uint32_t subgroup;
-  // Binary arithmetic instruction, or comparison when |select| is present.
+  // Binary instruction combining partials in the subgroup's carrier.
   uint32_t combine;
-  // Selection instruction for integer extrema, or no descriptor.
-  uint32_t select;
   // Index of the shared scalar arithmetic/storage carrier.
   uint8_t carrier;
 } loom_spirv_workgroup_arithmetic_t;
@@ -433,27 +431,6 @@ static iree_status_t loom_spirv_workgroup_reduce_subgroup(
                                    payload->arithmetic_type, out_value);
 }
 
-static iree_status_t loom_spirv_workgroup_combine(
-    loom_low_lower_context_t* context, loom_location_id_t location,
-    const loom_spirv_workgroup_payload_t* payload, loom_type_t predicate_type,
-    loom_value_id_t lhs, loom_value_id_t rhs, loom_value_id_t* out_value) {
-  const bool selects =
-      payload->arithmetic->select != LOOM_LOW_DESCRIPTOR_ORDINAL_NONE;
-  loom_value_id_t combined;
-  IREE_RETURN_IF_ERROR(loom_spirv_workgroup_emit(
-      context, location, payload->arithmetic->combine,
-      (loom_value_id_t[]){lhs, rhs}, 2,
-      selects ? predicate_type : payload->arithmetic_type, &combined));
-  if (selects) {
-    return loom_spirv_workgroup_emit(context, location,
-                                     payload->arithmetic->select,
-                                     (loom_value_id_t[]){combined, lhs, rhs}, 3,
-                                     payload->arithmetic_type, out_value);
-  }
-  *out_value = combined;
-  return iree_ok_status();
-}
-
 typedef struct loom_spirv_workgroup_component_t {
   // Retained payload representation shared by this packet's scalar components.
   const loom_spirv_workgroup_payload_t* payload;
@@ -585,9 +562,10 @@ static iree_status_t loom_spirv_workgroup_fold_partials(
           context, location, payload, loaded, false, zero, one, &loaded);
     }
     if (iree_status_is_ok(status)) {
-      status = loom_spirv_workgroup_combine(context, location, payload,
-                                            plan->predicate_type, accumulator,
-                                            loaded, &values[i]);
+      status = loom_spirv_workgroup_emit(
+          context, location, payload->arithmetic->combine,
+          (loom_value_id_t[]){accumulator, loaded}, 2, payload->arithmetic_type,
+          &values[i]);
     }
   }
   loom_op_t* terminator = NULL;

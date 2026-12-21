@@ -39,22 +39,21 @@ def _combine(row):
     if suffix == "bool":
         operation = row.instruction.opcode.rsplit("_", 1)[1].lower()
         combine = "logical_not_equal" if operation == "xor" else "logical_" + operation
-        return combine, None, int(operation == "and")
+        return combine, int(operation == "and")
     width = component.bit_width
     if kind in ("minsi", "maxsi", "minui", "maxui"):
         signed = kind.endswith("si")
         minimum = kind.startswith("min")
-        operation = ("s" if signed else "u") + ("_less_than" if minimum else "_greater_than")
         if signed:
             identity = (1 << (width - 1)) - 1 if minimum else -(1 << (width - 1))
         else:
             identity = -1 if minimum else 0
-        return operation, "select", identity
+        return f"ext_inst.glsl_std_450.{kind}", identity
     operation = {"addi": "iadd", "muli": "imul", "andi": "bitwise_and", "ori": "bitwise_or", "xori": "bitwise_xor", "addf": "fadd", "mulf": "fmul"}[kind]
     identity = {"andi": -1, "muli": 1}.get(kind, 0)
     if kind == "mulf":
         identity = {16: 0x3C00, 32: 0x3F800000, 64: 0x3FF0000000000000}[width]
-    return operation, None, identity
+    return operation, identity
 
 
 def generate_workgroup_tables() -> str:
@@ -121,8 +120,8 @@ def generate_workgroup_tables() -> str:
     lines.extend(("};", "", "static const loom_spirv_workgroup_arithmetic_t kWorkgroupArithmetic[] = {"))
     for row in arithmetic:
         suffix = row.instruction.result_type.suffix
-        combine, select, identity = _combine(row)
-        keys = {"subgroup": row.instruction.key, "combine": f"spirv.op_{combine}.{suffix}", "select": f"spirv.op_{select}.{suffix}" if select else None}
+        combine, identity = _combine(row)
+        keys = {"subgroup": row.instruction.key, "combine": f"spirv.op_{combine}.{suffix}"}
         lines.extend(
             (
                 "  {",

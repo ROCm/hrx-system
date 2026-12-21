@@ -31,33 +31,16 @@ from loom.target.contracts import (
 
 
 def integer_extremum_rule(
-    op: Op, pattern: TypePattern, width: int, comparison: str, *, unsigned: bool = False
+    op: Op, pattern: TypePattern, width: int, operation: str
 ) -> DescriptorRule:
-    """Keeps the extremum intact until selection of the target packets."""
+    """GLSL integer extrema interpret signedness according to the opcode."""
     recipe = IntegerRecipe(width, pattern.lanes or 1)
-    lhs = ValueRef.operand("lhs")
-    rhs = ValueRef.operand("rhs")
-    suffix = recipe.integer_suffix
-    inputs = {"lhs": lhs, "rhs": rhs}
-    if unsigned:
-        # Only the comparison uses unsigned views. Selection forwards the
-        # original signless IDs without converting the result back.
-        suffix = f"u{width}" if recipe.lanes == 1 else f"v{recipe.lanes}u{width}"
-        inputs = {
-            name: recipe.emit(
-                f"bitcast.{recipe.integer_suffix}.{suffix}",
-                {"input": value},
-                result=ValueRef.temporary(f"unsigned_{name}"),
-            )
-            for name, value in inputs.items()
-        }
-    order = "u" if unsigned else "s"
-    condition = recipe.emit(
-        f"{order}_{comparison}_than.{suffix}",
-        inputs,
-        result=ValueRef.temporary("condition"),
+    recipe.binary(
+        f"ext_inst.glsl_std_450.{operation}",
+        ValueRef.operand("lhs"),
+        ValueRef.operand("rhs"),
+        result=ValueRef.result("result"),
     )
-    recipe.select(condition, lhs, rhs, result=ValueRef.result("result"))
     return recipe.rule(
         op, *(Guard.value_type(field, pattern) for field in ("lhs", "rhs", "result"))
     )
@@ -69,16 +52,15 @@ def integer_extrema_rules() -> tuple[DescriptorRule, ...]:
             vector_op if pattern.lanes else scalar_op,
             pattern,
             width,
-            comparison,
-            unsigned=unsigned,
+            operation,
         )
         for width, pattern in native_integer_patterns()
         if width > 1  # Boolean extrema use logical operations.
-        for scalar_op, vector_op, comparison, unsigned in (
-            (scalar.scalar_minsi, vector.vector_minsi, "less", False),
-            (scalar.scalar_maxsi, vector.vector_maxsi, "greater", False),
-            (scalar.scalar_minui, vector.vector_minui, "less", True),
-            (scalar.scalar_maxui, vector.vector_maxui, "greater", True),
+        for scalar_op, vector_op, operation in (
+            (scalar.scalar_minsi, vector.vector_minsi, "minsi"),
+            (scalar.scalar_maxsi, vector.vector_maxsi, "maxsi"),
+            (scalar.scalar_minui, vector.vector_minui, "minui"),
+            (scalar.scalar_maxui, vector.vector_maxui, "maxui"),
         )
     )
 

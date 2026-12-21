@@ -77,14 +77,15 @@ static inline bool loom_vector_packet_requires_register_snapshot(
          !loom_vector_packet_private_staging_allowed(policy);
 }
 
-// A single snapshot can feed every occurrence of a repeated operand.
-// Multiple snapshots that already fill the bank leave no scratch registers
-// for the computation. Prefer capturing the output of each packet instead.
-static inline bool loom_vector_packet_inputs_fill_registers(
+// Count distinct snapshots. A repeated operand shares one and a plain copy
+// needs no separate result. Competing snapshots that fill the bank leave
+// no scratch registers for the computation.
+static inline bool loom_vector_packet_snapshots_fill_registers(
     const loom_target_vector_packet_policy_t* policy, uint32_t packet_count,
-    uint32_t load_count) {
-  return policy->packet_register_count && load_count > 1u &&
-         (uint64_t)packet_count * load_count >= policy->packet_register_count;
+    uint32_t snapshot_count) {
+  return policy->packet_register_count && snapshot_count > 1u &&
+         (uint64_t)packet_count * snapshot_count >=
+             policy->packet_register_count;
 }
 
 typedef struct loom_vector_packet_shape_t {

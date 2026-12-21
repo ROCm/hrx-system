@@ -369,7 +369,7 @@ scf_for = Op(
             "unroll_factor",
             INDEX,
             optional=True,
-            doc="Optional SSA unroll factor policy consumed by unroll transforms. The factor bounds body cloning and does not require the loop trip count to be static.",
+            doc="Optional SSA unroll factor. Zero keeps the loop structured and requests that downstream compilers preserve it. One clears the policy. Larger factors bound body cloning without requiring a static trip count.",
         ),
     ],
     attrs=[

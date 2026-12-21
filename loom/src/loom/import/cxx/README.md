@@ -3660,8 +3660,10 @@ before the annotation, and `sizeof` operands remain unevaluated.
 
 Pipeline depth counts original iterations; unrolling follows pipelining.
 `loom::unroll` without arguments requests full unrolling, and schedule ordering
-is `linear`, `interleaved`, or `recurrence`. Unroll factors zero and one and
-pipeline depth one keep that part serial. Negative factors and pipeline depths
+is `linear`, `interleaved`, or `recurrence`. `[[loom::unroll(0)]]` keeps the
+loop structured and requests that downstream compilers preserve it. A factor
+of one leaves the choice to the target, just like omitting the annotation.
+Pipeline depth one keeps the loop serial. Negative factors and pipeline depths
 outside `[1, 65535]` are compilation errors. An annotation on a loop that cannot
 be represented as a nonwrapping counted loop is a source error. The cleaned
 Loom can also use ordinary config values for schedule exploration without

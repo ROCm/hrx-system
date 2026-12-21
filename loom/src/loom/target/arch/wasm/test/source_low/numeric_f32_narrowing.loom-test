@@ -34,14 +34,14 @@ low.func.def target<wasm.core.simd128> abi(wasm_function) @narrow_f32_to_f16(%in
   %29 = i32.const 31744
   %30 = i32.ge_u %28, %29
   %31 = i32.select %29, %28, %30
-  %34 = i32.const 511
-  %35 = i32.and %21, %34
-  %36 = i32.const 32256
-  %37 = i32.or %35, %36
-  %38 = i32.const 2139095040
-  %39 = i32.gt_u %11, %38
-  %40 = i32.select %37, %31, %39
-  %result = i32.or %9, %40
+  %33 = i32.const 511
+  %34 = i32.and %21, %33
+  %35 = i32.const 32256
+  %36 = i32.or %34, %35
+  %37 = i32.const 2139095040
+  %38 = i32.gt_u %11, %37
+  %39 = i32.select %36, %31, %38
+  %result = i32.or %9, %39
   return %result
 }
 
@@ -61,7 +61,7 @@ low.func.def target<wasm.core.simd128> abi(wasm_function) @narrow_f32_to_bf16(%i
   %9 = i32.and %7, %8
   %10 = i32.const 32767
   %11 = i32.add %10, %9
-  %12 = i32.add %5, %11
+  %12 = i32.add %11, %5
   %13 = i32.shr_u %12, %6
   %14 = i32.const 2147483647
   %15 = i32.and %5, %14
@@ -200,7 +200,7 @@ low.func.def target<wasm.core.simd128> abi(wasm_function) @narrow_f32x4_to_bf16(
   %14 = v128.and %12, %13
   %15 = v128.const 140733193420799, 140733193420799
   %16 = i32x4.add %15, %14
-  %17 = i32x4.add %value, %16
+  %17 = i32x4.add %16, %value
   %18 = i32x4.shr_u %17, %11
   %19 = v128.const 9223372034707292159, 9223372034707292159
   %20 = v128.and %value, %19

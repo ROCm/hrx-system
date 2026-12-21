@@ -22,17 +22,17 @@ kernel.def @matrix_silu() {
 low.kernel.def target<spirv.logical.core> abi_layout({signature = (buffer, buffer) -> ()}) workgroup_count(1, 1, 1) @matrix_silu() asm {
   %source = resource<hal_binding> {index = 0, source_type = hal.buffer} : reg<spirv.ptr.storage_buffer>
   %destination = resource<hal_binding> {index = 1, source_type = hal.buffer} : reg<spirv.ptr.storage_buffer>
+  %55 = OpConstant.offset64 16
+  %56 = OpUConvert.offset64.u32 %55
+  %57 = OpConstant.offset64 0
+  %58 = OpPtrAccessChain.storage_buffer.f32.byte_offset %source, %57
+  %matrix = OpCooperativeMatrixLoadKHR.accumulator.f32.16x16.subgroup.storage_buffer %58, %56, 0 : reg<spirv.id : spirv.cooperative_matrix<16x16xf32, subgroup, matrix_accumulator>>
+  %result = OpFunctionCall.cooperative.f32.16x16.accumulator.1 %matrix, @__loom_component_0 : reg<spirv.id : spirv.cooperative_matrix<16x16xf32, subgroup, matrix_accumulator>>
   %61 = OpConstant.offset64 16
   %62 = OpUConvert.offset64.u32 %61
   %63 = OpConstant.offset64 0
-  %64 = OpPtrAccessChain.storage_buffer.f32.byte_offset %source, %63
-  %matrix = OpCooperativeMatrixLoadKHR.accumulator.f32.16x16.subgroup.storage_buffer %64, %62, 0 : reg<spirv.id : spirv.cooperative_matrix<16x16xf32, subgroup, matrix_accumulator>>
-  %result = OpFunctionCall.cooperative.f32.16x16.accumulator.1 %matrix, @__loom_component_0 : reg<spirv.id : spirv.cooperative_matrix<16x16xf32, subgroup, matrix_accumulator>>
-  %67 = OpConstant.offset64 16
-  %68 = OpUConvert.offset64.u32 %67
-  %69 = OpConstant.offset64 0
-  %70 = OpPtrAccessChain.storage_buffer.f32.byte_offset %destination, %69
-  OpCooperativeMatrixStoreKHR.accumulator.f32.16x16.subgroup.storage_buffer %70, %result, %68, 0
+  %64 = OpPtrAccessChain.storage_buffer.f32.byte_offset %destination, %63
+  OpCooperativeMatrixStoreKHR.accumulator.f32.16x16.subgroup.storage_buffer %64, %result, %62, 0
   return
 }
 
@@ -47,19 +47,14 @@ low.func.def pure inline target<spirv.logical.core> @__loom_component_0(%33: reg
   %42 = OpConstant.f32 4286578687
   %43 = OpBitcast.f32.i32 %33
   %44 = OpBitcast.f32.i32 %42
-  %45 = OpBitcast.i32.u32 %43
-  %46 = OpBitcast.i32.u32 %44
-  %47 = OpULessThan.u32 %45, %46
-  %48 = OpSelect %47, %43, %44
-  %49 = OpBitcast.i32.f32 %48
-  %50 = OpFDiv.f32 %49, %41
-  %51 = OpFMul.f32 %50, %37
-  %52 = OpBitcast.f32.i32 %51
-  %54 = OpBitcast.i32.u32 %52
-  %56 = OpULessThan.u32 %54, %45
-  %57 = OpSelect %56, %52, %43
-  %58 = OpBitcast.i32.f32 %57
-  return %58
+  %45 = OpExtInst.GLSL.std.450.UMin.i32 %43, %44
+  %46 = OpBitcast.i32.f32 %45
+  %47 = OpFDiv.f32 %46, %41
+  %48 = OpFMul.f32 %47, %37
+  %49 = OpBitcast.f32.i32 %48
+  %51 = OpExtInst.GLSL.std.450.UMin.i32 %49, %43
+  %52 = OpBitcast.i32.f32 %51
+  return %52
 }
 
 // ====

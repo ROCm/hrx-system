@@ -40,7 +40,7 @@ def _permissions(rule):
     }
 
 
-def test_integer_extrema_keep_order_and_select_the_original_carriers() -> None:
+def test_integer_extrema_interpret_signless_carriers_in_the_selected_order() -> None:
     rules = integer_extrema_rules()
     matrix = {(rule.source_op.name, _pattern(rule)): rule for rule in rules}
     assert len(matrix) == len(rules)
@@ -51,37 +51,27 @@ def test_integer_extrema_keep_order_and_select_the_original_carriers() -> None:
             dialect = "vector" if lanes else "scalar"
             prefix = f"v{lanes}" if lanes > 1 else ""
             carrier = f"{prefix}{element}"
-            for operation, comparison in (
-                ("minsi", "s_less_than"),
-                ("maxsi", "s_greater_than"),
-                ("minui", "u_less_than"),
-                ("maxui", "u_greater_than"),
+            for operation, instruction in (
+                ("minsi", "SMin"),
+                ("maxsi", "SMax"),
+                ("minui", "UMin"),
+                ("maxui", "UMax"),
             ):
                 rule = matrix.pop((f"{dialect}.{operation}", pattern))
                 rule.validate(SPIRV_LOGICAL_CORE_DESCRIPTOR_SET)
-                *views, compare, select = rule.emit
-                inputs = {name: ValueRef.operand(name) for name in ("lhs", "rhs")}
-                ordered = carrier
-                if operation in ("minui", "maxui"):
-                    ordered = f"{prefix}u{width}"
-                    for name, view in zip(inputs, views, strict=True):
-                        assert (
-                            view.descriptor.key
-                            == f"spirv.op_bitcast.{carrier}.{ordered}"
-                        )
-                        assert view.operands == {"input": inputs[name]}
-                        assert compare.operands[name] == view.results["dst"]
-                else:
-                    assert not views
-                    assert compare.operands == inputs
-                assert compare.descriptor.key == f"spirv.op_{comparison}.{ordered}"
-                assert select.descriptor.key == f"spirv.op_select.{carrier}"
-                assert select.operands == {
-                    "condition": compare.results["dst"],
-                    "true_value": inputs["lhs"],
-                    "false_value": inputs["rhs"],
+                (step,) = rule.emit
+                assert (
+                    step.descriptor.key
+                    == f"spirv.op_ext_inst.glsl_std_450.{operation}.{carrier}"
+                )
+                assert (
+                    step.descriptor.mnemonic
+                    == f"OpExtInst.GLSL.std.450.{instruction}.{carrier}"
+                )
+                assert step.operands == {
+                    name: ValueRef.operand(name) for name in ("lhs", "rhs")
                 }
-                assert select.results == {"dst": ValueRef.result("result")}
+                assert step.results == {"dst": ValueRef.result("result")}
                 assert {
                     guard.descriptor.key
                     for guard in rule.guards
