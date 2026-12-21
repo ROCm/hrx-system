@@ -151,6 +151,16 @@ bool loom_aie2p_native_encode_descriptor(
 bool loom_aie2p_native_prepend_records(loom_storage_geometry_t* sequence,
                                        uint32_t count, uint32_t byte_stride);
 
+// Programs an admitted per-descriptor iterator. A fixed origin has no step.
+uint32_t loom_aie2p_native_shim_iterator(uint32_t period, uint32_t word_stride);
+
+// Writes the queued tasks for a finite number of executions starting at the
+// same descriptor. The caller reserves ceil(cycles / repeat_limit) tasks.
+uint32_t loom_aie2p_native_repeat_tasks(
+    const loom_aie2p_native_memory_layout_t* layout,
+    loom_xdna_dma_direction_t direction, uint32_t repeat_limit,
+    uint32_t descriptor, uint32_t cycles, uint32_t* tasks);
+
 // Coalesces an immutable external sequence where native geometry permits it;
 // otherwise retains fixed-address repetition or the short address iterator.
 // The caller has established transport ownership and completion.

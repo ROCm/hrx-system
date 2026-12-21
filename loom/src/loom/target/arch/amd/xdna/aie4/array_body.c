@@ -92,6 +92,29 @@ static iree_status_t loom_aie4_emit_stream(loom_builder_t* builder,
         transfer->location);
   }
   const loom_pipeline_transport_phase_t* phase = stream->phase;
+  if (stream->pieces) {
+    const uint64_t ring[] = {transfer->tile_offset,   phase->piece_count,
+                             phase->transfers,        stream->capacity,
+                             stream->storage->stride, stream->free_lock};
+    IREE_RETURN_IF_ERROR(loom_aie4_emit_instruction(
+        builder, set,
+        ingress ? AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_LOAD_CHAIN
+                : AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_STORE_CHAIN,
+        loom_symbol_ref_null(), IREE_ARRAYSIZE(ring), ring, NULL,
+        transfer->location));
+    for (uint32_t i = 0; i < phase->piece_count; ++i) {
+      const loom_aie4_action_t* piece = loom_aie4_stream_piece(stream, i);
+      const uint64_t values[] = {piece->ordinal, piece->binding_offset,
+                                 piece->length,
+                                 phase[i].byte_stride ? phase[i].period : 1,
+                                 (uint64_t)phase[i].byte_stride};
+      IREE_RETURN_IF_ERROR(loom_aie4_emit_instruction(
+          builder, set, AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_PIECE,
+          loom_symbol_ref_null(), IREE_ARRAYSIZE(values), values,
+          piece->pattern, piece->location));
+    }
+    return iree_ok_status();
+  }
   const bool second =
       stream->partner &&
       stream->partner->transfer.binding_offset < transfer->binding_offset;
@@ -185,9 +208,21 @@ static iree_status_t loom_aie4_emit_stream(loom_builder_t* builder,
     }
     values[count++] = (uint64_t)phase->window->byte_stride;
   }
+  const loom_aie4_binding_pattern_t* pattern = transfer->pattern;
+  loom_aie4_binding_pattern_t interleaved;
+  if (stream->partner && stream->producer_step) {
+    interleaved.field_count = pattern ? pattern->field_count : 0;
+    if (interleaved.field_count) {
+      memcpy(interleaved.fields, pattern->fields,
+             interleaved.field_count * sizeof(*pattern->fields));
+    }
+    interleaved.fields[interleaved.field_count++] =
+        pattern ? pattern->outer_extent : transfer->length / 4;
+    interleaved.fields[interleaved.field_count++] = stream->producer_step;
+    pattern = &interleaved;
+  }
   return loom_aie4_emit_instruction(builder, set, descriptor, program, count,
-                                    values, transfer->pattern,
-                                    transfer->location);
+                                    values, pattern, transfer->location);
 }
 
 iree_status_t loom_aie4_emit_array_body(

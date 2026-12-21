@@ -53,15 +53,23 @@ static_assert(LOOM_AIE4_TASK_QUEUE_DEPTH * LOOM_AIE4_TASK_REPEAT_LIMIT - 1 <=
                   UINT16_MAX,
               "queued repetitions must fit in the endpoint");
 
+// One descriptor's external address walk and relocation.
+typedef struct loom_aie4_shim_piece_t {
+  // Native address dimensions and total physical reach.
+  loom_aie4_shim_task_t shim;
+  // Byte addend of the shim relocation, including for indirect transfers.
+  uint64_t offset;
+  // Bytes contributed by this piece of a chained FIFO record.
+  uint32_t length;
+  // Index of the invocation argument connected to the shim.
+  uint16_t binding;
+} loom_aie4_shim_piece_t;
+
 typedef struct loom_aie4_transfer_t {
   // Sender then receiver, in DMA direction order.
   loom_aie4_endpoint_t endpoints[2];
-  // Binding address generator shared by standalone and FIFO transfers.
-  loom_aie4_shim_task_t shim;
-  // Byte addend of the shim relocation, including for indirect transfers.
-  uint64_t binding_offset;
-  // Index of the invocation argument connected to the shim.
-  uint16_t binding;
+  // First or sole external descriptor. Local links have none.
+  loom_aie4_shim_piece_t origin;
   // Subsequent traversals in this window sharing the local descriptor.
   uint8_t followers;
   // Bytes remaining in this binding traversal.
@@ -87,6 +95,8 @@ typedef struct loom_aie4_relay_t {
 typedef struct loom_aie4_fifo_t {
   // Sender and receiver of one record, in DMA direction order.
   loom_aie4_transfer_t transfer;
+  // Further shim descriptors in the order of their bytes in each record.
+  const loom_aie4_shim_piece_t* pieces;
   // Live column circuit, or NULL for a direct or prepacked stream.
   loom_aie4_relay_t* relay;
   // A device-selected task stream, or NULL for controller-issued DMA.
@@ -189,7 +199,7 @@ iree_status_t loom_aie4_reserve_addresses(loom_aie4_controller_t* job,
 
 // Set the external origin in a prebound descriptor or task writer record.
 void loom_aie4_bind_origin(loom_aie4_controller_t* job, uint32_t offset,
-                           const loom_aie4_transfer_t* transfer,
+                           const loom_aie4_shim_piece_t* origin,
                            const loom_xdna_dma_facts_t* shim);
 
 // Encodes the address walk shared by prebound tasks and ring slots.

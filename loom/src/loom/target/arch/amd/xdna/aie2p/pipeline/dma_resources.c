@@ -359,8 +359,8 @@ iree_status_t loom_aie2p_native_select_task_descriptors(
     loom_aie2p_native_dma_completion_t*** completion_tail, bool* out_valid) {
   *out_valid = false;
   if (autonomous) {
-    // Autonomous repetition admits one source transfer and builds its immutable
-    // ring program through the sequence planner.
+    // Each local credit covers the entire record. A multi-piece shim
+    // repeats a finite descriptor chain in that same order.
     const loom_aie2p_native_transfer_t* transfer = task->first_transfer;
     for (unsigned endpoint = 0; endpoint < 2; ++endpoint) {
       const bool shim = endpoint != 0;
@@ -370,6 +370,25 @@ iree_status_t loom_aie2p_native_select_task_descriptors(
               : LOOM_XDNA_DMA_DIRECTION_STREAM_TO_MEMORY;
       loom_aie2p_native_tile_t* tile =
           shim ? task->path->shim : task->path->local;
+      if (shim && task->transfer_count > 1) {
+        IREE_RETURN_IF_ERROR(loom_aie2p_native_allocate_task_descriptor(
+            context, worker, resource_owner, task, true, descriptor_tail,
+            completion_tail, &task->shim_descriptor));
+        if (!task->shim_descriptor) {
+          return iree_ok_status();
+        }
+        loom_aie2p_native_dma_sequence_t* sequence =
+            &task->shim_descriptor->sequence;
+        const uint32_t cycles = worker->repetition.shim_repetitions;
+        const uint32_t limit = tile->facts->dma.maximum_task_repeat_count;
+        IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+            context->pass->arena, iree_host_size_ceil_div(cycles, limit),
+            sizeof(*sequence->tasks), (void**)&sequence->tasks));
+        sequence->task_count = (uint8_t)loom_aie2p_native_repeat_tasks(
+            NULL, direction, limit, sequence->descriptor, cycles,
+            sequence->tasks);
+        continue;
+      }
       loom_aie2p_native_dma_descriptor_t* descriptor;
       IREE_RETURN_IF_ERROR(iree_arena_allocate(
           context->pass->arena, sizeof(*descriptor), (void**)&descriptor));

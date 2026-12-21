@@ -425,3 +425,104 @@ schedule: blocks=1 loops=0 single_child_choice=yes
 worker 0: transport=borrowed-movement execution_counts=exact batches=0 streams=1
   repetitions=4 sources_stable=no
 worker 1: transport=unproven execution_counts=exact batches=0 streams=0
+
+// ====
+
+// RUN: emit pipeline-transport @intersects phases
+
+// Only the second copy on each side touches the common binding. A scatter
+// can modify a gather source even when the two leading fields are disjoint.
+func.def @read(%x: buffer, %y: buffer, %ring: channel<tile<2xi32>>) {
+  %begin = index.constant 0 : index
+  %end = index.constant 2 : index
+  %step = index.constant 1 : index
+  %stride = index.constant 4 : offset
+  cfg.br ^header(%begin: index)
+^header(%i: index):
+  %more = index.cmp ult, %i, %end : index
+  cfg.cond_br %more, ^body, ^done
+^body:
+  %off = index.scale %i, %stride : index, offset -> offset
+  %a = buffer.view %x[%off] : buffer -> view<1xi32>
+  %b = buffer.view %y[%off] : buffer -> view<1xi32>
+  %write, %slot = channel.reserve %ring : channel<tile<2xi32>> -> (write<tile<2xi32>>, view<2xi32>)
+  %left = view.subview %slot[0] : view<2xi32> -> view<1xi32>
+  %right = view.subview %slot[1] : view<2xi32> -> view<1xi32>
+  %p = kernel.async.copy %a to %left {cache_scope = workgroup, cache_temporal = regular, direction = global_to_workgroup} : view<1xi32> to view<1xi32> -> kernel.async.token
+  %q = kernel.async.copy %b to %right {cache_scope = workgroup, cache_temporal = regular, direction = global_to_workgroup} : view<1xi32> to view<1xi32> -> kernel.async.token
+  %both = kernel.async.group %p, %q : kernel.async.token, kernel.async.token -> kernel.async.group
+  kernel.async.wait %both {newer_groups = 0} : kernel.async.group
+  channel.publish %write : write<tile<2xi32>>
+  %next = index.add %i, %step : index
+  cfg.br ^header(%next: index)
+^done:
+  func.return
+}
+
+func.def @write(%x: buffer, %y: buffer, %ring: channel<tile<2xi32>>) {
+  %begin = index.constant 0 : index
+  %end = index.constant 2 : index
+  %step = index.constant 1 : index
+  %stride = index.constant 4 : offset
+  cfg.br ^header(%begin: index)
+^header(%i: index):
+  %more = index.cmp ult, %i, %end : index
+  cfg.cond_br %more, ^body, ^done
+^body:
+  %off = index.scale %i, %stride : index, offset -> offset
+  %a = buffer.view %x[%off] : buffer -> view<1xi32>
+  %b = buffer.view %y[%off] : buffer -> view<1xi32>
+  %read, %slot = channel.acquire %ring : channel<tile<2xi32>> -> (read<tile<2xi32>>, view<2xi32>)
+  %left = view.subview %slot[0] : view<2xi32> -> view<1xi32>
+  %right = view.subview %slot[1] : view<2xi32> -> view<1xi32>
+  %p = kernel.async.copy %left to %a {cache_scope = workgroup, cache_temporal = regular, direction = workgroup_to_global} : view<1xi32> to view<1xi32> -> kernel.async.token
+  %q = kernel.async.copy %right to %b {cache_scope = workgroup, cache_temporal = regular, direction = workgroup_to_global} : view<1xi32> to view<1xi32> -> kernel.async.token
+  %both = kernel.async.group %p, %q : kernel.async.token, kernel.async.token -> kernel.async.group
+  kernel.async.wait %both {newer_groups = 0} : kernel.async.group
+  channel.release %read : read<tile<2xi32>>
+  %next = index.add %i, %step : index
+  cfg.br ^header(%next: index)
+^done:
+  func.return
+}
+
+pipeline.def<kernel> public @intersects() run(%input: buffer, %output: buffer, %state: buffer, %storage: buffer) {
+  %a, %b, %s, %t = buffer.assume.noalias %input, %output, %state, %storage : buffer, buffer, buffer, buffer
+  %x = buffer.assume.memory_space<global> %a : buffer
+  %y = buffer.assume.memory_space<global> %b : buffer
+  %shared = buffer.assume.memory_space<global> %s : buffer
+  %local = buffer.assume.memory_space<workgroup> %t : buffer
+  %origin = index.constant 0 : offset
+  %capacity = index.constant 1 : index
+  %slots = buffer.view %local[%origin] : buffer -> view<1x2xi32>
+  %ring = channel.bind<fifo> %slots, %capacity : view<1x2xi32>, index -> channel<tile<2xi32>>
+  pipeline.strand workers([0], [1], [1]) {
+    func.call @read(%x, %shared, %ring) : (buffer, buffer, channel<tile<2xi32>>)
+  }
+  pipeline.strand workers([1], [1], [1]) {
+    func.call @write(%y, %shared, %ring) : (buffer, buffer, channel<tile<2xi32>>)
+  }
+}
+
+// ----
+worker 0: transport=borrowed-movement execution_counts=exact batches=0 streams=1
+  repetitions=2 sources_stable=no
+  sequence: sites=5 repetitions=2
+  input: source=storage admissions=1 phases=1
+    phase 0: scope=0 transfers=2 period=2 source_offset=0 source_stride=4 destination_offset=0
+    loop 0: iterations=2 parent=none
+    channel.reserve: executions=2 scope=0
+    kernel.async.copy: executions=2 scope=0
+    kernel.async.copy: executions=2 scope=0
+    kernel.async.wait: executions=2 scope=0
+    channel.publish: executions=2 scope=0
+worker 1: transport=borrowed-movement execution_counts=exact batches=0 streams=1
+  repetitions=2 sources_stable=no
+  sequence: sites=5 repetitions=2
+  output: transfers=2 period=2 source_offset=0 destination_offset=0 destination_stride=4 exclusive=no
+    loop 0: iterations=2 parent=none
+    channel.acquire: executions=2 scope=0
+    kernel.async.copy: executions=2 scope=0
+    kernel.async.copy: executions=2 scope=0
+    kernel.async.wait: executions=2 scope=0
+    channel.release: executions=2 scope=0

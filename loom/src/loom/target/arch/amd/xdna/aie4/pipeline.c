@@ -604,17 +604,53 @@ static iree_status_t loom_aie4_select_stream(
     const loom_pipeline_transport_phase_t* phase, iree_host_size_t index,
     bool* out_valid) {
   *out_valid = false;
-  if (!phase || worker->channel_repeat || phase->capture_count ||
-      !phase->transfer->request.transferred_byte_count ||
-      phase->byte_stride < 0 || phase->byte_stride > UINT32_MAX ||
-      (phase->byte_stride && phase->period > UINT32_MAX)) {
+  const iree_string_view_t required = IREE_SV(
+      "one finite, independently repeated FIFO transfer with a "
+      "static binding progression");
+  if (!phase || worker->channel_repeat) {
+    return loom_xdna_worker_reject(pipeline->pass, worker->source->declaration,
+                                   required);
+  }
+  if (phase->piece_count > LOOM_AIE4_SHIM_POOL_SLOTS) {
     return loom_xdna_worker_reject(
         pipeline->pass, worker->source->declaration,
-        IREE_SV("one finite, independently repeated FIFO transfer with a "
-                "static binding progression"));
+        IREE_SV("one shim descriptor per piece of a FIFO record"));
+  }
+  loom_aie4_channel_t* channel = &pipeline->channels[index];
+  loom_aie4_action_t transfer, *pieces = NULL;
+  if (phase->piece_count > 1) {
+    IREE_RETURN_IF_ERROR(
+        iree_arena_allocate_array(pipeline->pass->arena, phase->piece_count - 1,
+                                  sizeof(*pieces), (void**)&pieces));
+  }
+  int64_t end = phase->record_byte_offset;
+  for (uint32_t i = 0; i < phase->piece_count; ++i) {
+    const loom_pipeline_transport_phase_t* part = &phase[i];
+    const loom_movement_request_t* movement = &part->transfer->request;
+    if (part->capture_count || !movement->transferred_byte_count ||
+        part->byte_stride < 0 || part->byte_stride > UINT32_MAX ||
+        (part->byte_stride && part->period > UINT32_MAX) ||
+        (pieces && part->window)) {
+      return loom_xdna_worker_reject(pipeline->pass,
+                                     worker->source->declaration, required);
+    }
+    if (part->record_byte_offset != end) {
+      return loom_xdna_worker_reject(
+          pipeline->pass, movement->op,
+          IREE_SV("adjacent pieces in FIFO record order"));
+    }
+    bool valid;
+    IREE_RETURN_IF_ERROR(loom_aie4_project_copy(
+        pipeline, module, source, worker, movement, part->base_byte_offset,
+        part->byte_stride ? (uint32_t)part->period : 1u,
+        (uint32_t)part->byte_stride, part->window, end, channel->storage, 0,
+        i ? &pieces[i - 1] : &transfer, &valid));
+    if (!valid) {
+      return iree_ok_status();
+    }
+    end += movement->transferred_byte_count;
   }
   const loom_movement_request_t* copy = &phase->transfer->request;
-  loom_aie4_channel_t* channel = &pipeline->channels[index];
   const loom_pipeline_transport_batch_t* batch =
       channel->reader ? channel->reader->transport.batches : NULL;
   const iree_host_size_t activation = loom_aie4_schedule_activation(
@@ -638,24 +674,16 @@ static iree_status_t loom_aie4_select_stream(
                         batch->records->admissions
               : channel->reader == worker;
     if (!matched || channel->writer || !worker->transport.sources_stable ||
-        phase->record_byte_offset ||
-        copy->transferred_byte_count != channel->storage.length) {
+        phase->record_byte_offset || end != channel->storage.length) {
       return loom_xdna_worker_reject(
           pipeline->pass, copy->op,
           IREE_SV(
               "one stable input supplying every complete forwarded record"));
     }
   }
-  loom_aie4_action_t transfer;
-  IREE_RETURN_IF_ERROR(loom_aie4_project_copy(
-      pipeline, module, source, worker, copy, phase->base_byte_offset,
-      phase->byte_stride ? (uint32_t)phase->period : 1u,
-      (uint32_t)phase->byte_stride, phase->window, phase->record_byte_offset,
-      channel->storage, 0, &transfer, out_valid));
-  if (!*out_valid) {
-    return iree_ok_status();
-  }
+  *out_valid = true;
   loom_aie4_stream_t stream = {.transfer = transfer,
+                               .pieces = pieces,
                                .phase = phase,
                                .via_offset = UINT32_MAX,
                                .peer = UINT8_MAX};
@@ -744,9 +772,10 @@ static iree_status_t loom_aie4_select_stream(
   // A column holds one packed selection. A live row traversal packs the
   // same prefix of every row. Independent selectors stay on the shim.
   const bool stageable =
-      !indexed ||
-      (stream.index->slots == 1 && (!phase->window || indexed->limit.width) &&
-       (!phase->byte_stride || phase->byte_stride == transfer.length));
+      !pieces &&
+      (!indexed ||
+       (stream.index->slots == 1 && (!phase->window || indexed->limit.width) &&
+        (!phase->byte_stride || phase->byte_stride == transfer.length)));
   if (transfer.descriptor == AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_DMA_LOAD) {
     if (stageable && worker->transport.sources_stable) {
       stream.binding_policy =

@@ -1,0 +1,118 @@
+// One core exchanges two-slot records with both DMA endpoints. Each input
+// combines a pitched tile, an advancing row, and a fixed four-word suffix.
+// Each output splits across two bindings with different physical row pitches.
+pipeline.def<kernel> public retain @exchange() run(%x: buffer, %y: buffer, %p: buffer, %q: buffer) {
+  %a, %b, %c, %d = buffer.assume.noalias %x, %y, %p, %q : buffer, buffer, buffer, buffer
+  %columns, %rows, %left, %right = buffer.assume.alignment %a, %b, %c, %d {minimum_alignment = 64} : buffer, buffer, buffer, buffer
+  %pool = pipeline.memory<workgroup>[0, 2] : pool
+  %bytes = index.constant 128 : offset
+  %origin = index.constant 0 : offset
+  %suffix = index.constant 16 : offset
+  %matrix = index.constant 80 : offset
+  %line = index.constant 32 : offset
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %depth = index.constant 2 : index
+  %end = index.constant 64 : index
+  %input_storage = buffer.alloca<workgroup> pool(%pool) align(64) %bytes : buffer
+  %output_storage = buffer.alloca<workgroup> pool(%pool) align(64) %bytes : buffer
+  %in = buffer.view %input_storage[%origin] : buffer -> view<2x16xi32>
+  %out = buffer.view %output_storage[%origin] : buffer -> view<2x16xi32>
+  %inputs = channel.bind<fifo> %in, %depth : view<2x16xi32>, index -> channel<tile<16xi32>>
+  %outputs = channel.bind<fifo> %out, %depth : view<2x16xi32>, index -> channel<tile<16xi32>>
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+    scf.for %i = [%begin to %end step %step] {
+      %m = index.scale %i, %matrix : index, offset -> offset
+      %l = index.scale %i, %line : index, offset -> offset
+      %tile = buffer.view %columns[%m] : buffer -> view<2x4xi32, #encoding.layout.strided<strides=[10, 1]>>
+      %row = buffer.view %rows[%l] : buffer -> view<4xi32>
+      %constant = buffer.view %rows[%suffix] : buffer -> view<4xi32>
+      %write, %record = channel.reserve %inputs : channel<tile<16xi32>> -> (write<tile<16xi32>>, view<16xi32>)
+      %flat = view.subview %record[0] : view<16xi32> -> view<8xi32>
+      %head = view.bitcast %flat : view<8xi32> -> view<2x4xi32>
+      %middle = view.subview %record[8] : view<16xi32> -> view<4xi32>
+      %tail = view.subview %record[12] : view<16xi32> -> view<4xi32>
+      %x0 = kernel.async.copy %tile to %head {cache_scope = workgroup, cache_temporal = regular, direction = global_to_workgroup} : view<2x4xi32, #encoding.layout.strided<strides=[10, 1]>> to view<2x4xi32> -> kernel.async.token
+      %first = kernel.async.group %x0 : kernel.async.token -> kernel.async.group
+      kernel.async.wait %first {newer_groups = 0} : kernel.async.group
+      %x1 = kernel.async.copy %row to %middle {cache_scope = workgroup, cache_temporal = regular, direction = global_to_workgroup} : view<4xi32> to view<4xi32> -> kernel.async.token
+      %second = kernel.async.group %x1 : kernel.async.token -> kernel.async.group
+      kernel.async.wait %second {newer_groups = 0} : kernel.async.group
+      %x2 = kernel.async.copy %constant to %tail {cache_scope = workgroup, cache_temporal = regular, direction = global_to_workgroup} : view<4xi32> to view<4xi32> -> kernel.async.token
+      %last = kernel.async.group %x2 : kernel.async.token -> kernel.async.group
+      kernel.async.wait %last {newer_groups = 0} : kernel.async.group
+      channel.publish %write : write<tile<16xi32>>
+    }
+  }
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+    scf.for %i = [%begin to %end step %step] {
+      %r, %source = channel.acquire %inputs : channel<tile<16xi32>> -> (read<tile<16xi32>>, view<16xi32>)
+      %words = vector.load %source[0] : view<16xi32> -> vector<16xi32>
+      %twice = vector.addi %words, %words : vector<16xi32>
+      channel.release %r : read<tile<16xi32>>
+      %w, %dest = channel.reserve %outputs : channel<tile<16xi32>> -> (write<tile<16xi32>>, view<16xi32>)
+      vector.store %twice, %dest[0] : vector<16xi32>, view<16xi32>
+      channel.publish %w : write<tile<16xi32>>
+    }
+  }
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+    scf.for %i = [%begin to %end step %step] {
+      %l = index.scale %i, %line : index, offset -> offset
+      %m = index.scale %i, %matrix : index, offset -> offset
+      %row = buffer.view %left[%l] : buffer -> view<8xi32>
+      %tile = buffer.view %right[%m] : buffer -> view<2x4xi32, #encoding.layout.strided<strides=[12, 1]>>
+      %read, %record = channel.acquire %outputs : channel<tile<16xi32>> -> (read<tile<16xi32>>, view<16xi32>)
+      %head = view.subview %record[0] : view<16xi32> -> view<8xi32>
+      %flat = view.subview %record[8] : view<16xi32> -> view<8xi32>
+      %tail = view.bitcast %flat : view<8xi32> -> view<2x4xi32>
+      %y0 = kernel.async.copy %head to %row {cache_scope = workgroup, cache_temporal = regular, direction = workgroup_to_global} : view<8xi32> to view<8xi32> -> kernel.async.token
+      %y1 = kernel.async.copy %tail to %tile {cache_scope = workgroup, cache_temporal = regular, direction = workgroup_to_global} : view<2x4xi32> to view<2x4xi32, #encoding.layout.strided<strides=[12, 1]>> -> kernel.async.token
+      %both = kernel.async.group %y0, %y1 : kernel.async.token, kernel.async.token -> kernel.async.group
+      kernel.async.wait %both {newer_groups = 0} : kernel.async.group
+      channel.release %read : read<tile<16xi32>>
+    }
+  }
+}
+
+func.def @expected(%x: buffer, %y: buffer, %p: buffer, %q: buffer) {
+  %origin = index.constant 0 : offset
+  %a = buffer.view %x[%origin] : buffer -> view<64x2x10xi32>
+  %b = buffer.view %y[%origin] : buffer -> view<64x2x4xi32>
+  %c = buffer.view %p[%origin] : buffer -> view<64x2x4xi32>
+  %d = buffer.view %q[%origin] : buffer -> view<64x5x4xi32>
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %width = index.constant 4 : index
+  %end = index.constant 64 : index
+  scf.for %i = [%begin to %end step %step] {
+    scf.for %j = [%begin to %width step %step] {
+      %a0 = view.load %a[%i, 0, %j] : view<64x2x10xi32> -> i32
+      %a1 = view.load %a[%i, 1, %j] : view<64x2x10xi32> -> i32
+      %b0 = view.load %b[%i, 0, %j] : view<64x2x4xi32> -> i32
+      %b1 = view.load %b[0, 1, %j] : view<64x2x4xi32> -> i32
+      %c0 = scalar.addi %a0, %a0 : i32
+      %c1 = scalar.addi %a1, %a1 : i32
+      %d0 = scalar.addi %b0, %b0 : i32
+      %d1 = scalar.addi %b1, %b1 : i32
+      view.store %c0, %c[%i, 0, %j] : i32, view<64x2x4xi32>
+      view.store %c1, %c[%i, 1, %j] : i32, view<64x2x4xi32>
+      view.store %d0, %d[%i, 0, %j] : i32, view<64x5x4xi32>
+      view.store %d1, %d[%i, 3, %j] : i32, view<64x5x4xi32>
+    }
+  }
+  func.return
+}
+
+check.scenario @fields_in_shared_slots {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %x = check.generate.iota offset(1) step(1) : tensor<1280xi32>
+    %y = check.generate.iota offset(2000) step(1) : tensor<512xi32>
+    %p = check.generate.iota offset(3000) step(1) : tensor<512xi32>
+    %q = check.generate.iota offset(4000) step(1) : tensor<1280xi32>
+    check.compare<@exchange, @expected>(%x, %y, %p, %q) : (tensor<1280xi32>, tensor<512xi32>, tensor<512xi32>, tensor<1280xi32>) -> () {
+      check.expect.bitwise actual(%p) expected(%p) : tensor<512xi32>
+      check.expect.bitwise actual(%q) expected(%q) : tensor<1280xi32>
+    }
+  }
+  check.return
+}

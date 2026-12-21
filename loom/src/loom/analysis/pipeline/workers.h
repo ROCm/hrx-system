@@ -166,9 +166,9 @@ typedef struct loom_pipeline_transport_window_t {
   int64_t byte_stride;
 } loom_pipeline_transport_window_t;
 
-// Each transfer borrows one record at a fixed projection. The other endpoint
-// traverses an enclosing allocation or a longer-lived record. The admission
-// determines the copy direction. Loop scopes preserve repeated phase order.
+// One projection of a borrowed record. The other endpoint traverses an
+// enclosing allocation or longer-lived record. A single admission may own
+// several ordered copies, with independent addresses and one completion.
 typedef struct loom_pipeline_transport_phase_t {
   // Destination reservation or source acquisition for each transfer.
   const loom_channel_plan_action_t* admission;
@@ -196,6 +196,9 @@ typedef struct loom_pipeline_transport_phase_t {
   int64_t record_byte_offset;
   // Innermost natural loop containing this phase, or LOOP_NEST_NONE.
   uint16_t scope;
+  // Length of the slice of projections sharing this admission, in copy
+  // order. Only a single-phase transport can own trailing projections.
+  uint32_t piece_count;
 } loom_pipeline_transport_phase_t;
 
 // A field of a scalar or regularly spaced entries in one borrowed record.
@@ -285,9 +288,8 @@ typedef struct loom_pipeline_transport_t {
   // Complete borrowed-input lifetime and address proof, or NULL when the
   // sequence needs more general instruction execution. Borrowed from arena.
   const loom_pipeline_transport_input_t* input;
-  // One acquire/copy/wait/release phase to an enclosing destination, visited
-  // once or repeatedly. A selected output borrows the indexed phase and
-  // carries its displacement through the destination exclusivity proof.
+  // One independently acquired record, split among one or more destinations
+  // in transfer order. A selected output borrows the indexed phase.
   const loom_pipeline_transport_phase_t* output;
   // Source-record cohorts whose complete ownership is transferred through
   // channel.copy. Empty for ordinary instruction-executing channel use.
@@ -332,7 +334,7 @@ typedef struct loom_pipeline_transport_t {
   bool batches_in_order;
 } loom_pipeline_transport_t;
 
-// One independently advancing FIFO endpoint and an enclosing memory view.
+// One independently advancing FIFO endpoint and its enclosing memory views.
 // Retained source records and ordered phases have a wider ownership interval.
 static inline const loom_pipeline_transport_phase_t*
 loom_pipeline_transport_single_phase(

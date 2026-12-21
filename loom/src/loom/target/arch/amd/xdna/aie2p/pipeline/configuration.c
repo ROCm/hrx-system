@@ -396,9 +396,11 @@ static iree_status_t loom_aie2p_native_config_bind_address(
   }
   const loom_symbolic_expr_t* offset =
       &transfer->external_view->begin_byte_offset;
-  const uint64_t begin = worker->repetition.count
-                             ? worker->repetition.external_byte_offset
-                             : offset->constant;
+  const uint64_t begin =
+      worker->repetition.phase
+          ? worker->repetition.phase[transfer->descriptor_ordinal]
+                .base_byte_offset
+          : offset->constant;
   loom_value_id_t range[] = {config->bindings[transfer->binding],
                              LOOM_VALUE_ID_INVALID, LOOM_VALUE_ID_INVALID};
   IREE_RETURN_IF_ERROR(
@@ -419,11 +421,11 @@ static iree_status_t loom_aie2p_native_config_bind_address(
   // with the same binding and offset.
   // Dynamic offsets load a relocated base through the worker's aperture;
   // configuration writes use the memory owner's allocation address space.
-  const bool autonomous = worker->execution == LOOM_AIE2P_NATIVE_EXECUTION_DMA;
-  const uint16_t first_descriptor =
-      autonomous ? 0 : (uint16_t)transfer->descriptor_ordinal;
+  const uint16_t first_descriptor = (uint16_t)transfer->descriptor_ordinal;
   const uint16_t descriptor_count =
-      autonomous ? transfer->shim_descriptor->sequence.descriptor_count : 1;
+      worker->repetition.phase && worker->repetition.phase->piece_count == 1
+          ? transfer->shim_descriptor->sequence.descriptor_count
+          : 1;
   for (uint16_t j = first_descriptor; j < first_descriptor + descriptor_count;
        ++j) {
     const uint16_t descriptor =
@@ -457,7 +459,8 @@ static iree_status_t loom_aie2p_native_config_bind_transfer(
   }
   IREE_RETURN_IF_ERROR(
       loom_aie2p_native_config_bind_address(config, worker, transfer));
-  if (transfer->local_descriptor->sequence.rewind_iteration) {
+  if (!transfer->descriptor_ordinal &&
+      transfer->local_descriptor->sequence.rewind_iteration) {
     // The descriptor advances its iteration when loaded. All publications
     // were consumed before the previous invocation returned, so its final
     // advancement is complete. Restore slot zero when the bounded repeat
