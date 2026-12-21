@@ -63,6 +63,10 @@ typedef struct loom_serve_text_epoch_row_t {
   iree_host_size_t position;
   // Selected but unconsumed anchor for a decode row.
   int32_t token;
+  // True when this request uses per-step token masking.
+  bool constrained;
+  // Active host bitmask for the selected emission step, or NULL if unmasked.
+  const uint32_t* token_mask;
 } loom_serve_text_epoch_row_t;
 
 // Immutable publication-group admission produced before scheduling policy
@@ -132,6 +136,8 @@ typedef struct loom_serve_text_epoch_t {
   uint32_t* output_limits;
   // Original input phase, independent of length-one span shape.
   bool* prefill;
+  // Set by epoch_prepare if a constrained selecting span lacks token_mask.
+  bool invalid_unmasked_constraint;
   // Submission-only storage reused after the native model captures a plan.
   struct {
     // Compact participant snapshots filled by the service before planning.

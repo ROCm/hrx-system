@@ -418,6 +418,7 @@ static void loom_serve_text_prepare_ready(loom_serve_text_service_t* service,
     // ordinary decode avoids writing speculative KV beyond allocated capacity.
     const iree_host_size_t width = service->scheduling.draft_depth + 1;
     const bool verify =
+        session->request.chat.grammar == NULL &&
         service->scheduling.draft_depth &&
         session->request.chat.max_tokens - session->request.output_count > 1 &&
         !loom_serve_text_row_is_eos(session->row) &&
@@ -493,19 +494,30 @@ static bool loom_serve_text_prepare_epoch_rows(
   bool has_prefill = false;
   for (iree_host_size_t i = 0; i < count; ++i) {
     const iree_host_size_t row = scheduled[i].row_index;
-    const loom_serve_text_session_t* session = service->sessions[row];
+    loom_serve_text_session_t* session = service->sessions[row];
     const bool prefill =
         session->request.phase == LOOM_SERVE_TEXT_REQUEST_PREFILL;
     has_prefill |= prefill;
     const int32_t* tokens =
         iree_vm_buffer_const_data(session->request.input.storage);
+    const iree_host_size_t remaining_input =
+        prefill ? session->request.input.count - session->request.input.offset
+                : 0;
+    const bool constrained = session->request.chat.grammar != NULL;
+    const iree_host_size_t max_first_tokens =
+        service->scheduling.chunk_size
+            ? iree_min(service->scheduling.chunk_size,
+                       service->scheduling.token_capacity)
+            : service->scheduling.token_capacity;
+    const bool needs_mask =
+        constrained &&
+        service->scheduling.model_mode == LOOM_SERVE_TEXT_MODE_GENERATE &&
+        (!prefill || remaining_input <= max_first_tokens);
     rows[i] = (loom_serve_text_epoch_row_t){
         .input_tokens = prefill ? tokens + session->request.input.origin +
                                       session->request.input.offset
                                 : NULL,
-        .input_count = prefill ? session->request.input.count -
-                                     session->request.input.offset
-                               : 0,
+        .input_count = remaining_input,
         .input_offset =
             session->request.input.origin + session->request.input.offset,
         .media = prefill ? loom_serve_text_media_request_input(
@@ -515,6 +527,10 @@ static bool loom_serve_text_prepare_epoch_rows(
             session->request.chat.max_tokens - session->request.output_count,
         .position = loom_serve_text_row_position(session->row),
         .token = prefill ? 0 : loom_serve_text_row_token(session->row),
+        .constrained = constrained,
+        .token_mask = needs_mask ? loom_serve_text_grammar_compute_mask(
+                                       session->request.chat.grammar)
+                                 : NULL,
     };
   }
   return has_prefill;

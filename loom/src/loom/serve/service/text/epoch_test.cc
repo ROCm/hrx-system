@@ -840,6 +840,110 @@ TEST(TextEpochTest, PublicationAdmissionPreservesWideAndBoundsEveryLimit) {
   EXPECT_TRUE(saw_wide_only_phase_transition);
 }
 
+TEST(TextEpochTest,
+     ConstrainedDecodeAndFinalPrefillExcludeContinuationKeepPeers) {
+  const loom_serve_text_epoch_options_t options = {
+      .context_capacity = 64,
+      .chunk_size = 8,
+      .continuation_epochs = 2,
+      .draft_depth = 3,
+      .token_capacity = 16,
+      .span_capacity = 4,
+  };
+  const int32_t tokens[] = {10, 11, 12, 13};
+  const uint32_t mask_a = 1u;
+  const uint32_t mask_b = 2u;
+  loom_serve_text_epoch_row_t rows[3] = {};
+  // Row 0: constrained decode row (remains at {1,1}, never continues).
+  rows[0] = {.output_count = 8,
+             .position = 12,
+             .token = 20,
+             .constrained = true,
+             .token_mask = &mask_a};
+  // Row 1: unconstrained speculative decode row (continues at {4,4}).
+  rows[1] = {.output_count = 8, .position = 12, .token = 21};
+  // Row 2: constrained final prefill chunk (input_count <= chunk_size): masks
+  // on first epoch, excluded from unmasked continuation!
+  rows[2] = {.input_tokens = tokens,
+             .input_count = 4,
+             .output_count = 8,
+             .position = 4,
+             .constrained = true,
+             .token_mask = &mask_b};
+  const loom_serve_packed_span_t scheduled[] = {{0, 1}, {1, 4}, {2, 4}};
+  const loom_serve_packing_plan_t plan = {
+      .span_count = 3,
+      .token_count = 9,
+      .next_row = 1,
+      .next_span = 0,
+  };
+  Epoch epoch(3);
+  loom_serve_text_continuation_t next;
+  loom_serve_text_epoch_prepare(&options, rows, 4, &plan, scheduled, &epoch,
+                                &next);
+  EXPECT_EQ(epoch.spans[0].flags, kSelect);
+  EXPECT_EQ(epoch.spans[0].token_mask, &mask_a);
+  EXPECT_EQ(epoch.spans[1].flags, kSelect | kPropose);
+  EXPECT_EQ(epoch.spans[1].token_mask, nullptr);
+  EXPECT_EQ(epoch.spans[2].flags, kSelect);
+  EXPECT_EQ(epoch.spans[2].token_mask, &mask_b);
+
+  ASSERT_EQ(next.span_count, 1u);
+  EXPECT_EQ(next.spans[0].row_index, 1u);
+  EXPECT_EQ(next.spans[0].flags, kSelect | kPropose);
+  EXPECT_EQ(next.spans[0].token_mask, nullptr);
+}
+
+TEST(TextEpochTest, ConstrainedPrefillAllowsIntermediateContinuationNotFinal) {
+  const loom_serve_text_epoch_options_t options = {
+      .context_capacity = 64,
+      .chunk_size = 4,
+      .continuation_epochs = 2,
+      .draft_depth = 3,
+      .token_capacity = 16,
+      .span_capacity = 4,
+  };
+  std::vector<int32_t> tokens(12, 7);
+  const uint32_t mask_should_not_attach = 1u;
+  // Remaining after first 4-token chunk is 8 > chunk_size(4) -> intermediate
+  // unmasked prefill continuation IS allowed (SELECT = 0)!
+  loom_serve_text_epoch_row_t intermediate_row = {
+      .input_tokens = tokens.data(),
+      .input_count = 12,
+      .output_count = 5,
+      .position = 0,
+      .constrained = true,
+      .token_mask = nullptr,
+  };
+  const loom_serve_packed_span_t sched_inter[] = {{0, 4}, {1, 1}};
+  loom_serve_text_epoch_row_t both[2] = {
+      intermediate_row, {.output_count = 5, .position = 10, .token = 9}};
+  const loom_serve_packing_plan_t plan = {
+      .span_count = 2, .token_count = 5, .next_row = 0, .next_span = 0};
+  Epoch epoch(2);
+  loom_serve_text_continuation_t next;
+  loom_serve_text_epoch_prepare(&options, both, 2, &plan, sched_inter, &epoch,
+                                &next);
+  EXPECT_EQ(epoch.spans[0].flags, 0u);
+  EXPECT_EQ(epoch.spans[0].token_mask, nullptr);
+  ASSERT_EQ(next.span_count, 2u);
+  EXPECT_EQ(next.spans[0].row_index, 0u);
+  EXPECT_EQ(next.spans[0].token_count, 4u);
+  EXPECT_EQ(next.spans[0].flags, 0u);  // SELECT = 0 intermediate chunk!
+  EXPECT_EQ(next.spans[0].token_mask, nullptr);
+
+  // When remaining after chunk is <= chunk_size (8 - 4 == 4), continuation MUST
+  // NOT schedule the final SELECT=1 chunk without a mask!
+  both[0].input_count = 8;
+  both[0].token_mask = &mask_should_not_attach;
+  loom_serve_text_epoch_prepare(&options, both, 2, &plan, sched_inter, &epoch,
+                                &next);
+  EXPECT_EQ(epoch.spans[0].flags, 0u);
+  EXPECT_EQ(epoch.spans[0].token_mask, nullptr);
+  ASSERT_EQ(next.span_count, 1u);
+  EXPECT_EQ(next.spans[0].row_index, 1u);  // Only peer row continues!
+}
+
 TEST(TextEpochTest, ReducedPublicationPreservesMediaAcrossBothEpochs) {
   const loom_serve_text_epoch_options_t options = {
       .model_mode = LOOM_SERVE_TEXT_MODE_GENERATE,
@@ -878,6 +982,119 @@ TEST(TextEpochTest, ReducedPublicationPreservesMediaAcrossBothEpochs) {
   EXPECT_EQ(continuation.spans[0].media, &media);
   EXPECT_EQ(continuation.spans[0].token_ids, tokens + 1);
   EXPECT_EQ(continuation.spans[0].input_offset, 8u);
+}
+
+TEST(TextEpochTest, ConstrainedSelectingSpanWithoutMaskFailsClosedAtSubmit) {
+  const loom_serve_text_epoch_options_t options = {
+      .model_mode = LOOM_SERVE_TEXT_MODE_GENERATE,
+      .context_capacity = 64,
+      .chunk_size = 8,
+      .continuation_epochs = 1,
+      .schedule_mode = LOOM_SERVICE_TEXT_SCHEDULE_PACKED,
+      .token_capacity = 16,
+      .span_capacity = 4,
+  };
+  const int32_t prompt[] = {1, 2};
+  const loom_serve_text_epoch_row_t row = {
+      .input_tokens = prompt,
+      .input_count = 2,
+      .output_count = 4,
+      .position = 0,
+      .constrained = true,
+      .token_mask = nullptr,
+  };
+  const loom_serve_packed_span_t sched[] = {{0, 2}};
+  const loom_serve_packing_plan_t plan = {
+      .span_count = 1, .token_count = 2, .next_row = 0, .next_span = 0};
+  Epoch epoch(1);
+  loom_serve_text_continuation_t next;
+  loom_serve_text_epoch_prepare(&options, &row, 1, &plan, sched, &epoch, &next);
+  EXPECT_TRUE(epoch.invalid_unmasked_constraint);
+  loom_runtime_execution_frontier_t frontier = {};
+  iree_status_t status =
+      loom_serve_text_epoch_submit(nullptr, LOOM_SERVICE_TEXT_SCHEDULE_PACKED,
+                                   &epoch, &next, nullptr, &frontier);
+  EXPECT_EQ(iree_status_code(status), IREE_STATUS_INTERNAL);
+  iree_status_ignore(status);
+}
+
+TEST(TextEpochTest,
+     ConstrainedAdaptiveQuantumPreservesContinuationAndMaskInvariants) {
+  const loom_serve_text_epoch_options_t options = {
+      .model_mode = LOOM_SERVE_TEXT_MODE_GENERATE,
+      .context_capacity = 64,
+      .chunk_size = 4,
+      .continuation_epochs = 2,
+      .draft_depth = 3,
+      .token_capacity = 16,
+      .span_capacity = 4,
+  };
+  const int32_t prompt[16] = {};
+  const uint32_t mask = 0x55u;
+  for (iree_host_size_t input_count : {3u, 4u, 5u, 6u, 7u, 10u}) {
+    for (bool peer_prefill : {false, true}) {
+      SCOPED_TRACE(input_count);
+      SCOPED_TRACE(peer_prefill);
+      const loom_serve_ready_span_t ready[] = {
+          {input_count, 1},
+          {peer_prefill ? 6u : 4u, peer_prefill ? 1u : 4u},
+      };
+      loom_serve_packed_span_t admitted_spans[2];
+      const auto first =
+          loom_serve_admit_spans(2, ready, options.token_capacity,
+                                 options.span_capacity, 0, admitted_spans);
+      ASSERT_EQ(first.span_count, 2u);
+      const loom_serve_text_epoch_row_t rows[] = {
+          {
+              .input_tokens = prompt,
+              .input_count = input_count,
+              .output_count = 8,
+              .position = 0,
+              .constrained = true,
+              .token_mask = input_count <= options.chunk_size ? &mask : nullptr,
+          },
+          {
+              .input_tokens = peer_prefill ? prompt : nullptr,
+              .input_count = peer_prefill ? 6u : 0u,
+              .output_count = 8,
+              .position = peer_prefill ? 0u : 10u,
+              .token = peer_prefill ? 0 : 42,
+          },
+      };
+      Epoch epoch(2);
+      const auto publication = loom_serve_text_epoch_admit(
+          &options, rows, 2, &first, admitted_spans, &epoch);
+      ASSERT_LE(publication.minimum_token_count,
+                publication.maximum_token_count);
+      for (iree_host_size_t limit = publication.minimum_token_count;
+           limit <= publication.maximum_token_count; ++limit) {
+        SCOPED_TRACE(limit);
+        const auto iter_publication = loom_serve_text_epoch_admit(
+            &options, rows, 2, &first, admitted_spans, &epoch);
+        loom_serve_text_continuation_t continuation = {};
+        loom_serve_text_epoch_prepare_publication(
+            &options, rows, 2, &iter_publication, limit, &epoch, &continuation);
+        EXPECT_FALSE(epoch.invalid_unmasked_constraint);
+        EXPECT_EQ(epoch.input_count + epoch.continuation_token_count, limit);
+        for (iree_host_size_t i = 0; i < epoch.count; ++i) {
+          const auto& span = epoch.spans[i];
+          const bool selecting = (span.flags & kSelect) != 0;
+          if (span.row_index == 0 && selecting) {
+            EXPECT_EQ(span.token_mask, &mask);
+          } else {
+            EXPECT_EQ(span.token_mask, nullptr);
+          }
+        }
+        for (iree_host_size_t i = 0; i < continuation.span_count; ++i) {
+          const auto& span = continuation.spans[i];
+          EXPECT_EQ(span.token_mask, nullptr);
+          if (span.row_index == 0) {
+            EXPECT_EQ(span.flags & (kSelect | kPropose), 0u);
+          }
+        }
+      }
+    }
+  }
 }
 
 }  // namespace

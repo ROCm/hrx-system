@@ -548,6 +548,73 @@ iree_string_view_t iree_tokenizer_model_type_name(
   return tokenizer->model->type_name;
 }
 
+static bool iree_tokenizer_has_exact_predecoded(
+    const iree_tokenizer_t* tokenizer) {
+  const iree_tokenizer_pre_decoded_t* pre_decoded = &tokenizer->pre_decoded;
+  // Exclude tokenizers with post-decode transforms, first-only raw forms
+  // (has_raw without raw_bitmap), or position-sensitive ByteLevel raw paths.
+  return pre_decoded->slab != NULL && tokenizer->decode_transform == NULL &&
+         !(pre_decoded->has_raw && pre_decoded->raw_bitmap == NULL) &&
+         !(pre_decoded->first_tokens != NULL && pre_decoded->is_byte_level &&
+           pre_decoded->has_raw);
+}
+
+void iree_tokenizer_query_vocab_table(
+    const iree_tokenizer_t* tokenizer,
+    iree_tokenizer_vocab_table_view_t* out_view) {
+  if (!out_view) {
+    return;
+  }
+  memset(out_view, 0, sizeof(*out_view));
+  if (!tokenizer) {
+    return;
+  }
+  out_view->vocab = tokenizer->vocab;
+  out_view->vocab_capacity =
+      tokenizer->vocab ? iree_tokenizer_vocab_capacity(tokenizer->vocab) : 0;
+  if (!iree_tokenizer_has_exact_predecoded(tokenizer)) {
+    return;
+  }
+  const iree_tokenizer_pre_decoded_t* pre_decoded = &tokenizer->pre_decoded;
+  out_view->exact_predecoded = true;
+  out_view->position_sensitive = pre_decoded->first_tokens != NULL;
+  out_view->needs_byte_accumulator = pre_decoded->has_raw;
+  out_view->offsets = pre_decoded->offsets;
+  out_view->data = pre_decoded->data;
+  out_view->raw_first_id = pre_decoded->raw_first_id;
+  out_view->raw_id_span = pre_decoded->raw_id_span;
+  out_view->raw_bitmap = pre_decoded->raw_bitmap;
+}
+
+iree_string_view_t iree_tokenizer_vocab_table_first_token_text(
+    const iree_tokenizer_t* tokenizer, int32_t token_id) {
+  if (!tokenizer || !tokenizer->vocab || token_id < 0 ||
+      !iree_tokenizer_has_exact_predecoded(tokenizer)) {
+    return iree_string_view_empty();
+  }
+  const iree_tokenizer_pre_decoded_t* pre_decoded = &tokenizer->pre_decoded;
+  const iree_host_size_t vocab_capacity =
+      iree_tokenizer_vocab_capacity(tokenizer->vocab);
+  if ((iree_host_size_t)token_id >= vocab_capacity) {
+    return iree_string_view_empty();
+  }
+  if (iree_any_bit_set(
+          iree_tokenizer_vocab_token_attrs(tokenizer->vocab, token_id),
+          IREE_TOKENIZER_TOKEN_ATTR_UNUSED)) {
+    return iree_string_view_empty();
+  }
+  if (pre_decoded->first_tokens) {
+    const iree_tokenizer_decoded_span_t first =
+        pre_decoded->first_tokens[token_id];
+    return iree_make_string_view(
+        (const char*)(pre_decoded->data + first.offset), first.length);
+  }
+  const uint32_t start = pre_decoded->offsets[token_id];
+  const uint32_t end = pre_decoded->offsets[token_id + 1];
+  return iree_make_string_view((const char*)(pre_decoded->data + start),
+                               end - start);
+}
+
 //===----------------------------------------------------------------------===//
 // Complete Input Encode
 //===----------------------------------------------------------------------===//

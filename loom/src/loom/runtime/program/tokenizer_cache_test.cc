@@ -103,6 +103,18 @@ TEST_F(TokenizerCacheTest, JoinsInflightAndTrimsOnlyAfterBorrowersRelease) {
   IREE_ASSERT_OK(loom_runtime_tokenizer_cache_complete(
       cache_, producer_source, iree_ok_status(), BuildTokenizer(), &producer));
   ASSERT_NE(producer, nullptr);
+  EXPECT_EQ(loom_runtime_tokenizer_vocab_mask_cache(producer), nullptr);
+  const loom_runtime_vocab_mask_cache_t* mask_cache = nullptr;
+  IREE_ASSERT_OK(
+      loom_runtime_tokenizer_acquire_vocab_mask_cache(producer, &mask_cache));
+  ASSERT_NE(mask_cache, nullptr);
+  EXPECT_EQ(loom_runtime_tokenizer_vocab_mask_cache(producer), mask_cache);
+  const loom_runtime_vocab_mask_cache_t* mask_cache_again = nullptr;
+  IREE_ASSERT_OK(loom_runtime_tokenizer_acquire_vocab_mask_cache(
+      producer, &mask_cache_again));
+  EXPECT_EQ(mask_cache_again, mask_cache);
+  EXPECT_TRUE(loom_runtime_vocab_mask_cache_supports_constrained(mask_cache));
+  EXPECT_GT(loom_runtime_vocab_mask_cache_memory_bytes(mask_cache), 0u);
   EXPECT_EQ(pending.count, 1);
   IREE_EXPECT_OK(pending.status);
   EXPECT_EQ(pending.tokenizer, producer);
