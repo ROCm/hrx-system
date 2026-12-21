@@ -23,6 +23,8 @@ enum hrx_graph_block_type_e {
 typedef struct hrx_graph_block_t {
   // Shared operation or frontend-specific operation tag.
   uint8_t type;
+  // Workstream ordinal within its partition (0 for single-stream/isolated).
+  uint8_t stream_index;
   // Predecessor span relative to this block's submission ordinal.
   hrx_graph_dependencies_t dependencies;
   // Inline kind-specific parameters, aligned for pointers and 64-bit flags.
@@ -137,8 +139,9 @@ static inline hrx_graph_execute_block_t* hrx_graph_block_execute(
 // |barriers| preserves the frontend's cache contract for dependency joins.
 // Command buffers carry their own memory transitions. |values| is the existing
 // bounded generation array used by hrx_graph_dependencies_resolve.
-static inline iree_status_t hrx_graph_blocks_submit(
+static inline iree_status_t hrx_graph_blocks_submit_on_queues(
     const hrx_graph_block_list_t* blocks, iree_hal_queue_t* queue,
+    iree_hal_queue_t* const* workstream_queues, uint32_t workstream_queue_count,
     uint64_t* values, iree_hal_semaphore_list_t external_waits,
     iree_hal_semaphore_list_t external_signals,
     const iree_hal_queue_barriers_t* barriers, uint32_t* inout_block_index) {
@@ -161,8 +164,13 @@ static inline iree_status_t hrx_graph_blocks_submit(
                                    &waits, &signals);
     if (block->type == HRX_GRAPH_BLOCK_TYPE_QUEUE_EXECUTE) {
       const hrx_graph_execute_block_t* execute = hrx_graph_block_execute(block);
+      iree_hal_queue_t* block_queue =
+          (workstream_queues && workstream_queue_count > 0 &&
+           workstream_queues[block->stream_index % workstream_queue_count])
+              ? workstream_queues[block->stream_index % workstream_queue_count]
+              : queue;
       status = iree_hal_queue_execute(
-          queue, waits, signals, execute->command_buffer,
+          block_queue, waits, signals, execute->command_buffer,
           iree_hal_buffer_binding_table_empty(), execute->flags);
     } else {
       status = iree_hal_queue_barrier(queue, waits, signals, barriers,
@@ -174,6 +182,16 @@ static inline iree_status_t hrx_graph_blocks_submit(
   }
   *inout_block_index = block_index;
   return status;
+}
+
+static inline iree_status_t hrx_graph_blocks_submit(
+    const hrx_graph_block_list_t* blocks, iree_hal_queue_t* queue,
+    uint64_t* values, iree_hal_semaphore_list_t external_waits,
+    iree_hal_semaphore_list_t external_signals,
+    const iree_hal_queue_barriers_t* barriers, uint32_t* inout_block_index) {
+  return hrx_graph_blocks_submit_on_queues(blocks, queue, &queue, 1, values,
+                                           external_waits, external_signals,
+                                           barriers, inout_block_index);
 }
 
 #ifdef __cplusplus
