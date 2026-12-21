@@ -7,6 +7,7 @@
 #include "loom/transforms/scf/scf_unroll_worklist.h"
 
 #include "loom/ops/scf/ops.h"
+#include "loom/ops/scf/unroll.h"
 #include "loom/transforms/scf/scf_body.h"
 #include "loom/util/walk.h"
 
@@ -24,12 +25,6 @@ typedef struct loom_scf_unroll_worklist_builder_t {
   // First candidate in that recurrence, or SIZE_MAX when preparation is closed.
   iree_host_size_t preparation_begin;
 } loom_scf_unroll_worklist_builder_t;
-
-bool loom_scf_unroll_policy_present(const loom_op_t* op) {
-  return loom_scf_for_unroll_factor_is_present(op) ||
-         loom_scf_for_has_unroll_policy(op) ||
-         loom_scf_for_has_unroll_schedule(op);
-}
 
 static iree_status_t loom_scf_unroll_worklist_collect(
     void* user_data, loom_op_t* op, const loom_walk_context_t* context,
@@ -59,10 +54,14 @@ static iree_status_t loom_scf_unroll_worklist_collect(
       builder->preparation_begin = SIZE_MAX;
     }
   }
-  if (!loom_scf_for_isa(op)) {
+  // A retained loop needs neither a schedule nor a trip count for suggestions.
+  // Continue walking its body for independently annotated descendants.
+  if (!loom_scf_for_isa(op) ||
+      (!loom_scf_for_has_unroll_schedule(op) &&
+       loom_scf_for_unroll_disabled(builder->module, op))) {
     return iree_ok_status();
   }
-  const bool has_policy = loom_scf_unroll_policy_present(op);
+  const bool has_policy = loom_scf_for_has_unroll(op);
   const bool prepare = has_policy && builder->preparation_begin != SIZE_MAX &&
                        loom_region_has_read_effects(loom_scf_for_body(op));
   worklist->has_policy |= has_policy;

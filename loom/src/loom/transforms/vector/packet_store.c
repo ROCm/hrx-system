@@ -538,8 +538,8 @@ typedef struct loom_vector_packet_stream_group_t {
   uint8_t count;
   // Initial packets completing a partially occupied aligned group.
   uint8_t prefix_count;
-  // Issue the short final group before the loop to retire its addresses.
-  bool peel_suffix;
+  // One wider source and a bounded window of concurrent reads per iteration.
+  bool narrowing;
   // Workgroup coordinate shifting the full groups, or INVALID for linear order.
   loom_value_id_t phase;
 } loom_vector_packet_stream_group_t;
@@ -583,13 +583,11 @@ static loom_vector_packet_stream_group_t loom_vector_packet_plan_stream_group(
       !iree_any_bit_set(loom_memory_access_flags(store->access),
                         LOOM_MEMORY_ACCESS_FLAG_VOLATILE);
   // Interleaving a read of a different width requires disjoint regions.
-  // Issue the static suffix first so its address computations do not
-  // extend live ranges across the full groups.
-  plan.peel_suffix = can_reorder && native &&
-                     packetization->streamed_load_count == 1 &&
-                     packetization->maximum_load_element_bit_count >
-                         store->vector_access.element_bit_count;
-  uint64_t window_bytes = plan.peel_suffix ? policy->row_store_bytes : 0;
+  plan.narrowing = can_reorder && packetization->streamed_load_count == 1 &&
+                   packetization->maximum_load_element_bit_count >
+                       store->vector_access.element_bit_count;
+  uint64_t window_bytes =
+      plan.narrowing && native ? policy->row_store_bytes : 0;
   loom_value_id_t workgroup = LOOM_VALUE_ID_INVALID;
   loom_value_id_t phase = LOOM_VALUE_ID_INVALID;
   if (can_reorder && full_chunks >= 4 && input_bits <= extra_bits &&
@@ -754,16 +752,20 @@ static iree_status_t loom_vector_packet_stream_stores(
   IREE_RETURN_IF_ERROR(loom_index_constant_build(
       builder, loom_attr_i64(step), index_type, op->location, &step_op));
   const uint32_t pass_count = staging_view == LOOM_VALUE_ID_INVALID ? 1u : 2u;
+  // Unrolling the narrowing stream lets a downstream scheduler hoist wide
+  // inputs from multiple groups and defeat the register bound above.
+  const loom_value_id_t zero = loom_index_constant_result(lower_bound_op);
+  const loom_scf_for_build_flags_t flags =
+      group.narrowing ? LOOM_SCF_FOR_BUILD_FLAG_HAS_UNROLL_FACTOR : 0;
   for (uint32_t pass = 0; pass < pass_count; ++pass) {
     const bool commit = pass != 0;
     loom_op_t* loop_op = NULL;
     IREE_RETURN_IF_ERROR(loom_scf_for_build(
-        builder, /*build_flags=*/0, loom_index_constant_result(lower_bound_op),
-        loom_index_constant_result(upper_bound_op),
+        builder, flags, zero, loom_index_constant_result(upper_bound_op),
         loom_index_constant_result(step_op), /*iter_args=*/NULL,
         /*iter_args_count=*/0, /*result_types=*/NULL, /*tied_results=*/NULL,
         /*tied_result_count=*/0,
-        /*pipeline_depth=*/LOOM_VALUE_ID_INVALID, LOOM_VALUE_ID_INVALID,
+        /*pipeline_depth=*/LOOM_VALUE_ID_INVALID, /*unroll_factor=*/zero,
         /*unroll_policy=*/0, /*unroll_schedule=*/0, op->location, &loop_op));
 
     loom_builder_ip_t saved_ip =
@@ -809,7 +811,12 @@ static iree_status_t loom_vector_packet_stream_stores(
     loom_builder_restore(builder, saved_ip);
 
     if (read_ahead && loop_end < shape->chunk_count) {
-      if (group.peel_suffix) {
+      // Issue a native short group first to retire its addresses before the
+      // loop. A split transfer keeps its scalar suffix after the full groups.
+      if (group.narrowing &&
+          iree_any_bit_set(
+              packetization->selection_flags,
+              LOOM_VECTOR_PACKET_SELECTION_FLAG_NATIVE_TRANSFERS)) {
         loom_builder_set_before(builder, loop_op);
       }
       IREE_RETURN_IF_ERROR(loom_vector_packet_store_read_group(

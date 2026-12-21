@@ -28,8 +28,10 @@
 // pure integer expressions read after the for initializer. They become SSA
 // values and must resolve exactly when Loom applies the schedule. Calls,
 // mutation, volatile reads, and overloaded operations inside an annotation
-// are rejected. Unroll factors 0/1 and pipeline depth 1 are serial. Bare
-// loom::unroll requests full unrolling; pipeline depths must be in [1, 65535].
+// are rejected. Unroll factor 0 keeps the loop structured and asks downstream
+// compilers to preserve it. Factor 1 leaves the choice to the target. Bare
+// loom::unroll requests full expansion. Pipeline depth 1 is serial. Valid
+// depths are in [1, 65535].
 // Scheduling is an explicit compiler contract; unsupported policies diagnose.
 // Kernel pointer parameters accept [[loom::assume_aligned(N)]] before the
 // parameter type. N is a positive power-of-two byte alignment of the incoming

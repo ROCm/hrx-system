@@ -26,6 +26,7 @@
 #include "loom/ops/op_defs.h"
 #include "loom/ops/scalar/ops.h"
 #include "loom/ops/scf/ops.h"
+#include "loom/ops/scf/unroll.h"
 #include "loom/pass/pipeline.h"
 #include "loom/pass/registry.h"
 #include "loom/pass/value_facts.h"
@@ -422,9 +423,8 @@ static bool loom_low_target_legalize_should_defer_vector_access(
       loom_value_is_block_arg(value)
           ? loom_value_def_block(value)->parent_region->parent_op
           : loom_value_def_op(value);
-  return owner && loom_scf_for_isa(owner) &&
-         (loom_scf_for_has_unroll_policy(owner) ||
-          loom_scf_for_unroll_factor_is_present(owner));
+  return owner && loom_scf_for_isa(owner) && loom_scf_for_has_unroll(owner) &&
+         !loom_scf_for_unroll_disabled(module, owner);
 }
 
 static bool loom_low_target_legalize_report_lineage_equal(const void* context,

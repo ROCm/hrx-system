@@ -72,7 +72,7 @@ func.def @clear_noop_factor() {
 // ----
 CHECK: *"changed":true,*
 CHECK: *"statistics":{"loops-unrolled":0,"iterations-materialized":0,"policies-cleared":1}*
-CHECK: *{"category":"scf-unroll","outcome":"cleared","op":"scf.for","policy":"factor","schedule":"interleaved","unroll_factor":1,"clear_reason":"factor_le_one"}*
+CHECK: *{"category":"scf-unroll","outcome":"cleared","op":"scf.for","policy":"factor","schedule":"interleaved","unroll_factor":1,"clear_reason":"factor_one"}*
 CHECK: *{"category":"scf-unroll","outcome":"structured","op":"scf.for","policy":"absent","trip_count_state":"exact","trip_count":4,"step":1,"lower_bound_kind":"static","lower":0}*
 
 // ====

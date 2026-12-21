@@ -274,9 +274,12 @@ and [`vector-read-ahead-tests.loom`](../generated/examples/guide/functions-and-c
 --8<-- "examples/guide/functions-and-control/vector-read-ahead.loom"
 ```
 
-Depth must specialize to a positive exact value before transformation; the
-unroll factor must be an exact nonnegative value. Factors zero and one leave
-the loop unexpanded.
+Depth must specialize to a positive exact value before transformation. The
+unroll factor must be an exact nonnegative value. Zero keeps the loop
+structured and asks downstream compilers to preserve it (`DontUnroll` in
+SPIR-V). One has the same effect as omitting the policy. Larger factors
+expand the body in groups of that many iterations. Bare `unroll` requests
+full expansion.
 A caller can calculate them with `index` arithmetic from compile-time arguments
 or target facts such as `target.subgroup.size`. A configuration value describing
 a universal target property can also feed that calculation. A global

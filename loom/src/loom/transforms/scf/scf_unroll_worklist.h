@@ -32,9 +32,6 @@ typedef struct loom_scf_unroll_worklist_t {
   bool has_policy;
 } loom_scf_unroll_worklist_t;
 
-// Whether the source loop has any local unroll intent, including a schedule.
-bool loom_scf_unroll_policy_present(const loom_op_t* op);
-
 // Captures loop handles and recurrence ancestry in one source traversal. The
 // ordinary rewrite order stays parent-first: inner bounds may need an outer
 // iteration's specialization. Preparation candidates still require an original
