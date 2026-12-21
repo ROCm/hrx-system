@@ -88,13 +88,14 @@ TEST(DxgEndpointPropertiesTest, MappingOrderingRequiresHardwareQueueHandle) {
   for (uint32_t hardware : {0u, 1u}) {
     auto provider = MakeProperties();
     provider.supports_sdma_hardware_queue = hardware;
+    provider.supports_pm4_hardware_queue = !hardware;
     amdf_gpu_endpoint_properties_t properties = {};
     ASSERT_TRUE(
         amdf_gpu_dxg_endpoint_properties_translate(&provider, &properties));
     ASSERT_EQ(properties.queue_family_count, 2u);
-    EXPECT_NE(properties.queue_families[0].kernel_queue_capabilities &
-                  AMDF_KERNEL_QUEUE_CAPABILITY_VIRTUAL_MEMORY,
-              0u);
+    EXPECT_EQ((properties.queue_families[0].kernel_queue_capabilities &
+               AMDF_KERNEL_QUEUE_CAPABILITY_VIRTUAL_MEMORY) != 0,
+              hardware == 0);
     EXPECT_NE(properties.queue_families[0].kernel_queue_capabilities &
                   AMDF_KERNEL_QUEUE_CAPABILITY_DEVICE_LOSS_NOTIFICATION,
               0u);
