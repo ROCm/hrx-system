@@ -323,7 +323,7 @@ static bool loom_aie4_adjacent_outputs(const loom_xdna_dma_facts_t* shim,
   return loom_aie4_shim_traversal(
              shim, a->transfer.length / 2, fields / 2, 2 * extent, step, period,
              stride / 4, w ? w->periods : 1, w ? w->count : 1,
-             w ? (uint64_t)w->byte_stride / 4 : 0, &task) &&
+             w ? (uint64_t)w->byte_stride / 4 : 0, true, &task) &&
          a->phase->transfers / task.records_per_issue <=
              loom_xdna_dma_queued_repetitions(shim);
 }

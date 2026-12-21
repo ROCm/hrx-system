@@ -843,8 +843,8 @@ static iree_status_t loom_aie4_prepare_fifo(
     }
     fifo->list = &job->lists[index];
     const iree_string_view_t reason =
-        loom_aie4_plan_list(family, op, coordinate.column, external, period,
-                            binding_stride, records, fifo);
+        loom_aie4_plan_list(request->module, family, op, coordinate.column,
+                            external, period, binding_stride, records, fifo);
     if (!iree_string_view_is_empty(reason)) {
       return loom_aie4_reject(request, op, reason);
     }

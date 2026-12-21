@@ -240,9 +240,20 @@ static iree_status_t loom_aie4_project_copy(
   // by a fixed stride and an index by a known multiple. Their common
   // divisor preserves gaps even between independently selected pages.
   uint64_t translation = window ? (uint64_t)window->byte_stride : 0;
-  if (worker->transport.indexed) {
-    translation = iree_math_gcd_u64(
-        translation, worker->transport.indexed->displacement_multiple);
+  uint64_t binding_span = reach + window_advance;
+  const loom_pipeline_indexed_transport_t* indexed = worker->transport.indexed;
+  if (indexed) {
+    translation =
+        iree_math_gcd_u64(translation, indexed->displacement_multiple);
+    binding_span += (uint64_t)indexed->maximum;
+    // A later origin can select a shorter suffix. The endpoint bounds
+    // the start of the last individual record. Include every gap within
+    // that record when converting the bound to a physical binding span.
+    const int64_t last = external->begin_byte_offset.facts.range_hi;
+    if (indexed->limit.width && last >= binding_offset) {
+      binding_span = iree_min(binding_span, (uint64_t)(last - binding_offset) +
+                                                record.span_byte_length);
+    }
   }
   if (translation > reach || record.dimension_count > 1 ||
       (period > 1 && stride > length)) {
@@ -258,7 +269,7 @@ static iree_status_t loom_aie4_project_copy(
       .ordinal = loom_value_def_index(root),
       .tile = {(uint16_t)tile[0], (uint16_t)tile[1]},
       .binding_offset = address,
-      .binding_span = reach + window_advance,
+      .binding_span = binding_span,
       .pattern = pattern,
       .tile_offset = (uint32_t)offset,
       .length = (uint32_t)length,
@@ -680,15 +691,16 @@ static iree_status_t loom_aie4_select_stream(
         (rows > 1 && (wrap % rows || indexed->limit_multiple % wrap ||
                       period > (wrap * wrap - 1u) / indexed->step));
     if ((queued || indexed->segments > 1 || indexed->limit.width) &&
-        ((phase->window && rows == 1) || strided ||
-         (phase->period > 1 && phase->byte_stride != transfer.length) ||
+        ((phase->window &&
+          (rows == 1 || strided ||
+           (period > 1 && phase->byte_stride != transfer.length))) ||
          period > UINT32_MAX / rows ||
          indexed->segments != phase->transfers / period / rows ||
          (indexed->limit.width && period > UINT32_MAX / indexed->step))) {
       *out_valid = false;
       return loom_xdna_worker_reject(
           pipeline->pass, indexed->load,
-          IREE_SV("contiguous segments with bounded record counts"));
+          IREE_SV("bounded whole records or contiguous live row prefixes"));
     }
     if ((indexed->count.width &&
          (!loom_aie4_index_field_fits(storage, 1, indexed->count) ||
@@ -728,31 +740,12 @@ static iree_status_t loom_aie4_select_stream(
           (indexed->maximum > UINT32_MAX ? AIE4_LIST_WIDE : 0) |
           (rows > 1 ? AIE4_LIST_PITCHED : 0);
     }
-    stream.transfer.binding_span += (uint64_t)indexed->maximum;
-    if (indexed->limit.width) {
-      // A later origin can select a shorter suffix. The movement endpoint
-      // bounds the start of every individual record, including the last.
-      // Its address is binding-relative, while the span starts at the
-      // fixed origin of the entire list.
-      const loom_movement_endpoint_t* endpoint =
-          transfer.descriptor == AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_DMA_LOAD
-              ? &copy->source
-              : &copy->dest;
-      const int64_t last = endpoint->begin_byte_offset.facts.range_hi;
-      if (last >= phase->base_byte_offset) {
-        const uint64_t extent =
-            (uint64_t)(last - phase->base_byte_offset) + transfer.length;
-        stream.transfer.binding_span =
-            iree_min(stream.transfer.binding_span, extent);
-      }
-    }
   }
   // A column holds one packed selection. A live row traversal packs the
   // same prefix of every row. Independent selectors stay on the shim.
   const bool stageable =
       !indexed ||
-      (stream.index->slots == 1 && !strided &&
-       (!phase->window || indexed->limit.width) &&
+      (stream.index->slots == 1 && (!phase->window || indexed->limit.width) &&
        (!phase->byte_stride || phase->byte_stride == transfer.length));
   if (transfer.descriptor == AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_DMA_LOAD) {
     if (stageable && worker->transport.sources_stable) {

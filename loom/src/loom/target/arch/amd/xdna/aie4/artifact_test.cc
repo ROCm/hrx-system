@@ -1818,17 +1818,19 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @tile() asm 
 
 // The largest segment must fit at every selected origin. Concatenation
 // occurs on the stream, so the binding need only cover one such span.
+// Each 4096-word row exceeds a single shim wrap. Both rows must fit
+// in one descriptor execution before the next selected origin.
 TEST_F(ControllerTest, BindsEverySegmentAtTheSameWideOrigin) {
   const std::string source = std::string(kTarget) + R"(@segments() asm {
   program.run @tile, 0, 2
-  fifo.load.segments 0, 4294967296, 0, 16 {binding_stride = 16, capacity = 16, free_lock = 0, period = 2, records = 16, tile_stride = 16, value_column = 1, value_row = 3, value_offset = 8, value_extent = 4294967324, value_stride = 8}
+  fifo.load.segments 0, 4294967296, 0, 16384 {binding_stride = 32768, capacity = 4, free_lock = 0, period = 2, records = 4, tile_stride = 16384, value_column = 1, value_row = 3, value_offset = 8, value_extent = 4295016444, value_stride = 8}
   return
 }
 aie4.target<core> @core
 low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @tile() asm {
-  %take = mov.r.long -16
+  %take = mov.r.long -4
   acq %take, 49
-  %give = mov.r.long 16
+  %give = mov.r.long 4
   rel %give, 48
   return
 }
@@ -1845,9 +1847,9 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @tile() asm 
   const auto* tables = iree_hal_amd_xdna_image_tables(image_);
   const auto& entry = tables->entries[0];
   ASSERT_EQ(entry.binding_count, 1u);
-  ASSERT_EQ(entry.dynamic_relocation_count, 8u);
+  ASSERT_EQ(entry.dynamic_relocation_count, 2u);
   constexpr uint64_t kOrigin = UINT64_C(1) << 32;
-  constexpr uint64_t kSpan = kOrigin - 4 + 32;
+  constexpr uint64_t kSpan = kOrigin - 4 + 32768 + 16384;
   EXPECT_EQ(tables->bindings[entry.first_binding].minimum_byte_length,
             kOrigin + kSpan);
   for (uint32_t i = 0; i < entry.dynamic_relocation_count; ++i) {
@@ -2035,6 +2037,15 @@ TEST_F(ControllerTest, RejectsUnrepresentableOrConflictingFifos) {
            segments(16) + "records = 8, value_offset = 0}\n",
            segments(12) + "records = 8, value_offset = 0, words_offset = 4, "
                           "words_stride = 8}\n",
+           // Two runs of two words at an eight-word pitch reach byte 40.
+           // A fixed two-record segment adds its 16-byte binding stride.
+           segments(52) + "records = 8, value_offset = 0, word_d0_wrap = 2, "
+                          "word_d1_step = 8}\n",
+           segments(36) + "records = 8, value_offset = 0, word_d0_wrap = 2, "
+                          "word_d1_step = 8, words_offset = 4, "
+                          "words_stride = 8}\n",
+           segments() + "records = 8, value_offset = 0, word_d1_step = 8, "
+                        "words_offset = 4, words_stride = 8}\n",
            // A drain writes once. Its optional live word must be aligned.
            run + "fifo.drain.indexed" + selected + "}\n",
            run + "fifo.replay.indexed" + selected + ", words_offset = 2}\n",

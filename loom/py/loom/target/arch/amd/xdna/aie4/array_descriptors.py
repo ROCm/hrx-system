@@ -87,6 +87,12 @@ has records = period and writes only the selected prefix after the
 worker finishes. The displacement and length remain borrowed through
 the last transfer.
 
+Each selected segment can retain the record's word dimensions and the
+binding stride between records. The dimensions are set once on each shim
+descriptor. Changing the displacement or shortening the segment selects
+whole records in that layout. value_extent includes the gaps up to the
+last addressed word. This traversal must fit one descriptor execution.
+
 With a directly loaded word count, window_count and window_stride split the
 segment into equal contiguous prefixes at a fixed byte pitch. Both the
 period and the live word count cover all rows. Each row contains whole
@@ -241,6 +247,7 @@ _SEGMENTS = (
     "value_stride",
     *_WORD_COUNT,
     *_SELECTED_ROWS,
+    *_WORD_DIMENSIONS,
 )
 _SELECTED = (
     *_DISPLACEMENT,
@@ -248,6 +255,7 @@ _SELECTED = (
     "via_offset",
     "words_offset",
     *_SELECTED_ROWS,
+    *_WORD_DIMENSIONS,
 )
 _LIST = (
     *_DISPLACEMENT,
@@ -264,6 +272,7 @@ _LIST = (
     "window_count",
     "window_group",
     "window_stride",
+    *_WORD_DIMENSIONS,
 )
 
 AIE4_ARRAY_DESCRIPTOR_SET = DescriptorSet(

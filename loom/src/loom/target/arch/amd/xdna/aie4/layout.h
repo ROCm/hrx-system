@@ -143,12 +143,13 @@ iree_string_view_t loom_aie4_plan_selected_rows(
 
 // Extends the record's address axes with its period, visits per window,
 // and distinct windows. All steps and the record length are in words.
-// The existing word dimensions and span in task are preserved.
+// The existing word dimensions and span in task are preserved. When
+// each execution gets a new origin, every axis must fit in that issue.
 bool loom_aie4_shim_traversal(const loom_xdna_dma_facts_t* shim, uint32_t words,
                               uint32_t axes, uint32_t extent, uint32_t step,
                               uint32_t period, uint32_t record_step,
                               uint64_t visits, uint64_t windows,
-                              uint64_t window_step,
+                              uint64_t window_step, bool allow_iteration,
                               loom_aie4_shim_task_t* task);
 
 // Address walk of a memory tile sender reusing a packed input panel.

@@ -470,7 +470,7 @@ bool loom_aie4_shim_traversal(const loom_xdna_dma_facts_t* shim, uint32_t words,
                               uint32_t axes, uint32_t extent, uint32_t step,
                               uint32_t period, uint32_t record_step,
                               uint64_t visits, uint64_t windows,
-                              uint64_t window_step,
+                              uint64_t window_step, bool allow_iteration,
                               loom_aie4_shim_task_t* task) {
   task->records_per_issue = 1;
   const uint64_t counts[] = {period, visits, windows};
@@ -493,7 +493,8 @@ bool loom_aie4_shim_traversal(const loom_xdna_dma_facts_t* shim, uint32_t words,
       task->steps[axes++] = (uint32_t)stride;
       extent = (uint32_t)count;
       step = (uint32_t)stride;
-    } else if (count <= (UINT64_C(1) << shim->iteration_bits) &&
+    } else if (allow_iteration &&
+               count <= (UINT64_C(1) << shim->iteration_bits) &&
                (i == 2 || windows == 1)) {
       // The independent iterator advances once after a complete BD.
       task->iteration = ((uint32_t)(count - 1) << 22) | (uint32_t)stride;

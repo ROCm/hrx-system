@@ -53,7 +53,8 @@ static inline uint32_t loom_aie4_list_token_word(const loom_aie4_list_t* list) {
 }
 
 // Decodes a verified Low FIFO into a bounded device-selected traversal.
-iree_string_view_t loom_aie4_plan_list(const loom_xdna_array_family_t* family,
+iree_string_view_t loom_aie4_plan_list(const loom_module_t* module,
+                                       const loom_xdna_array_family_t* family,
                                        const loom_op_t* op, uint32_t column,
                                        uint64_t external, uint32_t period,
                                        uint32_t stride, uint64_t records,
