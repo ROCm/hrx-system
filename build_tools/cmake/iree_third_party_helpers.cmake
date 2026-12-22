@@ -47,6 +47,14 @@ endfunction()
 function(iree_dependency_require_pinned_source_allowed dep_name)
   iree_dependency_pinned_source_allowed(_pinned_source_allowed)
   if(NOT _pinned_source_allowed)
+    # A caller-provided source directory is consumed by FetchContent in place
+    # of the locked download, so it satisfies every dependency mode.
+    string(MAKE_C_IDENTIFIER "${dep_name}" _dep_identifier)
+    string(TOUPPER "${_dep_identifier}" _dep_identifier)
+    if(DEFINED FETCHCONTENT_SOURCE_DIR_${_dep_identifier} AND
+       NOT "${FETCHCONTENT_SOURCE_DIR_${_dep_identifier}}" STREQUAL "")
+      return()
+    endif()
     iree_dependency_mode(_mode)
     message(FATAL_ERROR
       "${dep_name} was not found through package discovery and "
