@@ -1,0 +1,30 @@
+// RUN: roundtrip
+#include <loomcxx/vector.h>
+using Float4 = float __attribute__((ext_vector_type(4)));
+using Float8 = float __attribute__((ext_vector_type(8)));
+Float4 silu_exp(Float4 input) {
+  Float4 e = loom::vector::approximate::expf(input);
+  return loom::vector::approximate::siluf(e);
+}
+Float8 fma8(Float8 a, Float8 b, Float8 c) {
+  return loom::vector::fmaf(a, b, c);
+}
+Float8 afn_fma8(Float8 a, Float8 b, Float8 c) {
+  return loom::vector::approximate::fmaf(a, b, c);
+}
+// ----
+func.def public @silu_exp(%input: vector<4xf32>) -> (vector<4xf32>) {
+  %e = vector.expf<afn> %input : vector<4xf32>
+  %3 = vector.siluf<afn> %e : vector<4xf32>
+  func.return %3 : vector<4xf32>
+}
+
+func.def public @fma8(%a: vector<8xf32>, %b: vector<8xf32>, %c: vector<8xf32>) -> (vector<8xf32>) {
+  %8 = vector.fmaf %a, %b, %c : vector<8xf32>
+  func.return %8 : vector<8xf32>
+}
+
+func.def public @afn_fma8(%a: vector<8xf32>, %b: vector<8xf32>, %c: vector<8xf32>) -> (vector<8xf32>) {
+  %13 = vector.fmaf<afn> %a, %b, %c : vector<8xf32>
+  func.return %13 : vector<8xf32>
+}

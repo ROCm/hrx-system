@@ -45,6 +45,7 @@ enum class FixedOperation : uint8_t {
   PipelineMemory,
   SubgroupShuffle,
   Target,
+  TargetExecutionUnitCount,
   TemplateApply,
 };
 

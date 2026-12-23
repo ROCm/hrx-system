@@ -216,6 +216,7 @@ Intrinsics::Operation Intrinsics::admit(cxx::FunctionSymbol* function,
         return intern_template_family(spelling, owner);
       }
       case FixedOperation::Target:
+      case FixedOperation::TargetExecutionUnitCount:
         if (pattern) {
           diagnostics_.reject(
               unit_, owner,
@@ -360,7 +361,12 @@ Intrinsics::Binding Intrinsics::resolve(const Operation& operation,
       return SubgroupShuffleIntrinsic::resolve(unit_, diagnostics_, types_,
                                                function, attribute, owner);
     case FixedOperation::Target:
-      return TargetIntrinsic::resolve(unit_, diagnostics_, types_, function,
+      return TargetIntrinsic::resolve(TargetIntrinsic::Kind::SubgroupSize,
+                                      unit_, diagnostics_, types_, function,
+                                      attribute, owner);
+    case FixedOperation::TargetExecutionUnitCount:
+      return TargetIntrinsic::resolve(TargetIntrinsic::Kind::ExecutionUnitCount,
+                                      unit_, diagnostics_, types_, function,
                                       attribute, owner);
     case FixedOperation::TemplateApply: {
       auto* family = TemplateApplyIntrinsic::resolve_family_argument(

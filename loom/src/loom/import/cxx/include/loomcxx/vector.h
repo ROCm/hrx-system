@@ -377,6 +377,18 @@ template <class Result, class Left, class Right>
 [[loom::op("vector.cmpf", "uno")]] Result uno(Left lhs, Right rhs);
 }  // namespace cmpf
 
+// Computes the natural exponential e^x of every floating-point lane.
+template <class Vector>
+[[loom::op("vector.expf")]] Vector expf(Vector input);
+
+// Computes the SiLU activation x * logistic(x) of every floating-point lane.
+template <class Vector>
+[[loom::op("vector.siluf")]] Vector siluf(Vector input);
+
+// Computes fused multiply-add a*b + c with one final rounding on every lane.
+template <class Vector>
+[[loom::op("vector.fmaf")]] Vector fmaf(Vector a, Vector b, Vector c);
+
 // Computes the absolute value of every floating-point lane.
 template <class Vector>
 [[loom::op("vector.absf")]] Vector absf(Vector input);
@@ -524,6 +536,22 @@ template <class Vector, class Scalar>
                                                         Scalar init);
 
 }  // namespace reduce
+namespace approximate {
+
+// Natural exponential permitting target-native approximation.
+template <class Vector>
+[[loom::op("vector.expf", "afn")]] Vector expf(Vector input);
+
+// SiLU activation permitting target-native approximation.
+template <class Vector>
+[[loom::op("vector.siluf", "afn")]] Vector siluf(Vector input);
+
+// Fused multiply-add permitting target-native fused forms.
+template <class Vector>
+[[loom::op("vector.fmaf", "afn")]] Vector fmaf(Vector a, Vector b, Vector c);
+
+}  // namespace approximate
+
 }  // namespace loom::vector
 
 #endif  // LOOMCXX_VECTOR_H_
