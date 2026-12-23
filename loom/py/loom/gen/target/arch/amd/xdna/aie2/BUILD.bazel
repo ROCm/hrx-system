@@ -32,6 +32,16 @@ iree_py_binary(
     ],
 )
 
+iree_py_binary(
+    name = "core_contract",
+    main_module = "loom.gen.target.contracts.contract_table_family",
+    visibility = ["//loom/src/loom/target/arch/amd/xdna/aie2:__pkg__"],
+    deps = [
+        "//loom/py/loom/gen/target/contracts:contract_table_family",
+        "//loom/py/loom/target/arch/amd/xdna/aie2:core_contract",
+    ],
+)
+
 iree_py_test(
     name = "encoding_tables_test",
     srcs = [

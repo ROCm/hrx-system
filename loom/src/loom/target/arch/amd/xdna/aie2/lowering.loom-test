@@ -1,0 +1,69 @@
+// AIE2 source-to-Low adapter lowering preserves the core contract, scalar
+// register widths, native vector buckets, mask carriers, and resource imports.
+// RUN: emit source-low output=module
+
+aie2.target<core> @core
+
+func.def target(@core) @scalar_i32(%value: i32) -> (i32) {
+  func.return %value : i32
+}
+
+func.def target(@core) @scalar_i64(%value: i64) -> (i64) {
+  func.return %value : i64
+}
+
+func.def target(@core) @vector_f32_16(%value: vector<16xf32>) -> (vector<16xf32>) {
+  func.return %value : vector<16xf32>
+}
+
+func.def target(@core) @vector_i8_64(%value: vector<64xi8>) -> (vector<64xi8>) {
+  func.return %value : vector<64xi8>
+}
+
+func.def target(@core) @vector_predicate_64(%value: vector<64xi1>) -> (vector<64xi1>) {
+  func.return %value : vector<64xi1>
+}
+
+func.def target(@core) @buffer_import(%input: buffer) -> (buffer) {
+  func.return %input : buffer
+}
+
+// ----
+aie2.target<core> @core
+
+low.func.def target<amd.xdna.aie2.core>(@core) abi(object_function) @scalar_i32(%value: reg<amd.xdna.aie2.er>) -> (reg<amd.xdna.aie2.er>) asm {
+  return %value
+}
+
+low.func.def target<amd.xdna.aie2.core>(@core) abi(object_function) @scalar_i64(%value: reg<amd.xdna.aie2.er x2>) -> (reg<amd.xdna.aie2.er x2>) asm {
+  return %value
+}
+
+low.func.def target<amd.xdna.aie2.core>(@core) abi(object_function) @vector_f32_16(%value: reg<amd.xdna.aie2.vec512>) -> (reg<amd.xdna.aie2.vec512>) asm {
+  return %value
+}
+
+low.func.def target<amd.xdna.aie2.core>(@core) abi(object_function) @vector_i8_64(%value: reg<amd.xdna.aie2.vec512>) -> (reg<amd.xdna.aie2.vec512>) asm {
+  return %value
+}
+
+low.func.def target<amd.xdna.aie2.core>(@core) abi(object_function) @vector_predicate_64(%value: reg<amd.xdna.aie2.el>) -> (reg<amd.xdna.aie2.el>) asm {
+  return %value
+}
+
+low.func.def target<amd.xdna.aie2.core>(@core) abi(object_function) @buffer_import() -> (reg<amd.xdna.aie2.ep>) asm {
+  %input = resource<native_pointer> {index = 0, source_type = buffer} : reg<amd.xdna.aie2.ep>
+  return %input
+}
+
+// ====
+// Vectors above the widest native AIE2 carrier fail at the target legality
+// boundary instead of expanding into AIE2P-only widths.
+// RUN: emit source-low output=module
+
+aie2.target<core> @core
+
+// ERROR@+1: TARGET/031 {function_name="vector_wide", op_name="func.def"}
+func.def target(@core) @vector_wide(%value: vector<33xf32>) {
+  func.return
+}

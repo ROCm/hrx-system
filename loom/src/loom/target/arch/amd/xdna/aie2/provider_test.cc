@@ -12,7 +12,9 @@
 #include "loom/target/arch/amd/xdna/aie2/descriptors/low_registry.h"
 #include "loom/target/arch/amd/xdna/aie2/facts.h"
 #include "loom/target/arch/amd/xdna/aie2/ir_provider.h"
+#include "loom/target/arch/amd/xdna/aie2/legalization.h"
 #include "loom/target/arch/amd/xdna/aie2/low_verify.h"
+#include "loom/target/arch/amd/xdna/aie2/lower/lower.h"
 #include "loom/target/arch/amd/xdna/aie2/profile.h"
 #include "loom/target/arch/amd/xdna/aie2/records/target_records.h"
 #include "loom/target/selection.h"
@@ -29,6 +31,17 @@ TEST(Aie2ProviderTest, SelectsNamedPhoenixProfileFromProviderEnvironment) {
   EXPECT_EQ(loom_aie2_target_provider.low_verify_provider_list.count, 1u);
   EXPECT_EQ(loom_aie2_target_provider.low_verify_provider_list.values[0],
             &loom_aie2_low_verify_provider);
+  EXPECT_NE(loom_aie2_target_provider.initialize_low_lower_policy_registry,
+            nullptr);
+  EXPECT_EQ(loom_aie2_target_provider.legalizer_provider_list.count, 1u);
+  EXPECT_EQ(loom_aie2_target_provider.legalizer_provider_list.values[0],
+            &loom_aie2_target_legalizer_provider_storage);
+  loom_low_lower_policy_registry_t policy_registry = {};
+  loom_aie2_target_provider.initialize_low_lower_policy_registry(
+      &policy_registry);
+  EXPECT_EQ(loom_low_lower_policy_registry_lookup(&policy_registry,
+                                                  AIE2_CORE_DESCRIPTOR_SET_ID),
+            loom_aie2_core_low_lower_policy());
   EXPECT_EQ(loom_aie2_target_provider_set.provider_count, 1u);
   EXPECT_EQ(loom_aie2_target_provider_set.providers[0],
             &loom_aie2_target_provider);

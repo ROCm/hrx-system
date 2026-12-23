@@ -1,0 +1,53 @@
+# Copyright 2026 The IREE Authors
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions.
+# See https://llvm.org/LICENSE.txt for license information.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+load("//loom/build_tools/bazel:build_defs.bzl", "loom_cc_library", "loom_cc_test")
+
+package(
+    default_visibility = ["//visibility:private"],
+    features = ["layering_check"],
+    licenses = ["notice"],
+)
+
+loom_cc_library(
+    name = "lower",
+    srcs = [
+        "f32_representation.c",
+        "registry.c",
+    ],
+    hdrs = [
+        "f32_representation.h",
+        "lower.h",
+    ],
+    textual_hdrs = ["//loom/src/loom/target/arch/amd/xdna/aie2:core_index.inl"],
+    visibility = ["//loom/src/loom/target/arch/amd/xdna/aie2:implementation"],
+    deps = [
+        "//loom/src/loom/codegen/low/lower",
+        "//loom/src/loom/codegen/low/lower:representation_observer",
+        "//loom/src/loom/ir",
+        "//loom/src/loom/ops/vector",
+        "//loom/src/loom/target:contract",
+        "//loom/src/loom/target:registers",
+        "//loom/src/loom/target/arch/amd/xdna:error_defs",
+        "//loom/src/loom/target/arch/amd/xdna/aie2:core_contract",
+        "//loom/src/loom/target/arch/amd/xdna/aie2:core_contract_lower_rules",
+        "//loom/src/loom/target/arch/amd/xdna/aie2:vector_carrier",
+        "//loom/src/loom/target/arch/amd/xdna/aie2/descriptors:core",
+        "//runtime/src/iree/base",
+    ],
+)
+
+loom_cc_test(
+    name = "lower_test",
+    srcs = ["lower_test.cc"],
+    deps = [
+        ":lower",
+        "//loom/src/loom/ir",
+        "//loom/src/loom/target/arch/amd/xdna/aie2/descriptors:core",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
