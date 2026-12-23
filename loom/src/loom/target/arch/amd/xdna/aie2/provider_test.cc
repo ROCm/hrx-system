@@ -12,6 +12,7 @@
 #include "loom/target/arch/amd/xdna/aie2/descriptors/low_registry.h"
 #include "loom/target/arch/amd/xdna/aie2/facts.h"
 #include "loom/target/arch/amd/xdna/aie2/ir_provider.h"
+#include "loom/target/arch/amd/xdna/aie2/low_verify.h"
 #include "loom/target/arch/amd/xdna/aie2/profile.h"
 #include "loom/target/arch/amd/xdna/aie2/records/target_records.h"
 #include "loom/target/selection.h"
@@ -25,6 +26,9 @@ TEST(Aie2ProviderTest, SelectsNamedPhoenixProfileFromProviderEnvironment) {
   EXPECT_NE(loom_aie2_target_provider.target_fact_type, nullptr);
   EXPECT_NE(loom_aie2_target_provider.register_context, nullptr);
   EXPECT_NE(loom_aie2_target_provider.materialize_definition, nullptr);
+  EXPECT_EQ(loom_aie2_target_provider.low_verify_provider_list.count, 1u);
+  EXPECT_EQ(loom_aie2_target_provider.low_verify_provider_list.values[0],
+            &loom_aie2_low_verify_provider);
   EXPECT_EQ(loom_aie2_target_provider_set.provider_count, 1u);
   EXPECT_EQ(loom_aie2_target_provider_set.providers[0],
             &loom_aie2_target_provider);

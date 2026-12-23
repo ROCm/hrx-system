@@ -67,12 +67,45 @@ loom_cc_library(
 )
 
 loom_cc_library(
+    name = "core_structure",
+    srcs = ["core_structure.c"],
+    hdrs = ["core_structure.h"],
+    visibility = ["//loom/src/loom/target/arch/amd/xdna/aie2:implementation"],
+    deps = [
+        "//loom/src/loom/ir",
+        "//loom/src/loom/ops/low",
+        "//runtime/src/iree/base",
+    ],
+)
+
+loom_cc_library(
+    name = "low_verify",
+    srcs = ["low_verify.c"],
+    hdrs = ["low_verify.h"],
+    visibility = ["//loom/src/loom/target/arch/amd/xdna/aie2:implementation"],
+    deps = [
+        ":core_structure",
+        "//loom/src/loom/codegen/low:diagnostics",
+        "//loom/src/loom/codegen/low:verify",
+        "//loom/src/loom/error:error_defs",
+        "//loom/src/loom/error:parameter",
+        "//loom/src/loom/ir",
+        "//loom/src/loom/ops:op_defs",
+        "//loom/src/loom/ops/low",
+        "//loom/src/loom/target:registers",
+        "//loom/src/loom/target/arch/amd/xdna/aie2/descriptors:core",
+        "//runtime/src/iree/base",
+    ],
+)
+
+loom_cc_library(
     name = "provider",
     srcs = ["provider.c"],
     hdrs = ["provider.h"],
     visibility = ["//visibility:public"],
     deps = [
         ":facts",
+        ":low_verify",
         ":profile",
         "//loom/src/loom/target:provider",
         "//loom/src/loom/target/arch/amd/xdna/aie2/descriptors:registry",
@@ -133,7 +166,10 @@ loom_cc_test(
 
 loom_check_test_suite(
     name = "test",
-    srcs = ["target_record.loom-test"],
+    srcs = [
+        "core_admission.loom-test",
+        "target_record.loom-test",
+    ],
     target_compatible_with = loom_config_compatible_with([
         "//loom/config/arch:aie2",
     ]),

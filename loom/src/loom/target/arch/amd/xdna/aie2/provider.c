@@ -8,9 +8,14 @@
 
 #include "loom/target/arch/amd/xdna/aie2/descriptors/low_registry.h"
 #include "loom/target/arch/amd/xdna/aie2/facts.h"
+#include "loom/target/arch/amd/xdna/aie2/low_verify.h"
 #include "loom/target/arch/amd/xdna/aie2/ops/registry.h"
 #include "loom/target/arch/amd/xdna/aie2/ops/target.h"
 #include "loom/target/arch/amd/xdna/aie2/profile.h"
+
+static const loom_low_verify_provider_t* const kAie2LowVerifyProviders[] = {
+    &loom_aie2_low_verify_provider,
+};
 
 const loom_target_provider_t loom_aie2_target_provider = {
     .profile_type = &loom_aie2_target_profile_type,
@@ -18,6 +23,11 @@ const loom_target_provider_t loom_aie2_target_provider = {
     .register_context = loom_aie2_register_context,
     .initialize_low_descriptor_registry =
         loom_aie2_low_descriptor_registry_initialize,
+    .low_verify_provider_list =
+        {
+            .count = IREE_ARRAYSIZE(kAie2LowVerifyProviders),
+            .values = kAie2LowVerifyProviders,
+        },
     .select_profile = loom_aie2_select_profile,
     .target_fact_type = &loom_aie2_target_fact_type,
 };
