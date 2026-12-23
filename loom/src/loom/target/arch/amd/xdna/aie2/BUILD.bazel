@@ -290,6 +290,56 @@ loom_cc_library(
 )
 
 loom_cc_library(
+    name = "product",
+    srcs = ["emit/product.c"],
+    hdrs = ["emit/product.h"],
+    visibility = ["//loom/src/loom/target/arch/amd/xdna/aie2:implementation"],
+    deps = [
+        ":facts",
+        ":leaf_compile",
+        ":profile",
+        "//loom/src/loom/ops/low",
+        "//loom/src/loom/target:low_descriptor_registry",
+        "//loom/src/loom/target:profile",
+        "//loom/src/loom/target/arch/amd/xdna/aie2/array:plan",
+        "//loom/src/loom/target/arch/amd/xdna/aie2/descriptors:registry",
+        "//loom/src/loom/target/arch/amd/xdna/aie2/machine",
+        "//loom/src/loom/target/arch/amd/xdna/array:facts",
+        "//loom/src/loom/target/arch/amd/xdna/array:registers",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal",
+        "//runtime/src/iree/base/internal:arena",
+        "//runtime/src/iree/schemas:xdna_transaction",
+    ],
+)
+
+loom_cc_test(
+    name = "product_test",
+    srcs = ["emit/product_test.cc"],
+    deps = [
+        ":product",
+        "//loom/src/loom/codegen/low:text_asm",
+        "//loom/src/loom/format/text:parser",
+        "//loom/src/loom/ir",
+        "//loom/src/loom/ops:op_registry",
+        "//loom/src/loom/target:low_descriptor_registry",
+        "//loom/src/loom/target/arch/amd/xdna/aie2/descriptors:registry",
+        "//loom/src/loom/target/arch/amd/xdna/aie2/ops",
+        "//loom/src/loom/target/arch/amd/xdna/array:facts",
+        "//loom/src/loom/target/arch/amd/xdna/array:registers",
+        "//loom/src/loom/testing:diagnostic_matchers",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal:arena",
+        "//runtime/src/iree/hal/driver/amd/xdna/image",
+        "//runtime/src/iree/hal/driver/amd/xdna/image:target",
+        "//runtime/src/iree/hal/driver/amd/xdna/image/testing:image_fixture",
+        "//runtime/src/iree/schemas:xdna_transaction",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
+loom_cc_library(
     name = "math_policy",
     srcs = ["math_policy.c"],
     hdrs = ["math_policy.h"],
