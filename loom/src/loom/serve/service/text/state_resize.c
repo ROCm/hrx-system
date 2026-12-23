@@ -289,7 +289,7 @@ iree_status_t loom_serve_text_state_resize(loom_serve_text_state_t* state,
       if (length <= iree_hal_buffer_byte_length(*root)) {
         // The cache can expose new bytes without changing its mappings.
         status = loom_runtime_virtual_buffer_grow_async(
-            state->memory.buffers[i], length, NULL, 0,
+            state->memory.buffers[i], length, NULL, 0, NULL, 0,
             &state->memory.growth.operations[i]);
         continue;
       }
@@ -297,9 +297,14 @@ iree_status_t loom_serve_text_state_resize(loom_serve_text_state_t* state,
           state->device, IREE_HAL_QUEUE_FAMILY_AFFINITY_ANY, 0,
           IREE_HAL_SEMAPHORE_FLAG_DEFAULT, &state->memory.growth.semaphores[i]);
       if (iree_status_is_ok(status)) {
+        // Snapshot prior GPU work so the relocation unbind host-waits for it
+        // before unmapping the old address. Without this, in-flight kernels
+        // using the old translation can observe a page fault (DEVICE_LOST).
+        const loom_runtime_execution_frontier_t frontier =
+            loom_runtime_execution_frontier(state->execution);
         status = loom_runtime_virtual_buffer_grow_async(
-            state->memory.buffers[i], length,
-            state->memory.growth.semaphores[i], 1,
+            state->memory.buffers[i], length, frontier.semaphores[0],
+            frontier.values[0], state->memory.growth.semaphores[i], 1,
             &state->memory.growth.operations[i]);
       }
       if (iree_status_is_ok(status)) {

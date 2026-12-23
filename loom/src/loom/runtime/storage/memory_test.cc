@@ -420,7 +420,7 @@ TEST_F(MemoryTest, ReservationGrowthPreservesSparseBackingWithoutCopying) {
     iree_hal_buffer_retain(previous);
     loom_runtime_memory_operation_t* operation = nullptr;
     IREE_ASSERT_OK(loom_runtime_virtual_buffer_grow_async(
-        first, slabs * kSlabSize, nullptr, 0, &operation));
+        first, slabs * kSlabSize, nullptr, 0, nullptr, 0, &operation));
     loom_runtime_memory_operation_await(operation);
     IREE_ASSERT_OK(loom_runtime_memory_operation_query_status(operation));
     loom_runtime_memory_operation_free(operation);
@@ -511,7 +511,7 @@ TEST_F(MemoryTest, FailedReservationGrowthKeepsBackingUntilCheckedDetach) {
   mapping_queue.fail_next_map = true;
   loom_runtime_memory_operation_t* operation = nullptr;
   IREE_ASSERT_OK(loom_runtime_virtual_buffer_grow_async(
-      first, 4 * kSlabSize, nullptr, 0, &operation));
+      first, 4 * kSlabSize, nullptr, 0, nullptr, 0, &operation));
   loom_runtime_memory_operation_await(operation);
   IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
                         loom_runtime_memory_operation_query_status(operation));
