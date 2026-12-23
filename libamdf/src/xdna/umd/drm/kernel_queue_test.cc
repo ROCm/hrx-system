@@ -125,10 +125,14 @@ class LinuxXdnaKernelQueueTest : public ::testing::Test {
  protected:
   void SetUp() override {
     native_state = &native_;
+    profile_.execution_capabilities =
+        AMDF_XDNA_EXECUTION_CAPABILITY_TRANSACTION_INTERPRETER_V1 |
+        AMDF_XDNA_EXECUTION_CAPABILITY_ELF_INSTRUCTIONS;
     device_.host_allocator = amdf_allocator_system();
     device_.descriptor = 42;
     device_.page_size = 4096;
     device_.cache_line_size = 64;
+    device_.profile = &profile_;
     context_.device = &device_;
     context_.handle = 7;
     if (native_.controller.capacity != 0) {
@@ -172,6 +176,8 @@ class LinuxXdnaKernelQueueTest : public ::testing::Test {
 
   // Controlled native dependency state.
   NativeState native_;
+  // Transaction transport profile selecting ELF packet framing.
+  amdf_xdna_device_profile_t profile_ = {};
   // Borrowed native device and context with no live hardware resources.
   amdf_xdna_umd_device_t device_ = {};
   // Context owning the exclusive queue lease.

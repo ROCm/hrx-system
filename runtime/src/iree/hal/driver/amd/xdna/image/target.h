@@ -49,6 +49,11 @@ typedef struct iree_hal_amd_xdna_image_target_t {
   bool supports_controller_groups;
 } iree_hal_amd_xdna_image_target_t;
 
+// Selects the NPU1 transaction profile for a logical AIE2 placement. The
+// caller supplies the admitted placement geometry.
+iree_hal_amd_xdna_image_target_t iree_hal_amd_xdna_image_target_aie2(
+    uint16_t column_count, uint16_t row_count);
+
 // Selects the NPU2 transaction profile for a logical AIE2P placement. An
 // unassigned profile can run standalone AIE images with their own requirements.
 // The caller supplies the admitted column count.

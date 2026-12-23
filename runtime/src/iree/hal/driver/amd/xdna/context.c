@@ -113,9 +113,15 @@ static iree_status_t iree_hal_amd_xdna_context_select_image_target(
                             device->array.row_count);
   }
   const uint16_t rows = (uint16_t)device->array.row_count;
-  if (context->endpoint_info.architecture == AMDF_XDNA_ARCHITECTURE_AIE2P &&
+  if (context->endpoint_info.architecture == AMDF_XDNA_ARCHITECTURE_AIE2 &&
       format.format == AMDF_XDNA_BINARY_FORMAT_TRANSACTION &&
       format.version == AMDF_XDNA_TRANSACTION_FORMAT_VERSION_0_1) {
+    context->target =
+        iree_hal_amd_xdna_image_target_aie2(column_count, rows);
+  } else if (context->endpoint_info.architecture ==
+                 AMDF_XDNA_ARCHITECTURE_AIE2P &&
+             format.format == AMDF_XDNA_BINARY_FORMAT_TRANSACTION &&
+             format.version == AMDF_XDNA_TRANSACTION_FORMAT_VERSION_0_1) {
     context->target = iree_hal_amd_xdna_image_target_aie2p(
         iree_make_cstring_view(context->endpoint_info.target_id), column_count);
     context->target.context.row_count = rows;

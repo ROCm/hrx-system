@@ -23,6 +23,9 @@ struct amdf_xdna_umd_context_t {
   uint32_t completion_syncobj;
   // Driver-owned controller ring in context-lifetime shared backing.
   amdf_linux_xdna_buffer_t controller_queue;
+  // Firmware-configured no-effects PDI for transaction-interpreter targets
+  // whose command transport requires a CU image before submission.
+  amdf_linux_xdna_buffer_t bootstrap_pdi;
   // Validated native ring capacity, or zero for the DRM timeline path.
   uint32_t controller_capacity;
   // Exclusive lease to publish work and consume its native results.

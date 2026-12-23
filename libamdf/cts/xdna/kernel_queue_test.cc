@@ -24,13 +24,16 @@
 
 namespace {
 
-std::vector<uint8_t> MakeNoOpTransaction() {
+std::vector<uint8_t> MakeNoOpTransactionBytes(uint8_t device_generation,
+                                              uint8_t column_count,
+                                              uint8_t row_count,
+                                              uint8_t memory_row_count) {
   std::vector<uint8_t> bytes(64);
-  bytes[1] = 1;   // Transaction version 0.1.
-  bytes[2] = 4;   // AIE2P generation.
-  bytes[3] = 6;   // Physical row count.
-  bytes[4] = 1;   // Logical column count.
-  bytes[5] = 1;   // Memory row count.
+  bytes[1] = 1;  // Transaction version 0.1.
+  bytes[2] = device_generation;
+  bytes[3] = row_count;
+  bytes[4] = column_count;
+  bytes[5] = memory_row_count;
   bytes[8] = 12;  // Twelve four-byte XAIE_IO_NOOP operations.
   bytes[12] = bytes.size();
   for (size_t offset = 16; offset < bytes.size(); offset += 4) {
@@ -129,6 +132,30 @@ class XdnaKernelQueueTest : public XdnaContextFixture {
                AMDF_XDNA_BINARY_FORMAT_CONTROLLER &&
            device_info_.instruction.format.version ==
                AMDF_XDNA_CONTROLLER_FORMAT_VERSION_1;
+  }
+
+  std::vector<uint8_t> MakeNoOpTransaction() const {
+    amdf_xdna_endpoint_info_t endpoint_info = {
+        .type = AMDF_STRUCTURE_TYPE_XDNA_ENDPOINT_INFO,
+        .structure_size = sizeof(endpoint_info),
+    };
+    EXPECT_EQ(xdna_api_->endpoint_query_info(endpoint_, &endpoint_info),
+              AMDF_STATUS_OK);
+    uint8_t generation = 0;
+    switch (endpoint_info.architecture) {
+      case AMDF_XDNA_ARCHITECTURE_AIE2:
+        generation = 3;
+        break;
+      case AMDF_XDNA_ARCHITECTURE_AIE2P:
+        generation = 4;
+        break;
+      default:
+        ADD_FAILURE() << "unsupported transaction architecture";
+        break;
+    }
+    return ::MakeNoOpTransactionBytes(
+        generation, static_cast<uint8_t>(device_info_.array.column_count),
+        static_cast<uint8_t>(device_info_.array.row_count), 1);
   }
 
   std::vector<uint8_t> MakeNoOp() const {

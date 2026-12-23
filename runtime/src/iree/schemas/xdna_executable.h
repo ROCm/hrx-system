@@ -61,6 +61,11 @@ enum {
   IREE_XDNA_ELF_CONTROLLER_PAGE_SIZE = 8192,
 };
 
+// Common AIE2 Phoenix transaction profile. Firmware protocol 5.8 is the
+// minimum exposing AIE2_NPU_COMMAND for non-ELF transaction submission.
+#define IREE_XDNA_ELF_PROFILE_AIE2 UINT64_C(0x4149453200000001)
+#define IREE_XDNA_ELF_ABI_NPU1_TRANSACTION_0_1 UINT64_C(0x4E50553100050008)
+
 // Common AIE4 instructions and the controller page protocol. Core
 // features specific to one AIE4 variant require a distinct execution profile.
 #define IREE_XDNA_ELF_PROFILE_AIE4 UINT64_C(0x4149453400000001)
@@ -75,6 +80,7 @@ typedef enum iree_xdna_elf_identity_e {
   IREE_XDNA_ELF_ABI_VERSION_NONE = 0,
   IREE_XDNA_ELF_FILE_TYPE_EXEC = 2,
   IREE_XDNA_ELF_MACHINE_AIE = 264,
+  IREE_XDNA_ELF_AIE2_FLAGS = 2,
   IREE_XDNA_ELF_AIE2P_FLAGS = 3,
   IREE_XDNA_ELF_AIE4_FLAGS = 6,
 } iree_xdna_elf_identity_t;
@@ -82,6 +88,7 @@ typedef enum iree_xdna_elf_identity_e {
 // Native images use the core architecture value in both their ELF flags and
 // their metadata. The execution profile distinguishes finer ISA requirements.
 typedef enum iree_xdna_target_generation_e {
+  IREE_XDNA_TARGET_GENERATION_AIE2 = IREE_XDNA_ELF_AIE2_FLAGS,
   IREE_XDNA_TARGET_GENERATION_AIE2P = IREE_XDNA_ELF_AIE2P_FLAGS,
   IREE_XDNA_TARGET_GENERATION_AIE4 = IREE_XDNA_ELF_AIE4_FLAGS,
 } iree_xdna_target_generation_t;

@@ -370,11 +370,22 @@ amdf_status_t amdf_xdna_umd_kernel_queue_create(
 
 uint32_t amdf_xdna_umd_kernel_queue_maximum_command_count(
     const amdf_xdna_umd_kernel_queue_t* queue) {
+  // The amdxdna aie2 command-list transport holds at most 32 chained commands
+  // in its 4 KiB chain buffer. Non-ELF AIE2 commands also carry the fixed
+  // argument payload, so the driver-side chain limit is the binding bound.
+  uint32_t limit = AMDF_XDNA_UMD_KERNEL_QUEUE_MAXIMUM_COMMAND_COUNT;
+  const amdf_xdna_device_profile_t* profile =
+      queue->context->device->profile;
+  if (profile != NULL &&
+      (profile->execution_capabilities &
+       AMDF_XDNA_EXECUTION_CAPABILITY_TRANSACTION_INTERPRETER_V1) != 0 &&
+      (profile->execution_capabilities &
+       AMDF_XDNA_EXECUTION_CAPABILITY_ELF_INSTRUCTIONS) == 0) {
+    limit = 32u;
+  }
   const uint32_t available =
       queue->packet_count > 2 ? queue->packet_count - 1 : 1;
-  return available < AMDF_XDNA_UMD_KERNEL_QUEUE_MAXIMUM_COMMAND_COUNT
-             ? available
-             : AMDF_XDNA_UMD_KERNEL_QUEUE_MAXIMUM_COMMAND_COUNT;
+  return available < limit ? available : limit;
 }
 
 bool amdf_xdna_umd_kernel_queue_has_capacity(
@@ -463,8 +474,13 @@ amdf_status_t amdf_xdna_umd_kernel_queue_submit(
       // before firmware becomes its writer.
       amdf_linux_host_cache_transfer(packet->host_pointer, sizeof(uint32_t),
                                      queue->context->device->cache_line_size);
-    } else {
+    } else if ((queue->context->device->profile->execution_capabilities &
+                AMDF_XDNA_EXECUTION_CAPABILITY_ELF_INSTRUCTIONS) != 0) {
       amdf_xdna_elf_packet_build(commands[i].instruction_address,
+                                 commands[i].instruction_byte_length,
+                                 packet->host_pointer);
+    } else {
+      amdf_xdna_npu_packet_build(commands[i].instruction_address,
                                  commands[i].instruction_byte_length,
                                  packet->host_pointer);
     }

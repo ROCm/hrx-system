@@ -75,6 +75,9 @@ class LinuxXdnaContextAdmissionTest : public ::testing::Test {
     device_info_.array.column_count = 8;
     device_info_.instruction.address_alignment = kHeapBytes;
     profile_.info = &device_info_;
+    profile_.execution_capabilities =
+        AMDF_XDNA_EXECUTION_CAPABILITY_TRANSACTION_INTERPRETER_V1 |
+        AMDF_XDNA_EXECUTION_CAPABILITY_ELF_INSTRUCTIONS;
     profile_.dma = {.byte_offset = 0x80000000u, .address_bit_count = 48};
     profile_.rows.core_count = 4;
     profile_.rows.memory_count = 1;
@@ -392,7 +395,7 @@ extern "C" int __wrap_ioctl(int descriptor, unsigned long request, ...) {
     EXPECT_EQ(pread(descriptor, instructions.data(), sizeof(instructions), 0),
               sizeof(instructions));
     EXPECT_EQ(instructions[0], 0x06040100u);
-    EXPECT_EQ(instructions[1], 0x00000101u);
+    EXPECT_EQ(instructions[1], 0x00000108u);
     EXPECT_EQ(instructions[2], 12u);
     EXPECT_EQ(instructions[3], 64u);
     for (size_t i = 4; i < instructions.size(); ++i) {

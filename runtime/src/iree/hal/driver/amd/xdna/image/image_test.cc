@@ -65,6 +65,19 @@ TEST(ImageTest, RequiresCompatibleControllerPagesAndAddressFields) {
                         Admit(transaction.Build()));
 }
 
+TEST(ImageTest, AdmitsAie2TransactionProfile) {
+  auto fixture = ImageFixture();
+  const auto target = iree_hal_amd_xdna_image_target_aie2(1, 6);
+  EXPECT_EQ(target.identity.target_generation,
+            IREE_XDNA_TARGET_GENERATION_AIE2);
+  fixture.header.target_generation = IREE_XDNA_TARGET_GENERATION_AIE2;
+  fixture.header.device_profile_id = target.identity.device_profile_id;
+  fixture.header.firmware_abi_id = target.identity.firmware_abi_id;
+  IREE_ASSERT_OK(Admit(fixture.Build(), target));
+  IREE_EXPECT_STATUS_IS(StatusCode::kFailedPrecondition,
+                        Admit(fixture.Build(), MakeImageTarget()));
+}
+
 TEST(ImageTest, RequiresConcurrentControllersAndWholeProgramSlots) {
   auto target = iree_hal_amd_xdna_image_target_aie4(2, 6);
   auto fixture = ImageFixture::ColumnPrograms();

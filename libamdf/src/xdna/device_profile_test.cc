@@ -64,13 +64,28 @@ TEST(XdnaDeviceProfileTest, SeparatesIdentityFromNativeGeometry) {
   }
 }
 
-TEST(XdnaDeviceProfileTest, IdentityDoesNotPromiseExecution) {
+TEST(XdnaDeviceProfileTest, PhoenixAdmitsAie2TransactionWithoutElfTransport) {
   const auto endpoint = MakeXdnaEndpointInfo(0x1502u, 0x00u);
   amdf_xdna_endpoint_info_t identity = {};
   ASSERT_TRUE(amdf_xdna_query_endpoint_info(&endpoint, &identity));
   EXPECT_EQ(identity.architecture, AMDF_XDNA_ARCHITECTURE_AIE2);
   EXPECT_STREQ(identity.target_id, "amd.xdna.phoenix.1502_00");
-  EXPECT_EQ(amdf_xdna_lookup_device_target(&endpoint), nullptr);
+  const auto* device_target = amdf_xdna_lookup_device_target(&endpoint);
+  ASSERT_NE(device_target, nullptr);
+  amdf_xdna_device_info_t info = {};
+  amdf_xdna_device_profile_t profile = {};
+  amdf_xdna_device_profile_initialize(device_target, &info, &profile);
+  EXPECT_EQ(profile.info, &info);
+  EXPECT_EQ(profile.execution_capabilities,
+            AMDF_XDNA_EXECUTION_CAPABILITY_TRANSACTION_INTERPRETER_V1);
+  EXPECT_EQ(profile.firmware_heap_byte_length, 64u * 1024u * 1024u);
+  EXPECT_EQ(profile.dma.byte_offset, UINT32_C(0x80000000));
+  EXPECT_EQ(profile.dma.address_bit_count, 48u);
+  EXPECT_EQ(profile.transaction.device_generation, 3u);
+  EXPECT_EQ(profile.bootstrap, nullptr);
+  EXPECT_EQ(info.instruction.format.format, AMDF_XDNA_BINARY_FORMAT_TRANSACTION);
+  EXPECT_EQ(info.instruction.format.version,
+            AMDF_XDNA_TRANSACTION_FORMAT_VERSION_0_1);
 }
 
 TEST(XdnaDeviceProfileTest,

@@ -37,6 +37,18 @@ static const amdf_xdna_device_profile_t amdf_xdna_aie2p_defaults = {
     .transaction = {.device_generation = 4},
 };
 
+// Phoenix uses the AIE2 transaction interpreter through non-ELF ERT_START_CU
+// command lists. Its firmware does not implement the AIE2P
+// ERT_START_NPU_PREEMPT_ELF transport.
+static const amdf_xdna_device_profile_t amdf_xdna_aie2_defaults = {
+    .info = &amdf_xdna_aie2p_info,
+    .execution_capabilities =
+        AMDF_XDNA_EXECUTION_CAPABILITY_TRANSACTION_INTERPRETER_V1,
+    .firmware_heap_byte_length = 64u * 1024u * 1024u,
+    .dma = {.byte_offset = UINT32_C(0x80000000), .address_bit_count = 48},
+    .transaction = {.device_generation = 3},
+};
+
 static const amdf_xdna_device_info_t amdf_xdna_aie4_info = {
     .type = AMDF_STRUCTURE_TYPE_XDNA_DEVICE_INFO,
     .structure_size = sizeof(amdf_xdna_device_info_t),
@@ -72,6 +84,9 @@ static const amdf_xdna_device_target_t amdf_xdna_npu5_target = {
     .defaults = &amdf_xdna_aie2p_defaults,
     .bootstrap = &amdf_xdna_npu5_bootstrap,
 };
+static const amdf_xdna_device_target_t amdf_xdna_npu1_target = {
+    .defaults = &amdf_xdna_aie2_defaults,
+};
 
 typedef struct amdf_xdna_endpoint_identity_t {
   // Exact AMD PCI device identifier, including classic, PF, and VF roles.
@@ -91,7 +106,7 @@ typedef struct amdf_xdna_endpoint_identity_t {
 // Recognition is passive and does not imply an activation or execution profile.
 static const amdf_xdna_endpoint_identity_t amdf_xdna_endpoint_identities[] = {
     {0x1502, 0x00, AMDF_XDNA_ARCHITECTURE_AIE2, "amd.xdna.phoenix.1502_00",
-     NULL},
+     &amdf_xdna_npu1_target},
     {0x17f0, 0x10, AMDF_XDNA_ARCHITECTURE_AIE2P, "amd.xdna.strix.17f0_10",
      &amdf_xdna_npu4_target},
     {0x17f0, 0x11, AMDF_XDNA_ARCHITECTURE_AIE2P, "amd.xdna.strix_halo.17f0_11",
