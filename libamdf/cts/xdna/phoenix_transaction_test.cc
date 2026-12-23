@@ -361,6 +361,81 @@ TEST_F(PhoenixTransactionTest, ExecutesRegisterWritePollWithFourColumnHeader) {
   prepared_ = false;
 }
 
+TEST_F(PhoenixTransactionTest, ExecutesMinimalAie2CoreWorkerAndObservesStore) {
+  // Physical column 1, core row 2 (tile address (col<<25)|(row<<20)).
+  // Column 0 is reserved for the Phoenix ShimPL and is never used here.
+  constexpr uint32_t kColumn = 1;
+  constexpr uint32_t kRow = 2;
+  constexpr uint32_t kCoreTile = (kColumn << 25) | (kRow << 20);
+  constexpr uint32_t kProgramMemory = 0x00020000;
+  constexpr uint32_t kCoreControl = 0x00032000;
+  constexpr uint32_t kCoreStatus = 0x00032004;
+  constexpr uint32_t kCoreControlReset = 1u << 1;
+  constexpr uint32_t kCoreControlEnable = 1u << 0;
+  constexpr uint32_t kCoreStatusDone = 1u << 20;
+  // The core CPU reaches its own 64 KiB data memory through the AIE2 "self"
+  // load window at 0x70000 (MLIR-AIE AIE2TargetModel::getMemInternalBaseAddress
+  // / getMemEastBaseAddress; npu1.py local_load_base). The host transaction
+  // reaches the same bytes at tile-relative offset 0x100.
+  constexpr uint32_t kDataMemoryOffset = 0x100;
+  constexpr uint32_t kSentinel = 0xa5a5a5a5u;
+  constexpr uint32_t kWorkerValue = 0x1502c0deu;
+
+  // Hand-authored linked AIE2 .text at PC zero, derived from the pinned
+  // LLVM-AIE a4c2bbf4fdaff89a184e392cc5132ce492a3235c TableGen encodings:
+  //   0x0000: movxm r0, #0x1502c0de        6 bytes  55 bc 01 c0 02 15
+  //   0x0006: movxm p0, #0x70100           6 bytes  55 00 62 00 07 00
+  //   0x000c: st r0, [p0, #0]              4 bytes  19 80 02 08
+  //   0x0010: done                         4 bytes  19 08 00 10
+  // MOVXM_lng_cg, ST_dms_sts_idx_imm, and DONE are standalone bundles:
+  // 48-bit lng (I48_LNG), 32-bit st (I32_ST), and 32-bit alu (I32_ALU).
+  // Field values: mMvSclDstCg r0=0 and p0=3, source mSclSt r0=0, ptr p0=0,
+  // immediate offset 0, signed 32-bit constant 0x1502c0de, and pointer
+  // value 0x70000 + kDataMemoryOffset = 0x70100.
+  constexpr uint32_t kWorkerProgramWords[] = {
+      0xc001bc55u,  // bytes 0..3: 55 bc 01 c0
+      0x00551502u,  // bytes 4..7: 02 15 55 00
+      0x00070062u,  // bytes 8..11: 62 00 07 00
+      0x08028019u,  // bytes 12..15: 19 80 02 08
+      0x10000819u,  // bytes 16..19: 19 08 00 10
+  };
+  constexpr uint32_t kWorkerProgramWordCount =
+      sizeof(kWorkerProgramWords) / sizeof(kWorkerProgramWords[0]);
+
+  // Load/start sequence from MLIR-AIE AIETargetXAIEV2.cpp and AIE-RT
+  // xaie_core.c/xaie_core_aieml.c:
+  //   Core_Control Reset=1 Enable=0 -> load program memory via BLOCKWRITE ->
+  //   Reset=0 -> Enable=1 -> poll store and Core_Status.Done -> Reset=1
+  //   Enable=0 to leave the core disabled/reset.
+  std::vector<uint8_t> bytes;
+  BeginTransaction(bytes);
+  AppendMaskWrite32(bytes, kCoreTile + kCoreControl,
+                    kCoreControlReset, kCoreControlReset | kCoreControlEnable);
+  // Initialize the data-memory cell so observing the worker value is not an
+  // artifact of stale tile state.
+  AppendWrite32(bytes, kCoreTile + kDataMemoryOffset, kSentinel);
+  AppendMaskPoll32(bytes, kCoreTile + kDataMemoryOffset, kSentinel,
+                   0xffffffffu);
+  AppendBlockWrite32(bytes, kColumn, kRow, kCoreTile + kProgramMemory,
+                     kWorkerProgramWords, kWorkerProgramWordCount);
+  AppendMaskWrite32(bytes, kCoreTile + kCoreControl, 0, kCoreControlReset);
+  AppendMaskWrite32(bytes, kCoreTile + kCoreControl, kCoreControlEnable,
+                    kCoreControlEnable);
+  AppendMaskPoll32(bytes, kCoreTile + kDataMemoryOffset, kWorkerValue,
+                   0xffffffffu);
+  AppendMaskPoll32(bytes, kCoreTile + kCoreStatus, kCoreStatusDone,
+                   kCoreStatusDone);
+  AppendMaskWrite32(bytes, kCoreTile + kCoreControl,
+                    kCoreControlReset, kCoreControlReset | kCoreControlEnable);
+  FinishTransaction(bytes, 9);
+  ASSERT_EQ(bytes.size(), 16u + 7u * 32u + 24u + (16u + 20u));
+
+  ASSERT_NO_FATAL_FAILURE(Prepare(bytes));
+  ASSERT_NO_FATAL_FAILURE(SubmitAndWait());
+  ASSERT_TRUE(execution_.Release(api_, xdna_api_));
+  prepared_ = false;
+}
+
 TEST_F(PhoenixTransactionTest, CopiesGuardedDdrBuffersThroughShimDmaLoopback) {
   constexpr uint32_t kBufferBytes = 512;
   constexpr uint32_t kDataOffset = 128;
