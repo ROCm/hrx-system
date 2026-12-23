@@ -47,8 +47,7 @@ SLOT_BIT_COUNTS = {
 
 # Complete instruction encodings extracted from the pinned LLVM-AIE AIE2
 # TableGen sources (AIE2GenInstrFormats.td, AIE2InstrInfo.td,
-# AIE2GenInstrInfo.td, AIE2GenFixupInstrInfo.td). The initial scalar/move
-# forms retain their original field names; remaining forms use LLVM's
+# AIE2GenInstrInfo.td, AIE2GenFixupInstrInfo.td). All forms use LLVM's
 # explicitly declared operand field names. Delay-slot branches/return use 5
 # slots (AIEBaseInstrInfo NumDelaySlots).
 #
@@ -60,10 +59,10 @@ ACQ_COND_mLockId_reg|alu|2c04|0|mRx@15:0:5;mRy@5:0:5
 ACQ_mLockId_imm|alu|404|0|id@14:0:6;mRy@5:0:5
 ACQ_mLockId_reg|alu|2404|0|mRx@15:0:5;mRy@5:0:5
 ADC|alu|5|0|mRx@10:0:5;mRx0@15:0:5;mRy@5:0:5
-ADD|alu|1|0|d0@10:0:5;s0@15:0:5;s1@5:0:5
+ADD|alu|1|0|mRx@10:0:5;mRx0@15:0:5;mRy@5:0:5
 ADD_NC|mv|33|0|dst@15:0:7;imm@2:0:2,6:2:4;s0@10:0:5
-ADD_add_r_ri|alu|6|0|d0@10:0:5;s0@15:0:5;imm@3:0:7
-AND|alu|9|0|d0@10:0:5;s0@15:0:5;s1@5:0:5
+ADD_add_r_ri|alu|6|0|mRx@10:0:5;mRx0@15:0:5;c7s@3:0:7
+AND|alu|9|0|mRx@10:0:5;mRx0@15:0:5;mRy@5:0:5
 ASHL|alu|1d|0|mRx@10:0:5;mRx0@15:0:5;mRy@5:0:5
 CLB|alu|38|0|mRx@10:0:5;mRx0@15:0:5
 CLZ|alu|78|0|mRx@10:0:5;mRx0@15:0:5
@@ -128,7 +127,7 @@ LSHL|alu|1b|0|mRx@10:0:5;mRx0@15:0:5;mRy@5:0:5
 LT|alu|15|0|mRx@10:0:5;mRx0@15:0:5;mRy@5:0:5
 LTU|alu|19|0|mRx@10:0:5;mRx0@15:0:5;mRy@5:0:5
 MOVA_lda_cg|lda|1|0|c11s@10:0:11;mLdaCg@1:0:7
-MOVXM_lng_cg|lng|1|0|dst@15:0:7;i@3:0:12,22:12:20
+MOVXM_lng_cg|lng|1|0|mMvSclDstCg@15:0:7;i@3:0:12,22:12:20
 MOVX_alu_cg|alu|2|0|dst@9:0:6;i@3:0:6,15:6:5
 MOVX_mvx_scl|alu|40|0|mCRm@11:0:4;mRx@15:0:5
 MOV_CNTR|mv|132|0|dst@15:0:3
@@ -160,7 +159,7 @@ MOV_mv_scl|mv|b2|0|mMvSclDst@15:0:7;mMvSclSrc@8:0:7
 MOV_mv_scl2ms|st|7800|0|src@1:0:7
 MOV_mv_scl2ms_doTlast_reg|st|87800|0|src@1:0:7
 MOV_mv_ss2scl|lda|600|0|mRa@3:0:5
-MUL_mul_r_rr|alu|1f|0|d0@10:0:5;s0@15:0:5;s1@5:0:5
+MUL_mul_r_rr|alu|1f|0|mRx@10:0:5;mRx0@15:0:5;mRy@5:0:5
 NE|alu|11|0|mRx@10:0:5;mRx0@15:0:5;mRy@5:0:5
 NEZ|alu|1f8|0|mRx@10:0:5;mRx0@15:0:5
 NOP|nop|0|0|-
@@ -171,7 +170,7 @@ NOPS|st|0|0|-
 NOPV|vec|1e0|0|-
 NOPX|alu|0|0|-
 NOPXM|lng|0|0|-
-OR|alu|b|0|d0@10:0:5;s0@15:0:5;s1@5:0:5
+OR|alu|b|0|mRx@10:0:5;mRx0@15:0:5;mRy@5:0:5
 PADDA_2D|lda|60c6|0|mod@15:0:3;ptr@18:0:3
 PADDA_3D|lda|c6|0|mod@15:0:2;ptr@18:0:3
 PADDA_lda_ptr_inc_idx|lda|20c6|0|mod@15:0:3;ptr@18:0:3
@@ -222,7 +221,7 @@ ST_dmv_sts_q_ag_idx_imm|st|a2a|0|imm@12:0:6;ptr@18:0:3;src@6:0:2
 ST_dmv_sts_q_ag_pstm_nrm|st|222a|0|mod@15:0:3;ptr@18:0:3;src@6:0:2
 ST_dmv_sts_q_ag_pstm_nrm_imm|st|62a|0|imm@11:0:7;ptr@18:0:3;src@6:0:2
 ST_dmv_sts_q_ag_spill|st|12a|0|imm@9:0:12;src@6:0:2
-SUB|alu|3|0|d0@10:0:5;s0@15:0:5;s1@5:0:5
+SUB|alu|3|0|mRx@10:0:5;mRx0@15:0:5;mRy@5:0:5
 VABS_GTZ_D16|mv|1801|0|cmp@15:0:3;d@18:0:4;s1@2:0:4
 VABS_GTZ_D32|mv|1802|0|cmp@15:0:3;d@18:0:4;s1@2:0:4
 VABS_GTZ_D8|mv|1800|0|cmp@15:0:3;d@18:0:4;s1@2:0:4
@@ -661,7 +660,7 @@ VUPS_S64_D32_mv_ups_x2c|mv|503e|0|dst@18:0:4;shft@15:0:2;src@6:0:4
 VUPS_S64_S16_mv_ups_w2c|mv|783e|0|dst@18:0:4;shft@15:0:2;src@6:0:5
 VUPS_S64_S32_mv_ups_w2b|mv|683e|0|dst@17:0:5;shft@15:0:2;src@6:0:5
 VUPS_S64_S32_mv_ups_x2c|mv|703e|0|dst@18:0:4;shft@15:0:2;src@6:0:4
-XOR|alu|d|0|d0@10:0:5;s0@15:0:5;s1@5:0:5
+XOR|alu|d|0|mRx@10:0:5;mRx0@15:0:5;mRy@5:0:5
 """
 
 _BUNDLE_ENCODING_RECORDS = """\
@@ -751,7 +750,9 @@ CORE_ENCODING_TABLE = encoding_table_from_records(
 )
 
 
-def _witness(symbol: str, expected_hex: str, *bundles: BundleInstance) -> EncodingWitness:
+def _witness(
+    symbol: str, expected_hex: str, *bundles: BundleInstance
+) -> EncodingWitness:
     return EncodingWitness(
         symbol=symbol, expected_bytes=bytes.fromhex(expected_hex), bundles=bundles
     )
@@ -798,7 +799,7 @@ _INITIAL_WITNESSES = (
         "99 20 ca 10",
         BundleInstance(
             "I32_ALU",
-            (_block_instruction("ADD", d0=5, s0=3, s1=2),),
+            (_block_instruction("ADD", mRx=5, mRx0=3, mRy=2),),
         ),
     ),
     _witness(
@@ -806,7 +807,7 @@ _INITIAL_WITNESSES = (
         "99 f1 ca 13",
         BundleInstance(
             "I32_ALU",
-            (_block_instruction("SUB", d0=5, s0=15, s1=15),),
+            (_block_instruction("SUB", mRx=5, mRx0=15, mRy=15),),
         ),
     ),
     _witness(
@@ -814,7 +815,7 @@ _INITIAL_WITNESSES = (
         "99 34 8a 10",
         BundleInstance(
             "I32_ALU",
-            (_block_instruction("AND", d0=5, s0=2, s1=3),),
+            (_block_instruction("AND", mRx=5, mRx0=2, mRy=3),),
         ),
     ),
     _witness(
@@ -822,7 +823,7 @@ _INITIAL_WITNESSES = (
         "99 f5 8a 13",
         BundleInstance(
             "I32_ALU",
-            (_block_instruction("OR", d0=5, s0=14, s1=15),),
+            (_block_instruction("OR", mRx=5, mRx0=14, mRy=15),),
         ),
     ),
     _witness(
@@ -830,7 +831,7 @@ _INITIAL_WITNESSES = (
         "99 56 0a 11",
         BundleInstance(
             "I32_ALU",
-            (_block_instruction("XOR", d0=5, s0=4, s1=5),),
+            (_block_instruction("XOR", mRx=5, mRx0=4, mRy=5),),
         ),
     ),
     _witness(
@@ -838,7 +839,7 @@ _INITIAL_WITNESSES = (
         "99 ff 8e 13",
         BundleInstance(
             "I32_ALU",
-            (_block_instruction("MUL_mul_r_rr", d0=7, s0=14, s1=15),),
+            (_block_instruction("MUL_mul_r_rr", mRx=7, mRx0=14, mRy=15),),
         ),
     ),
     _witness(
@@ -846,7 +847,7 @@ _INITIAL_WITNESSES = (
         "19 ff 0a 12",
         BundleInstance(
             "I32_ALU",
-            (_block_instruction("ADD_add_r_ri", d0=5, s0=8, imm=63),),
+            (_block_instruction("ADD_add_r_ri", mRx=5, mRx0=8, c7s=63),),
         ),
     ),
     _witness(
@@ -862,7 +863,7 @@ _INITIAL_WITNESSES = (
         "55 fe 1f f0 ff 7f",
         BundleInstance(
             "I48_LNG",
-            (_block_instruction("MOVXM_lng_cg", dst=0, i=2147483647),),
+            (_block_instruction("MOVXM_lng_cg", mMvSclDstCg=0, i=2147483647),),
         ),
     ),
     _witness(
@@ -1569,8 +1570,6 @@ def _witness_from_record(record: str) -> EncodingWitness:
 
 
 _WITNESS_RECORD_ENTRIES = tuple(
-    _witness_from_record(record)
-    for record in _WITNESS_RECORDS.splitlines()
-    if record
+    _witness_from_record(record) for record in _WITNESS_RECORDS.splitlines() if record
 )
 CORE_ENCODING_WITNESSES = (*_INITIAL_WITNESSES, *_WITNESS_RECORD_ENTRIES)
