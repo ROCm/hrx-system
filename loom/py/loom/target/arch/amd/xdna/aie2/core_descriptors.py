@@ -16,7 +16,7 @@ is imported.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import combinations
 from pathlib import Path
 from types import MappingProxyType
@@ -1006,6 +1006,120 @@ def _build_descriptor(
     )
 
 
+# Compiler-owned stack transfer descriptors reuse the owned physical spill
+# forms with carrier classes that match Low allocation values. Native spill
+# forms encode scalar registers through adapters; retargeting the stored class
+# preserves that adapter while removing bridge copies between alias classes.
+_STACK_TRANSFER_DEFINITIONS = (
+    (
+        "amd.xdna.aie2.stack.load.scalar",
+        "ld.stack.scalar",
+        "amd.xdna.aie2.lda.dms.spill.bank.mldascl.er",
+        "amd.xdna.aie2.er",
+        None,
+    ),
+    (
+        "amd.xdna.aie2.stack.store.scalar",
+        "st.stack.scalar",
+        "amd.xdna.aie2.st.dms.spill",
+        None,
+        "amd.xdna.aie2.er",
+    ),
+    (
+        "amd.xdna.aie2.stack.load.pointer",
+        "ld.stack.pointer",
+        "amd.xdna.aie2.lda.dms.spill.bank.mldascl.ep",
+        "amd.xdna.aie2.ep",
+        None,
+    ),
+    (
+        "amd.xdna.aie2.stack.store.pointer",
+        "st.stack.pointer",
+        "amd.xdna.aie2.st.dms.spill",
+        None,
+        "amd.xdna.aie2.ep",
+    ),
+    (
+        "amd.xdna.aie2.stack.load.vec128",
+        "ld.stack.vec128",
+        "amd.xdna.aie2.lda.dmv.lda.q.ag.spill",
+        "amd.xdna.aie2.vec128",
+        None,
+    ),
+    (
+        "amd.xdna.aie2.stack.store.vec128",
+        "st.stack.vec128",
+        "amd.xdna.aie2.st.dmv.sts.q.ag.spill",
+        None,
+        "amd.xdna.aie2.vec128",
+    ),
+    (
+        "amd.xdna.aie2.stack.load.vec256",
+        "ld.stack.vec256",
+        "amd.xdna.aie2.vlda.dmw.lda.w.ag.spill",
+        "amd.xdna.aie2.vec256",
+        None,
+    ),
+    (
+        "amd.xdna.aie2.stack.store.vec256",
+        "st.stack.vec256",
+        "amd.xdna.aie2.vst.dmw.sts.w.ag.spill",
+        None,
+        "amd.xdna.aie2.vec256",
+    ),
+    (
+        "amd.xdna.aie2.stack.load.acc256",
+        "ld.stack.acc256",
+        "amd.xdna.aie2.vlda.dmw.lda.am.ag.spill",
+        "amd.xdna.aie2.acc256",
+        None,
+    ),
+    (
+        "amd.xdna.aie2.stack.store.acc256",
+        "st.stack.acc256",
+        "amd.xdna.aie2.vst.dmw.sts.am.ag.spill",
+        None,
+        "amd.xdna.aie2.acc256",
+    ),
+)
+
+
+def _stack_transfer_descriptors(base_by_key: dict[str, Descriptor]) -> list[Descriptor]:
+    result: list[Descriptor] = []
+    for (
+        key,
+        mnemonic,
+        base_key,
+        result_class,
+        operand_class,
+    ) in _STACK_TRANSFER_DEFINITIONS:
+        base = base_by_key[base_key]
+        role = OperandRole.RESULT if result_class is not None else OperandRole.OPERAND
+        reg_class = result_class if result_class is not None else operand_class
+        operands = tuple(
+            replace(
+                operand,
+                reg_alts=tuple(
+                    replace(alt, reg_class=reg_class) for alt in operand.reg_alts
+                ),
+            )
+            if operand.role is role
+            else operand
+            for operand in base.operands
+        )
+        asm_forms = tuple(replace(form, mnemonic=mnemonic) for form in base.asm_forms)
+        result.append(
+            replace(
+                base,
+                key=key,
+                mnemonic=mnemonic,
+                operands=operands,
+                asm_forms=asm_forms,
+            )
+        )
+    return result
+
+
 def _build_core_descriptor_set() -> DescriptorSet:
     descriptors: list[Descriptor] = []
     schedule_classes: dict[str, ScheduleClass] = {}
@@ -1027,6 +1141,12 @@ def _build_core_descriptor_set() -> DescriptorSet:
                     event = _memory_event_name(access, itinerary.memory)
                     memory_events[event] = itinerary.memory
             descriptors.append(descriptor)
+    base_descriptors_by_key = {row.key: row for row in descriptors}
+    for descriptor in _stack_transfer_descriptors(base_descriptors_by_key):
+        if descriptor.key in keys:
+            raise ValueError(f"duplicate AIE2 descriptor key {descriptor.key!r}")
+        keys.add(descriptor.key)
+        descriptors.append(descriptor)
     memory_event_map = {
         event: memory for event, memory in memory_events.items() if memory is not None
     }

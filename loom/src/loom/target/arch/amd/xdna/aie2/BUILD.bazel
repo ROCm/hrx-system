@@ -165,6 +165,107 @@ loom_cc_library(
 )
 
 loom_cc_library(
+    name = "call_abi",
+    srcs = ["call_abi.c"],
+    hdrs = ["call_abi.h"],
+    visibility = ["//loom/src/loom/target/arch/amd/xdna/aie2:implementation"],
+    deps = [
+        ":vector_carrier",
+        "//loom/src/loom/codegen/low/allocation:call",
+        "//loom/src/loom/codegen/low/allocation:target_constraints",
+        "//loom/src/loom/ir",
+        "//loom/src/loom/target:registers",
+        "//loom/src/loom/target/arch/amd/xdna/aie2/descriptors:core",
+        "//loom/src/loom/target/arch/amd/xdna/aie2/machine",
+        "//runtime/src/iree/base",
+    ],
+)
+
+loom_cc_library(
+    name = "stack_frame",
+    srcs = ["emit/stack_frame.c"],
+    hdrs = ["emit/stack_frame.h"],
+    visibility = ["//loom/src/loom/target/arch/amd/xdna/aie2:implementation"],
+    deps = [
+        "//loom/src/loom/codegen/low:storage_layout",
+        "//loom/src/loom/error:emitter",
+        "//loom/src/loom/error:parameter",
+        "//loom/src/loom/target/arch/amd/xdna:error_defs",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal:arena",
+    ],
+)
+
+loom_cc_library(
+    name = "spill",
+    srcs = ["emit/spill.c"],
+    hdrs = ["emit/spill.h"],
+    visibility = ["//loom/src/loom/target/arch/amd/xdna/aie2:implementation"],
+    deps = [
+        ":stack_frame",
+        "//loom/src/loom/codegen/low:allocation_materialization",
+        "//loom/src/loom/codegen/low:builder",
+        "//loom/src/loom/codegen/low:descriptors",
+        "//loom/src/loom/codegen/low/allocation:spill_plan",
+        "//loom/src/loom/ir",
+        "//loom/src/loom/ops/low",
+        "//loom/src/loom/target:registers",
+        "//loom/src/loom/target/arch/amd/xdna:error_defs",
+        "//loom/src/loom/target/arch/amd/xdna/aie2/descriptors:core",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal:arena",
+    ],
+)
+
+loom_cc_library(
+    name = "function_envelope",
+    srcs = ["emit/function_envelope.c"],
+    hdrs = ["emit/function_envelope.h"],
+    visibility = ["//loom/src/loom/target/arch/amd/xdna/aie2:implementation"],
+    deps = [
+        "//loom/src/loom/codegen/low:descriptors",
+        "//loom/src/loom/target/arch/amd/xdna/aie2/descriptors:core",
+        "//loom/src/loom/target/arch/amd/xdna/aie2/descriptors:encoding",
+        "//runtime/src/iree/base",
+    ],
+)
+
+loom_cc_library(
+    name = "leaf_compile",
+    srcs = ["emit/leaf_compile.c"],
+    hdrs = ["emit/leaf_compile.h"],
+    visibility = ["//loom/src/loom/target/arch/amd/xdna/aie2:implementation"],
+    deps = [
+        ":call_abi",
+        ":core_structure",
+        ":function_envelope",
+        ":spill",
+        ":stack_frame",
+        "//loom/src/loom/codegen/low:allocation",
+        "//loom/src/loom/codegen/low:descriptors",
+        "//loom/src/loom/codegen/low:diagnostics",
+        "//loom/src/loom/codegen/low:frame",
+        "//loom/src/loom/codegen/low:packet",
+        "//loom/src/loom/codegen/low/allocation:diagnostics",
+        "//loom/src/loom/codegen/low/allocation:target_constraints",
+        "//loom/src/loom/codegen/low/schedule:physical_issue",
+        "//loom/src/loom/ir",
+        "//loom/src/loom/ops/low",
+        "//loom/src/loom/target:registers",
+        "//loom/src/loom/target/arch/amd/xdna:error_defs",
+        "//loom/src/loom/target/arch/amd/xdna/aie:branch",
+        "//loom/src/loom/target/arch/amd/xdna/aie:instruction",
+        "//loom/src/loom/target/arch/amd/xdna/aie:program_capacity",
+        "//loom/src/loom/target/arch/amd/xdna/aie2/descriptors:core",
+        "//loom/src/loom/target/arch/amd/xdna/aie2/descriptors:encoding",
+        "//loom/src/loom/target/arch/amd/xdna/aie2/descriptors:registry",
+        "//loom/src/loom/target/arch/amd/xdna/aie2/encoding",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal:arena",
+    ],
+)
+
+loom_cc_library(
     name = "provider",
     srcs = ["provider.c"],
     hdrs = ["provider.h"],
@@ -230,6 +331,76 @@ loom_cc_test(
         "//loom/src/loom/target/arch/amd/xdna/aie2/descriptors:registry",
         "//loom/src/loom/target/arch/amd/xdna/aie2/lower",
         "//loom/src/loom/target/arch/amd/xdna/aie2/records:record_defs",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
+loom_cc_test(
+    name = "call_abi_test",
+    srcs = ["call_abi_test.cc"],
+    deps = [
+        ":call_abi",
+        "//loom/src/loom/ir",
+        "//loom/src/loom/target:registers",
+        "//loom/src/loom/target/arch/amd/xdna/aie2/descriptors:core",
+        "//loom/src/loom/target/arch/amd/xdna/aie2/machine",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
+loom_cc_test(
+    name = "spill_test",
+    srcs = ["spill_test.cc"],
+    deps = [
+        ":spill",
+        ":stack_frame",
+        "//loom/src/loom/codegen/low:builder",
+        "//loom/src/loom/codegen/low/allocation:spill_plan",
+        "//loom/src/loom/ir",
+        "//loom/src/loom/ops/low",
+        "//loom/src/loom/target:registers",
+        "//loom/src/loom/target/arch/amd/xdna/aie2/descriptors:core",
+        "//runtime/src/iree/base/internal:arena",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
+loom_cc_test(
+    name = "stack_frame_test",
+    srcs = ["stack_frame_test.cc"],
+    deps = [
+        ":function_envelope",
+        ":stack_frame",
+        "//loom/src/loom/target/arch/amd/xdna/aie2/descriptors:core",
+        "//loom/src/loom/target/arch/amd/xdna/aie2/descriptors:encoding",
+        "//runtime/src/iree/base/internal:arena",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
+loom_cc_test(
+    name = "leaf_compile_test",
+    srcs = ["leaf_compile_test.cc"],
+    deps = [
+        ":call_abi",
+        ":leaf_compile",
+        ":profile",
+        "//loom/src/loom/codegen/low:builder",
+        "//loom/src/loom/ir",
+        "//loom/src/loom/ops:op_registry",
+        "//loom/src/loom/ops/low",
+        "//loom/src/loom/target:profile",
+        "//loom/src/loom/target:registers",
+        "//loom/src/loom/target/arch/amd/xdna/aie2/descriptors:core",
+        "//loom/src/loom/target/arch/amd/xdna/aie2/descriptors:encoding",
+        "//loom/src/loom/target/arch/amd/xdna/aie2/descriptors:registry",
+        "//loom/src/loom/target/arch/amd/xdna/aie2/encoding",
+        "//loom/src/loom/target/arch/amd/xdna/aie2/machine",
+        "//runtime/src/iree/base/internal:arena",
         "//runtime/src/iree/testing:gtest",
         "//runtime/src/iree/testing:gtest_main",
     ],
