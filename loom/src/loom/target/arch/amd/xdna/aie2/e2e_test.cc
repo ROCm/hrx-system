@@ -403,8 +403,9 @@ low.func.def target<amd.xdna.aie2.core>(@core) @worker_add3() asm {
 low.func.def public retain target<amd.xdna.aie2.array>(@array) abi(array_program) abi_layout({binding_count = 2}) @kernel() asm {
   lock.init 0, 2, 0, 1
   lock.init 0, 2, 1, 0
-  group 2
+  group 1
   dma.load 0, 0, 0, 2, 0, 8 {acquire_lock = 0, release_lock = 1}
+  group 1
   program.run @worker_add3, 0, 2 {storage_bytes = 24}
   group 1
   dma.store 1, 0, 0, 2, 16, 8 {acquire_lock = 1, release_lock = 0}
@@ -474,7 +475,7 @@ TEST_F(Aie2EndToEndTest, SelectsPhoenixOfflineProfile) {
 
 TEST_F(Aie2EndToEndTest, CompilesAndExecutesScalarElementwiseDmaKernel) {
   const std::vector<uint8_t> product =
-      CompileProduct(kScalarElementwiseSource, "kernel", 2);
+      CompileProduct(kScalarElementwiseSource, "kernel", 3);
   ASSERT_FALSE(product.empty());
   const std::array<uint32_t, 2> input = {10u, 0xFFFFFFFBu};
   const std::array<uint32_t, 2> expected = {13u, 0xFFFFFFFEu};
