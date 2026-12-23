@@ -266,6 +266,18 @@ loom_cc_library(
 )
 
 loom_cc_library(
+    name = "math_policy",
+    srcs = ["math_policy.c"],
+    hdrs = ["math_policy.h"],
+    visibility = ["//loom/src/loom/target/arch/amd/xdna/aie2:implementation"],
+    deps = [
+        "//loom/src/loom/ir",
+        "//loom/src/loom/target:math_policy",
+        "//runtime/src/iree/base",
+    ],
+)
+
+loom_cc_library(
     name = "provider",
     srcs = ["provider.c"],
     hdrs = ["provider.h"],
@@ -274,6 +286,7 @@ loom_cc_library(
         ":facts",
         ":legalization",
         ":low_verify",
+        ":math_policy",
         ":profile",
         "//loom/src/loom/target:provider",
         "//loom/src/loom/target/arch/amd/xdna/aie2/descriptors:registry",
@@ -410,6 +423,7 @@ loom_check_test_suite(
     name = "test",
     srcs = [
         "core_admission.loom-test",
+        "floating.loom-test",
         "lowering.loom-test",
         "source_low.loom-test",
         "target_record.loom-test",

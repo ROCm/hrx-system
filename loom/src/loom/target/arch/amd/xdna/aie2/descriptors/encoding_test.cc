@@ -88,7 +88,7 @@ TEST(DescriptorEncodingTest, OwnedVocabularyAndExclusions) {
   const loom_low_descriptor_set_t* descriptor_set =
       loom_aie2_core_descriptor_set();
   ASSERT_NE(descriptor_set, nullptr);
-  EXPECT_EQ(descriptor_set->descriptor_count, 767u);
+  EXPECT_EQ(descriptor_set->descriptor_count, 772u);
   EXPECT_EQ(descriptor_set->reg_class_count, 149u);
   EXPECT_EQ(descriptor_set->register_part_count, 4u);
   EXPECT_EQ(descriptor_set->schedule_class_count, 233u);

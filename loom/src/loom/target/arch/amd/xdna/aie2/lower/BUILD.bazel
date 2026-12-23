@@ -32,6 +32,7 @@ loom_cc_library(
         "//loom/src/loom/target:contract",
         "//loom/src/loom/target:registers",
         "//loom/src/loom/target/arch/amd/xdna:error_defs",
+        "//loom/src/loom/target/arch/amd/xdna/aie:matrix",
         "//loom/src/loom/target/arch/amd/xdna/aie2:core_contract",
         "//loom/src/loom/target/arch/amd/xdna/aie2:core_contract_lower_rules",
         "//loom/src/loom/target/arch/amd/xdna/aie2:vector_carrier",

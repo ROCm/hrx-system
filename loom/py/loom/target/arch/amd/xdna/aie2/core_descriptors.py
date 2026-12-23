@@ -1182,6 +1182,74 @@ def _vector_carrier_descriptors(base_by_key: dict[str, Descriptor]) -> list[Desc
     return result
 
 
+# Compiler-owned F32 accumulator carrier bridges. The owned VMOV/VCONV
+# encodings and register banks are unchanged; only the Low storage classes are
+# retargeted onto the 512-bit accumulator and 256/512-bit vector carriers
+# selected by the AIE2 lowering policy.
+_F32_CARRIER_DEFINITIONS = (
+    (
+        "amd.xdna.aie2.f32.vec512.to.acc512",
+        "f32.vec512.to.acc512",
+        "amd.xdna.aie2.vmov.mv.x.bank.dst.mbmm.src.mxm",
+        {"dst": "amd.xdna.aie2.mbma", "src": "amd.xdna.aie2.vec512"},
+    ),
+    (
+        "amd.xdna.aie2.f32.acc512.to.vec512",
+        "f32.acc512.to.vec512",
+        "amd.xdna.aie2.vmov.mv.x.bank.dst.mxm.src.mbmm",
+        {"dst": "amd.xdna.aie2.vec512", "src": "amd.xdna.aie2.mbma"},
+    ),
+    (
+        "amd.xdna.aie2.f32.convert.bf16x16.to.fp32x16",
+        "f32.convert.bf16x16.to.fp32x16",
+        "amd.xdna.aie2.vconv.fp32.bf16.bank.src.ewh",
+        {"dst": "amd.xdna.aie2.mbma", "src": "amd.xdna.aie2.vec256"},
+    ),
+    (
+        "amd.xdna.aie2.matrix.bf16.mul",
+        "matrix.bf16.mul",
+        "amd.xdna.aie2.vmul.f.vmac.bm.core.dense",
+        {"s1": "amd.xdna.aie2.vec512", "s2": "amd.xdna.aie2.vec512"},
+    ),
+    (
+        "amd.xdna.aie2.matrix.bf16.mac",
+        "matrix.bf16.mac",
+        "amd.xdna.aie2.vmac.f.vmac.bm.core.dense",
+        {"s1": "amd.xdna.aie2.vec512", "s2": "amd.xdna.aie2.vec512"},
+    ),
+)
+
+
+def _f32_carrier_descriptors(base_by_key: dict[str, Descriptor]) -> list[Descriptor]:
+    result: list[Descriptor] = []
+    for key, mnemonic, base_key, retargeted_classes in _F32_CARRIER_DEFINITIONS:
+        base = base_by_key[base_key]
+        operands = tuple(
+            replace(
+                operand,
+                reg_alts=tuple(
+                    replace(alt, reg_class=retargeted_classes[operand.field_name])
+                    for alt in operand.reg_alts
+                ),
+            )
+            if operand.field_name in retargeted_classes
+            and operand.role in (OperandRole.RESULT, OperandRole.OPERAND)
+            else operand
+            for operand in base.operands
+        )
+        asm_forms = tuple(replace(form, mnemonic=mnemonic) for form in base.asm_forms)
+        result.append(
+            replace(
+                base,
+                key=key,
+                mnemonic=mnemonic,
+                operands=operands,
+                asm_forms=asm_forms,
+            )
+        )
+    return result
+
+
 def _build_core_descriptor_set() -> DescriptorSet:
     descriptors: list[Descriptor] = []
     schedule_classes: dict[str, ScheduleClass] = {}
@@ -1207,6 +1275,7 @@ def _build_core_descriptor_set() -> DescriptorSet:
     for descriptor in (
         *_stack_transfer_descriptors(base_descriptors_by_key),
         *_vector_carrier_descriptors(base_descriptors_by_key),
+        *_f32_carrier_descriptors(base_descriptors_by_key),
     ):
         if descriptor.key in keys:
             raise ValueError(f"duplicate AIE2 descriptor key {descriptor.key!r}")

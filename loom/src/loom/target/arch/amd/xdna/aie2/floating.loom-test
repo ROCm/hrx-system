@@ -1,0 +1,200 @@
+// AIE2 source-to-Low lowering for exact floating sign operations, F32
+// accumulator arithmetic, BF16 widening, and dense BF16 matrix tiles.
+// RUN: emit source-low output=low
+
+aie2.target<core> @core
+
+func.def target(@core) @scalar_neg(%x: f32) -> (f32) {
+  %neg = scalar.negf %x : f32
+  func.return %neg : f32
+}
+
+func.def target(@core) @scalar_abs(%x: f32) -> (f32) {
+  %abs = scalar.absf %x : f32
+  func.return %abs : f32
+}
+
+func.def target(@core) @scalar_copysign(%x: f32, %y: f32) -> (f32) {
+  %copied = scalar.copysignf %x, %y : f32
+  func.return %copied : f32
+}
+
+func.def target(@core) @vector_float_ops(%lhs: vector<16xf32>, %rhs: vector<16xf32>, %mask: vector<16xf32>) -> (vector<16xf32>) {
+  %sum = vector.addf<afn> %lhs, %rhs : vector<16xf32>
+  %diff = vector.subf<afn> %sum, %mask : vector<16xf32>
+  %copied = vector.copysignf %diff, %rhs : vector<16xf32>
+  %neg = vector.negf %copied : vector<16xf32>
+  %abs = vector.absf %neg : vector<16xf32>
+  %zero = vector.splatf 0.0 : vector<16xf32>
+  %result = vector.addf<afn> %abs, %zero : vector<16xf32>
+  func.return %result : vector<16xf32>
+}
+
+func.def target(@core) @extend_bf16(%input: vector<16xbf16>) -> (vector<16xf32>) {
+  %wide = vector.extf %input : vector<16xbf16> to vector<16xf32>
+  func.return %wide : vector<16xf32>
+}
+
+func.def target(@core) @matrix_bf16(%lhs: vector<32xbf16>, %rhs: vector<32xbf16>, %init: vector<16xf32>) -> (vector<16xf32>) {
+  %m = index.constant 4 : index
+  %n = index.constant 4 : index
+  %k = index.constant 8 : index
+  %lhs_fragment = vector.fragment<lhs> %lhs shape [%m, %k] : vector<32xbf16>
+  %rhs_fragment = vector.fragment<rhs> %rhs shape [%k, %n] : vector<32xbf16>
+  %init_fragment = vector.fragment<init> %init shape [%m, %n] : vector<16xf32>
+  %product = vector.mma %lhs_fragment, %rhs_fragment, %init_fragment : vector<32xbf16>, vector<32xbf16>, vector<16xf32>
+  %result = vector.fragment<result> %product shape [%m, %n] : vector<16xf32>
+  func.return %result : vector<16xf32>
+}
+
+func.def target(@core) @matrix_bf16_zero(%lhs: vector<32xbf16>, %rhs: vector<32xbf16>) -> (vector<16xf32>) {
+  %m = index.constant 4 : index
+  %n = index.constant 4 : index
+  %k = index.constant 8 : index
+  %seed = vector.splatf 0.0 : vector<16xf32>
+  %lhs_fragment = vector.fragment<lhs> %lhs shape [%m, %k] : vector<32xbf16>
+  %rhs_fragment = vector.fragment<rhs> %rhs shape [%k, %n] : vector<32xbf16>
+  %init_fragment = vector.fragment<init> %seed shape [%m, %n] : vector<16xf32>
+  %product = vector.mma %lhs_fragment, %rhs_fragment, %init_fragment : vector<32xbf16>, vector<32xbf16>, vector<16xf32>
+  func.return %product : vector<16xf32>
+}
+
+func.def target(@core) @matrix_accumulate_chain(%lhs: vector<32xbf16>, %rhs: vector<32xbf16>, %bias: vector<16xf32>) -> (vector<16xf32>) {
+  %m = index.constant 4 : index
+  %n = index.constant 4 : index
+  %k = index.constant 8 : index
+  %seed = vector.splatf 0.0 : vector<16xf32>
+  %lhs_fragment = vector.fragment<lhs> %lhs shape [%m, %k] : vector<32xbf16>
+  %rhs_fragment = vector.fragment<rhs> %rhs shape [%k, %n] : vector<32xbf16>
+  %init_fragment = vector.fragment<init> %seed shape [%m, %n] : vector<16xf32>
+  %product = vector.mma %lhs_fragment, %rhs_fragment, %init_fragment : vector<32xbf16>, vector<32xbf16>, vector<16xf32>
+  %sum = vector.addf<afn> %product, %bias : vector<16xf32>
+  func.return %sum : vector<16xf32>
+}
+
+// ----
+low.func.def target<amd.xdna.aie2.core>(@core) abi(object_function) @scalar_neg(%x: reg<amd.xdna.aie2.er>) -> (reg<amd.xdna.aie2.er>) asm {
+  %62 = movxm.lng.cg.bank.mmvscldstcg.er -2147483648
+  %neg = xor %x, %62
+  return %neg
+}
+
+low.func.def target<amd.xdna.aie2.core>(@core) abi(object_function) @scalar_abs(%x: reg<amd.xdna.aie2.er>) -> (reg<amd.xdna.aie2.er>) asm {
+  %66 = movxm.lng.cg.bank.mmvscldstcg.er 2147483647
+  %abs = and %x, %66
+  return %abs
+}
+
+low.func.def target<amd.xdna.aie2.core>(@core) abi(object_function) @scalar_copysign(%x: reg<amd.xdna.aie2.er>, %y: reg<amd.xdna.aie2.er>) -> (reg<amd.xdna.aie2.er>) asm {
+  %71 = movxm.lng.cg.bank.mmvscldstcg.er 2147483647
+  %72 = movxm.lng.cg.bank.mmvscldstcg.er -2147483648
+  %73 = and %x, %71
+  %74 = and %y, %72
+  %copied = or %73, %74
+  return %copied
+}
+
+low.func.def target<amd.xdna.aie2.core>(@core) abi(object_function) @vector_float_ops(%lhs: reg<amd.xdna.aie2.vec512>, %rhs: reg<amd.xdna.aie2.vec512>, %mask: reg<amd.xdna.aie2.vec512>) -> (reg<amd.xdna.aie2.vec512>) asm {
+  %80 = f32.vec512.to.acc512 %lhs
+  %81 = f32.vec512.to.acc512 %rhs
+  %82 = movxm.lng.cg.bank.mmvscldstcg.er 28
+  %sum = vadd.f %80, %81, %82
+  %84 = f32.vec512.to.acc512 %mask
+  %86 = vsub.f %sum, %84, %82
+  %diff = f32.acc512.to.vec512 %86
+  %88 = movxm.lng.cg.bank.mmvscldstcg.er 2147483647
+  %89 = vector.splat.i32 %88
+  %90 = movxm.lng.cg.bank.mmvscldstcg.er -2147483648
+  %91 = vector.splat.i32 %90
+  %92 = vector.and %diff, %89
+  %93 = vector.and %rhs, %91
+  %copied = vector.or %92, %93
+  %97 = vector.or %copied, %91
+  %98 = vector.and %copied, %91
+  %neg = vector.sub.i32 %97, %98
+  %abs = vector.and %neg, %89
+  %103 = movxm.lng.cg.bank.mmvscldstcg.er 0
+  %104 = vector.splat.i32 %103
+  %zero = f32.vec512.to.acc512 %104
+  %106 = f32.vec512.to.acc512 %abs
+  %108 = vadd.f %106, %zero, %82
+  %result = f32.acc512.to.vec512 %108
+  return %result
+}
+
+low.func.def target<amd.xdna.aie2.core>(@core) abi(object_function) @extend_bf16(%input: reg<amd.xdna.aie2.vec256>) -> (reg<amd.xdna.aie2.vec512>) asm {
+  %112 = f32.convert.bf16x16.to.fp32x16 %input
+  %wide = f32.acc512.to.vec512 %112
+  return %wide
+}
+
+low.func.def target<amd.xdna.aie2.core>(@core) abi(object_function) @matrix_bf16(%lhs_fragment: reg<amd.xdna.aie2.vec512>, %rhs_fragment: reg<amd.xdna.aie2.vec512>, %init_fragment: reg<amd.xdna.aie2.vec512>) -> (reg<amd.xdna.aie2.vec512>) asm {
+  %118 = f32.vec512.to.acc512 %init_fragment
+  %119 = movxm.lng.cg.bank.mmvscldstcg.er 28
+  %120 = matrix.bf16.mac %118, %lhs_fragment, %rhs_fragment, %119
+  %result = f32.acc512.to.vec512 %120
+  return %result
+}
+
+low.func.def target<amd.xdna.aie2.core>(@core) abi(object_function) @matrix_bf16_zero(%lhs_fragment: reg<amd.xdna.aie2.vec512>, %rhs_fragment: reg<amd.xdna.aie2.vec512>) -> (reg<amd.xdna.aie2.vec512>) asm {
+  %125 = movxm.lng.cg.bank.mmvscldstcg.er 0
+  %126 = vector.splat.i32 %125
+  %init_fragment = f32.vec512.to.acc512 %126
+  %128 = movxm.lng.cg.bank.mmvscldstcg.er 28
+  %129 = matrix.bf16.mac %init_fragment, %lhs_fragment, %rhs_fragment, %128
+  %product = f32.acc512.to.vec512 %129
+  return %product
+}
+
+low.func.def target<amd.xdna.aie2.core>(@core) abi(object_function) @matrix_accumulate_chain(%lhs_fragment: reg<amd.xdna.aie2.vec512>, %rhs_fragment: reg<amd.xdna.aie2.vec512>, %bias: reg<amd.xdna.aie2.vec512>) -> (reg<amd.xdna.aie2.vec512>) asm {
+  %135 = movxm.lng.cg.bank.mmvscldstcg.er 0
+  %136 = vector.splat.i32 %135
+  %init_fragment = f32.vec512.to.acc512 %136
+  %138 = movxm.lng.cg.bank.mmvscldstcg.er 28
+  %product = matrix.bf16.mac %init_fragment, %lhs_fragment, %rhs_fragment, %138
+  %140 = f32.vec512.to.acc512 %bias
+  %142 = vadd.f %product, %140, %138
+  %sum = f32.acc512.to.vec512 %142
+  return %sum
+}
+
+// ====
+// Unsupported matrix tile shapes fail at the matrix contract with a structured
+// diagnostic rather than lowering to a mismatched layout.
+// RUN: emit source-low output=none
+
+aie2.target<core> @core
+
+func.def target(@core) @matrix_bad_shape(%lhs: vector<16xbf16>, %rhs: vector<16xbf16>, %init: vector<16xf32>) -> (vector<16xf32>) {
+  %four = index.constant 4 : index
+  %lhs_fragment = vector.fragment<lhs> %lhs shape [%four, %four] : vector<16xbf16>
+  %rhs_fragment = vector.fragment<rhs> %rhs shape [%four, %four] : vector<16xbf16>
+  %init_fragment = vector.fragment<init> %init shape [%four, %four] : vector<16xf32>
+  // ERROR@+1: TARGET/039 {source_contract="vector.mma", matrix_constraint="aie.matrix.tile_shape"}
+  %product = vector.mma %lhs_fragment, %rhs_fragment, %init_fragment : vector<16xbf16>, vector<16xbf16>, vector<16xf32>
+  func.return %product : vector<16xf32>
+}
+
+// ====
+// AIE2P-only FP8 vector carriers are rejected at target legality.
+// RUN: emit source-low output=none
+
+aie2.target<core> @core
+
+// ERROR@+1: TARGET/031 {function_name="fp8_vector", op_name="func.def"}
+func.def target(@core) @fp8_vector(%input: vector<16xf8E4M3>) {
+  func.return
+}
+
+// ====
+// The AIE2 accumulator adder requires explicit AFN permission because it
+// flushes subnormals and performs its documented smaller-operand rounding.
+// RUN: emit source-low output=none
+
+aie2.target<core> @core
+
+func.def target(@core) @missing_fastmath(%lhs: vector<16xf32>, %rhs: vector<16xf32>) -> (vector<16xf32>) {
+  // ERROR@+1: LOWERING/036 {op_name="vector.addf", phase_name="legalize-math", policy_name="aie2-math", math_op="addf", lane_domain="vector", element_type="f32", constraint_key="math.subnormal.afn"}
+  %sum = vector.addf %lhs, %rhs : vector<16xf32>
+  func.return %sum : vector<16xf32>
+}

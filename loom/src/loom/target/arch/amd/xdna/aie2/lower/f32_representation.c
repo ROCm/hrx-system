@@ -14,6 +14,9 @@ typedef enum loom_aie2_f32_representation_action_e {
   LOOM_AIE2_F32_REPRESENTATION_ACTION_BINARY = 1,
   LOOM_AIE2_F32_REPRESENTATION_ACTION_UNARY = 2,
   LOOM_AIE2_F32_REPRESENTATION_ACTION_CONSTANT = 3,
+  LOOM_AIE2_F32_REPRESENTATION_ACTION_VECTOR_UNARY = 4,
+  LOOM_AIE2_F32_REPRESENTATION_ACTION_MATRIX = 5,
+  LOOM_AIE2_F32_REPRESENTATION_ACTION_VECTOR_BINARY = 6,
 } loom_aie2_f32_representation_action_t;
 
 bool loom_aie2_f32_packet_type(loom_type_t source_type) {
@@ -130,6 +133,54 @@ static void loom_aie2_f32_observe_unary(
   loom_low_lower_representation_claim_operand(recorder, 0);
 }
 
+static void loom_aie2_f32_observe_vector_unary(
+    loom_low_lower_context_t* context, const loom_op_t* source_op,
+    loom_low_lower_representation_recorder_t* recorder) {
+  const loom_module_t* module = loom_low_lower_context_module(context);
+  if (!loom_aie2_f32_packet_type(loom_module_value_type(
+          module, loom_op_const_results(source_op)[0]))) {
+    return;
+  }
+  loom_aie2_f32_constrain_vector(module, loom_op_const_operands(source_op)[0],
+                                 recorder);
+  loom_aie2_f32_constrain_vector(module, loom_op_const_results(source_op)[0],
+                                 recorder);
+  loom_low_lower_representation_claim_operand(recorder, 0);
+}
+
+static void loom_aie2_f32_observe_vector_binary(
+    loom_low_lower_context_t* context, const loom_op_t* source_op,
+    loom_low_lower_representation_recorder_t* recorder) {
+  const loom_module_t* module = loom_low_lower_context_module(context);
+  if (!loom_aie2_f32_packet_type(loom_module_value_type(
+          module, loom_op_const_results(source_op)[0]))) {
+    return;
+  }
+  loom_aie2_f32_constrain_vector(module, loom_op_const_operands(source_op)[0],
+                                 recorder);
+  loom_aie2_f32_constrain_vector(module, loom_op_const_operands(source_op)[1],
+                                 recorder);
+  loom_aie2_f32_constrain_vector(module, loom_op_const_results(source_op)[0],
+                                 recorder);
+  loom_low_lower_representation_claim_operand(recorder, 0);
+  loom_low_lower_representation_claim_operand(recorder, 1);
+}
+
+static void loom_aie2_f32_observe_matrix(
+    loom_low_lower_context_t* context, const loom_op_t* source_op,
+    loom_low_lower_representation_recorder_t* recorder) {
+  const loom_module_t* module = loom_low_lower_context_module(context);
+  if (!loom_aie2_f32_packet_type(loom_module_value_type(
+          module, loom_op_const_results(source_op)[0]))) {
+    return;
+  }
+  const loom_value_id_t init = loom_op_const_operands(source_op)[2];
+  loom_aie2_f32_prefer_accumulator(module, init, recorder);
+  loom_aie2_f32_prefer_accumulator(module, loom_op_const_results(source_op)[0],
+                                   recorder);
+  loom_low_lower_representation_claim_operand(recorder, 2);
+}
+
 static void loom_aie2_f32_observe_constant(
     loom_low_lower_context_t* context, const loom_op_t* source_op,
     loom_low_lower_representation_recorder_t* recorder) {
@@ -162,6 +213,15 @@ static void loom_aie2_f32_observe_boundary(
       return;
     case LOOM_AIE2_F32_REPRESENTATION_ACTION_CONSTANT:
       loom_aie2_f32_observe_constant(context, source_op, recorder);
+      return;
+    case LOOM_AIE2_F32_REPRESENTATION_ACTION_VECTOR_UNARY:
+      loom_aie2_f32_observe_vector_unary(context, source_op, recorder);
+      return;
+    case LOOM_AIE2_F32_REPRESENTATION_ACTION_MATRIX:
+      loom_aie2_f32_observe_matrix(context, source_op, recorder);
+      return;
+    case LOOM_AIE2_F32_REPRESENTATION_ACTION_VECTOR_BINARY:
+      loom_aie2_f32_observe_vector_binary(context, source_op, recorder);
       return;
   }
   IREE_ASSERT_UNREACHABLE("unknown AIE2 F32 representation action");
@@ -222,7 +282,14 @@ static const loom_low_lower_representation_boundary_t
          LOOM_LOW_LOWER_REPRESENTATION_BOUNDARY_FLAG_ALL},
         {LOOM_OP_VECTOR_MULF, LOOM_AIE2_F32_REPRESENTATION_ACTION_BINARY,
          LOOM_LOW_LOWER_REPRESENTATION_BOUNDARY_FLAG_ALL},
-        {LOOM_OP_VECTOR_NEGF, LOOM_AIE2_F32_REPRESENTATION_ACTION_UNARY,
+        {LOOM_OP_VECTOR_NEGF, LOOM_AIE2_F32_REPRESENTATION_ACTION_VECTOR_UNARY,
+         LOOM_LOW_LOWER_REPRESENTATION_BOUNDARY_FLAG_ALL},
+        {LOOM_OP_VECTOR_ABSF, LOOM_AIE2_F32_REPRESENTATION_ACTION_VECTOR_UNARY,
+         LOOM_LOW_LOWER_REPRESENTATION_BOUNDARY_FLAG_ALL},
+        {LOOM_OP_VECTOR_COPYSIGNF,
+         LOOM_AIE2_F32_REPRESENTATION_ACTION_VECTOR_BINARY,
+         LOOM_LOW_LOWER_REPRESENTATION_BOUNDARY_FLAG_ALL},
+        {LOOM_OP_VECTOR_MMA, LOOM_AIE2_F32_REPRESENTATION_ACTION_MATRIX,
          LOOM_LOW_LOWER_REPRESENTATION_BOUNDARY_FLAG_ALL},
         {LOOM_OP_VECTOR_SPLATF, LOOM_AIE2_F32_REPRESENTATION_ACTION_CONSTANT,
          LOOM_LOW_LOWER_REPRESENTATION_BOUNDARY_FLAG_RESULTS},
@@ -239,6 +306,12 @@ static_assert((loom_op_kind_t)LOOM_OP_VECTOR_ADDF <
                   (loom_op_kind_t)LOOM_OP_VECTOR_MULF <
                       (loom_op_kind_t)LOOM_OP_VECTOR_NEGF &&
                   (loom_op_kind_t)LOOM_OP_VECTOR_NEGF <
+                      (loom_op_kind_t)LOOM_OP_VECTOR_ABSF &&
+                  (loom_op_kind_t)LOOM_OP_VECTOR_ABSF <
+                      (loom_op_kind_t)LOOM_OP_VECTOR_COPYSIGNF &&
+                  (loom_op_kind_t)LOOM_OP_VECTOR_COPYSIGNF <
+                      (loom_op_kind_t)LOOM_OP_VECTOR_MMA &&
+                  (loom_op_kind_t)LOOM_OP_VECTOR_MMA <
                       (loom_op_kind_t)LOOM_OP_VECTOR_SPLATF,
               "AIE2 f32 representation boundaries must remain ordered");
 

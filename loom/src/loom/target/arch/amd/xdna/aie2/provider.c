@@ -11,6 +11,7 @@
 #include "loom/target/arch/amd/xdna/aie2/legalization.h"
 #include "loom/target/arch/amd/xdna/aie2/low_verify.h"
 #include "loom/target/arch/amd/xdna/aie2/lower/lower.h"
+#include "loom/target/arch/amd/xdna/aie2/math_policy.h"
 #include "loom/target/arch/amd/xdna/aie2/ops/registry.h"
 #include "loom/target/arch/amd/xdna/aie2/ops/target.h"
 #include "loom/target/arch/amd/xdna/aie2/profile.h"
@@ -32,6 +33,8 @@ const loom_target_provider_t loom_aie2_target_provider = {
         loom_aie2_low_descriptor_registry_initialize,
     .initialize_low_lower_policy_registry =
         loom_aie2_low_lower_policy_registry_initialize,
+    .initialize_math_policy_registry =
+        loom_aie2_math_policy_registry_initialize,
     .legalizer_provider_list =
         {
             .count = IREE_ARRAYSIZE(kAie2LegalizerProviders),

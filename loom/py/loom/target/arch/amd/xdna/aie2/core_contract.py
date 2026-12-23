@@ -18,6 +18,7 @@ from loom.dialect.scalar import arithmetic as scalar_arithmetic
 from loom.dialect.scalar import bitwise as scalar_bitwise
 from loom.dialect.scalar import comparison as scalar_comparison
 from loom.dialect.scalar import conversion as scalar_conversion
+from loom.dialect.scalar import math as scalar_math
 from loom.dialect.scf import ALL_SCF_OPS
 from loom.dialect.scf import defs as scf
 from loom.dialect.vector import ALL_VECTOR_OPS
@@ -46,6 +47,7 @@ from loom.target.contracts import (
     SourceMemoryOperation,
     UnsupportedRule,
     ValueAliasRule,
+    ValueProject,
     ValueRef,
     Vector,
     View,
@@ -274,6 +276,424 @@ def _select_rules():
         )
 
 
+_F32 = Scalar("f32")
+_F32X16 = Vector("f32", lanes=16)
+_BF16X16 = Vector("bf16", lanes=16)
+_BF16X32 = Vector("bf16", lanes=32)
+_ACC_CLASS = "amd.xdna.aie2.mbma"
+_VEC_CLASS = "amd.xdna.aie2.vec512"
+_F32_ACC_CONTROL = 28
+
+
+def _descriptor_op(descriptor, result: ValueRef, operands=None, immediates=None):
+    output = descriptor.operands[0].field_name
+    return EmitDescriptorOp(
+        descriptor=descriptor,
+        operands={} if operands is None else operands,
+        results={output: result},
+        result_types={output: DescriptorResultType()},
+        immediates={} if immediates is None else immediates,
+        form=DescriptorEmitForm.OP,
+    )
+
+
+def _to_accumulator(value: ValueRef, name: str, emits: list) -> ValueRef:
+    converted = ValueRef.temporary(name)
+    emits.append(
+        _descriptor_op(
+            _descriptor("f32.vec512.to.acc512"),
+            converted,
+            operands={"src": value},
+        )
+    )
+    return converted
+
+
+def _from_accumulator(value: ValueRef, result: ValueRef) -> EmitDescriptorOp:
+    return _descriptor_op(
+        _descriptor("f32.acc512.to.vec512"),
+        result,
+        operands={"src": value},
+    )
+
+
+def _vector_mask(bits: int, name: str, emits: list) -> ValueRef:
+    scalar = ValueRef.temporary(f"{name}_scalar")
+    vector = ValueRef.temporary(name)
+    emits.append(_constant_emit(_MOVXM, scalar, bits))
+    emits.append(
+        _descriptor_op(
+            _descriptor("vector.splat.i32"),
+            vector,
+            operands={"s0": scalar},
+        )
+    )
+    return vector
+
+
+def _scalar_float_sign_rules():
+    bit_and = _descriptor("and")
+    bit_or = _descriptor("or")
+    bit_xor = _descriptor("xor")
+    absolute_bits = 0x7FFFFFFF
+    sign_bits = -(1 << 31)
+    fields = ("input", "result")
+    yield DescriptorRule(
+        source_op=scalar_arithmetic.scalar_negf,
+        descriptor=bit_xor,
+        guards=tuple(Guard.value_type(field, _F32) for field in fields),
+        emit=(
+            _constant_emit(_MOVXM, ValueRef.temporary("sign_mask"), sign_bits),
+            arithmetic.register_op(
+                bit_xor,
+                ValueRef.result("result"),
+                ValueRef.operand("input"),
+                ValueRef.temporary("sign_mask"),
+            ),
+        ),
+        report_key="exact_f32_neg",
+    )
+    yield DescriptorRule(
+        source_op=scalar_arithmetic.scalar_absf,
+        descriptor=bit_and,
+        guards=tuple(Guard.value_type(field, _F32) for field in fields),
+        emit=(
+            _constant_emit(_MOVXM, ValueRef.temporary("absolute_mask"), absolute_bits),
+            arithmetic.register_op(
+                bit_and,
+                ValueRef.result("result"),
+                ValueRef.operand("input"),
+                ValueRef.temporary("absolute_mask"),
+            ),
+        ),
+        report_key="exact_f32_abs",
+    )
+    magnitude = ValueRef.temporary("magnitude")
+    sign = ValueRef.temporary("sign")
+    yield DescriptorRule(
+        source_op=scalar_arithmetic.scalar_copysignf,
+        descriptor=bit_or,
+        guards=tuple(
+            Guard.value_type(field, _F32) for field in ("lhs", "rhs", "result")
+        ),
+        emit=(
+            _constant_emit(_MOVXM, ValueRef.temporary("absolute_mask"), absolute_bits),
+            _constant_emit(_MOVXM, ValueRef.temporary("sign_mask"), sign_bits),
+            arithmetic.register_op(
+                bit_and,
+                magnitude,
+                ValueRef.operand("lhs"),
+                ValueRef.temporary("absolute_mask"),
+            ),
+            arithmetic.register_op(
+                bit_and,
+                sign,
+                ValueRef.operand("rhs"),
+                ValueRef.temporary("sign_mask"),
+            ),
+            arithmetic.register_op(bit_or, ValueRef.result("result"), magnitude, sign),
+        ),
+        report_key="exact_f32_copysign",
+    )
+
+
+def _f32_accumulator_binary_rule(source_op, descriptor_name: str):
+    fastmath = Guard.instance_flags_has_all("fastmath", "afn")
+    for lhs_in_accumulator in (False, True):
+        for rhs_in_accumulator in (False, True):
+            for result_in_accumulator in (False, True):
+                emits = []
+                lhs = ValueRef.operand("lhs")
+                rhs = ValueRef.operand("rhs")
+                if not lhs_in_accumulator:
+                    lhs = _to_accumulator(lhs, "lhs_acc", emits)
+                if not rhs_in_accumulator:
+                    rhs = _to_accumulator(rhs, "rhs_acc", emits)
+                control = ValueRef.temporary("control")
+                emits.append(_constant_emit(_MOVXM, control, _F32_ACC_CONTROL))
+                descriptor = _descriptor(descriptor_name)
+                if result_in_accumulator:
+                    emits.append(
+                        _descriptor_op(
+                            descriptor,
+                            ValueRef.result("result"),
+                            operands={"acc1": lhs, "acc2": rhs, "c": control},
+                        )
+                    )
+                else:
+                    accumulator_result = ValueRef.temporary("result_acc")
+                    emits.append(
+                        _descriptor_op(
+                            descriptor,
+                            accumulator_result,
+                            operands={"acc1": lhs, "acc2": rhs, "c": control},
+                        )
+                    )
+                    emits.append(
+                        _from_accumulator(accumulator_result, ValueRef.result("result"))
+                    )
+                suffix = (
+                    f"l{int(lhs_in_accumulator)}"
+                    f"r{int(rhs_in_accumulator)}"
+                    f"o{int(result_in_accumulator)}"
+                )
+                yield DescriptorRule(
+                    source_op=source_op,
+                    descriptor=descriptor,
+                    guards=(
+                        Guard.value_type("lhs", _F32X16),
+                        Guard.value_type("rhs", _F32X16),
+                        Guard.value_type("result", _F32X16),
+                        fastmath,
+                        Guard.low_value_register_class(
+                            "lhs",
+                            _ACC_CLASS if lhs_in_accumulator else _VEC_CLASS,
+                        ),
+                        Guard.low_value_register_class(
+                            "rhs",
+                            _ACC_CLASS if rhs_in_accumulator else _VEC_CLASS,
+                        ),
+                        Guard.low_value_register_class(
+                            "result",
+                            _ACC_CLASS if result_in_accumulator else _VEC_CLASS,
+                        ),
+                    ),
+                    emit=tuple(emits),
+                    report_key=f"f32_accumulator_{suffix}",
+                )
+
+
+def _vector_float_rules():
+    yield from _scalar_float_sign_rules()
+    yield from _f32_accumulator_binary_rule(vector.vector_addf, "vadd.f")
+    yield from _f32_accumulator_binary_rule(vector.vector_subf, "vsub.f")
+    bit_and = _descriptor("vector.and")
+    bit_or = _descriptor("vector.or")
+    sub_i32 = _descriptor("vector.sub.i32")
+    # Exact sign-bit operations stay in the 512-bit vector carrier.
+    for source_op, operation in (
+        (vector.vector_negf, "neg"),
+        (vector.vector_absf, "abs"),
+    ):
+        emits = []
+        mask_bits = -(1 << 31) if operation == "neg" else 0x7FFFFFFF
+        mask = _vector_mask(mask_bits, "mask", emits)
+        if operation == "neg":
+            union = ValueRef.temporary("union")
+            intersection = ValueRef.temporary("intersection")
+            emits.append(
+                arithmetic.register_op(bit_or, union, ValueRef.operand("input"), mask)
+            )
+            emits.append(
+                arithmetic.register_op(
+                    bit_and, intersection, ValueRef.operand("input"), mask
+                )
+            )
+            emits.append(
+                arithmetic.register_op(
+                    sub_i32, ValueRef.result("result"), union, intersection
+                )
+            )
+            descriptor = sub_i32
+        else:
+            emits.append(
+                arithmetic.register_op(
+                    bit_and, ValueRef.result("result"), ValueRef.operand("input"), mask
+                )
+            )
+            descriptor = bit_and
+        yield DescriptorRule(
+            source_op=source_op,
+            descriptor=descriptor,
+            guards=(
+                Guard.value_type("input", _F32X16),
+                Guard.value_type("result", _F32X16),
+                Guard.low_value_register_class("input", _VEC_CLASS),
+                Guard.low_value_register_class("result", _VEC_CLASS),
+            ),
+            emit=tuple(emits),
+            report_key=f"exact_f32x16_{operation}",
+        )
+    # vector.copysignf combines the lhs magnitude and rhs sign masks.
+    emits = []
+    absolute_mask = _vector_mask(0x7FFFFFFF, "absolute_mask", emits)
+    sign_mask = _vector_mask(-(1 << 31), "sign_mask", emits)
+    magnitude = ValueRef.temporary("magnitude")
+    sign = ValueRef.temporary("sign")
+    emits.append(
+        arithmetic.register_op(
+            bit_and, magnitude, ValueRef.operand("lhs"), absolute_mask
+        )
+    )
+    emits.append(
+        arithmetic.register_op(bit_and, sign, ValueRef.operand("rhs"), sign_mask)
+    )
+    emits.append(
+        arithmetic.register_op(bit_or, ValueRef.result("result"), magnitude, sign)
+    )
+    yield DescriptorRule(
+        source_op=vector.vector_copysignf,
+        descriptor=bit_or,
+        guards=(
+            Guard.value_type("lhs", _F32X16),
+            Guard.value_type("rhs", _F32X16),
+            Guard.value_type("result", _F32X16),
+            Guard.low_value_register_class("lhs", _VEC_CLASS),
+            Guard.low_value_register_class("rhs", _VEC_CLASS),
+            Guard.low_value_register_class("result", _VEC_CLASS),
+        ),
+        emit=tuple(emits),
+        report_key="exact_f32x16_copysign",
+    )
+    # Exact f32 packet splats through a scalar MOVXM and VBCST.
+    splat_i32 = _descriptor("vector.splat.i32")
+    for result_in_accumulator in (False, True):
+        scalar = ValueRef.temporary("splat_scalar")
+        if result_in_accumulator:
+            splat_vector = ValueRef.temporary("splat_vector")
+            target = splat_vector
+        else:
+            target = ValueRef.result("result")
+        emits = [
+            _constant_emit(_MOVXM, scalar, ValueProject.float_as_f32_i32("result")),
+            _descriptor_op(splat_i32, target, operands={"s0": scalar}),
+        ]
+        if result_in_accumulator:
+            emits.append(
+                _descriptor_op(
+                    _descriptor("f32.vec512.to.acc512"),
+                    ValueRef.result("result"),
+                    operands={"src": splat_vector},
+                )
+            )
+        yield DescriptorRule(
+            source_op=vector.vector_splatf,
+            descriptor=splat_i32,
+            guards=(
+                Guard.attr_kind("value", "f64"),
+                Guard.value_type("result", _F32X16),
+                Guard.value_exact_float("result"),
+                Guard.low_value_register_class(
+                    "result",
+                    _ACC_CLASS if result_in_accumulator else _VEC_CLASS,
+                ),
+            ),
+            emit=tuple(emits),
+            report_key=f"f32x16_splat_{int(result_in_accumulator)}",
+        )
+    # Exact BF16 -> F32 widening.
+    convert = _descriptor("f32.convert.bf16x16.to.fp32x16")
+    for result_in_accumulator in (False, True):
+        emits = []
+        if result_in_accumulator:
+            emits.append(
+                _descriptor_op(
+                    convert,
+                    ValueRef.result("result"),
+                    operands={"src": ValueRef.operand("input")},
+                )
+            )
+        else:
+            accumulator = ValueRef.temporary("widened_acc")
+            emits.append(
+                _descriptor_op(
+                    convert,
+                    accumulator,
+                    operands={"src": ValueRef.operand("input")},
+                )
+            )
+            emits.append(_from_accumulator(accumulator, ValueRef.result("result")))
+        yield DescriptorRule(
+            source_op=vector.vector_extf,
+            descriptor=convert,
+            guards=(
+                Guard.value_type("input", _BF16X16),
+                Guard.value_type("result", _F32X16),
+                Guard.low_value_register_class(
+                    "result",
+                    _ACC_CLASS if result_in_accumulator else _VEC_CLASS,
+                ),
+            ),
+            emit=tuple(emits),
+            report_key=f"bf16x16_to_f32x16_{int(result_in_accumulator)}",
+        )
+    # AIE2 dense BF16 matrix tile 4x8x4 into a 512-bit F32 accumulator.
+    matrix_mac = _descriptor("matrix.bf16.mac")
+    for init_in_accumulator in (False, True):
+        for result_in_accumulator in (False, True):
+            emits = []
+            init = ValueRef.operand("init")
+            if not init_in_accumulator:
+                init = _to_accumulator(init, "init_acc", emits)
+            control = ValueRef.temporary("matrix_control")
+            emits.append(_constant_emit(_MOVXM, control, _F32_ACC_CONTROL))
+            operands = {
+                "acc1": init,
+                "s1": ValueRef.operand("lhs"),
+                "s2": ValueRef.operand("rhs"),
+                "c": control,
+            }
+            if result_in_accumulator:
+                emits.append(
+                    _descriptor_op(
+                        matrix_mac,
+                        ValueRef.result("result"),
+                        operands=operands,
+                    )
+                )
+            else:
+                accumulator = ValueRef.temporary("matrix_acc")
+                emits.append(_descriptor_op(matrix_mac, accumulator, operands=operands))
+                emits.append(_from_accumulator(accumulator, ValueRef.result("result")))
+            yield DescriptorRule(
+                source_op=vector.vector_mma,
+                descriptor=matrix_mac,
+                guards=(
+                    Guard.value_type("lhs", _BF16X32),
+                    Guard.value_type("rhs", _BF16X32),
+                    Guard.value_type("init", _F32X16),
+                    Guard.value_type("result", _F32X16),
+                    Guard.low_value_register_class("lhs", _VEC_CLASS),
+                    Guard.low_value_register_class("rhs", _VEC_CLASS),
+                    Guard.low_value_register_class(
+                        "init",
+                        _ACC_CLASS if init_in_accumulator else _VEC_CLASS,
+                    ),
+                    Guard.low_value_register_class(
+                        "result",
+                        _ACC_CLASS if result_in_accumulator else _VEC_CLASS,
+                    ),
+                    Guard.value_no_storage_schema("lhs"),
+                    Guard.value_no_storage_schema("rhs"),
+                    Guard.value_no_storage_schema("init"),
+                ),
+                emit=tuple(emits),
+                report_key=(
+                    f"bf16x32_mac4x8x4_i{int(init_in_accumulator)}"
+                    f"o{int(result_in_accumulator)}"
+                ),
+            )
+    # Dense fragment wrappers relabel physical payloads consumed by matrix ops.
+    yield ValueAliasRule(
+        source_op=vector.vector_fragment,
+        source=ValueRef.operand("data"),
+        result=ValueRef.result("result"),
+        guards=(
+            Guard.value_type("data", _BF16X32),
+            Guard.value_type("result", _BF16X32),
+        ),
+    )
+    yield ValueAliasRule(
+        source_op=vector.vector_fragment,
+        source=ValueRef.operand("data"),
+        result=ValueRef.result("result"),
+        guards=(
+            Guard.value_type("data", _F32X16),
+            Guard.value_type("result", _F32X16),
+        ),
+    )
+
+
 def _vector_rules():
     vector_types = (
         (Vector("i8", lanes=64), "i8"),
@@ -342,12 +762,51 @@ def _vector_rules():
     yield UnsupportedRule(source_op=vector.vector_reduce_axes)
     yield UnsupportedRule(source_op=vector.vector_select)
     yield UnsupportedRule(source_op=vector.vector_cmpi)
+    yield UnsupportedRule(source_op=vector.vector_cmpf)
     yield UnsupportedRule(source_op=vector.vector_load)
     yield UnsupportedRule(source_op=vector.vector_store)
+    for source_op in (
+        vector.vector_addf,
+        vector.vector_subf,
+        vector.vector_mulf,
+        vector.vector_divf,
+        vector.vector_remf,
+        vector.vector_negf,
+        vector.vector_absf,
+        vector.vector_minimumf,
+        vector.vector_maximumf,
+        vector.vector_minnumf,
+        vector.vector_maxnumf,
+        vector.vector_clampf,
+        vector.vector_copysignf,
+        vector.vector_fmaf,
+        vector.vector_splatf,
+        vector.vector_constantf,
+        vector.vector_extf,
+        vector.vector_fptrunc,
+        vector.vector_mma,
+    ):
+        yield UnsupportedRule(source_op=source_op)
 
 
 def _cases():
-    yield UnsupportedRule(source_op=scalar_arithmetic.scalar_remf)
+    for source_op in (
+        scalar_arithmetic.scalar_addf,
+        scalar_arithmetic.scalar_subf,
+        scalar_arithmetic.scalar_mulf,
+        scalar_arithmetic.scalar_divf,
+        scalar_arithmetic.scalar_remf,
+        scalar_arithmetic.scalar_negf,
+        scalar_arithmetic.scalar_absf,
+        scalar_arithmetic.scalar_minimumf,
+        scalar_arithmetic.scalar_maximumf,
+        scalar_arithmetic.scalar_minnumf,
+        scalar_arithmetic.scalar_maxnumf,
+        scalar_arithmetic.scalar_clampf,
+        scalar_arithmetic.scalar_copysignf,
+        scalar_math.scalar_fmaf,
+    ):
+        yield UnsupportedRule(source_op=source_op)
     yield ValueAliasRule(
         source_op=view.view_refine,
         source=ValueRef.operand("source"),
@@ -360,6 +819,7 @@ def _cases():
     yield from _cast_rules()
     yield from _memory_rules()
     yield from _select_rules()
+    yield from _vector_float_rules()
     yield from _vector_rules()
 
 

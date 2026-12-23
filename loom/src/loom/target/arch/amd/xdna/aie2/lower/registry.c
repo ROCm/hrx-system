@@ -4,8 +4,10 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+#include "loom/codegen/low/lower/contract_query.h"
 #include "loom/ir/module.h"
 #include "loom/ops/vector/ops.h"
+#include "loom/target/arch/amd/xdna/aie/matrix.h"
 #include "loom/target/arch/amd/xdna/aie2/core_contract.h"
 #include "loom/target/arch/amd/xdna/aie2/core_contract_lower_rules.h"
 #include "loom/target/arch/amd/xdna/aie2/descriptors/core_descriptors.h"
@@ -212,6 +214,75 @@ static const loom_target_bitstream_policy_t kAie2BitstreamPolicy = {
         },
 };
 
+// Verified AIE2 dense BF16 matrix tile: vector<4x8xbf16> x vector<8x4xbf16>
+// accumulated into vector<4x4xf32>. The control word selects FP32
+// accumulation on the 16x16 data path (amode=2 at bits 1..2, bmode=3 at bits
+// 3..4, matching the pinned LLVM-AIE AIE2 fixtures).
+static const loom_aie_matrix_rules_t kAie2Matrix = {
+    .constant = AIE2_CORE_DESCRIPTOR_REF_MOVXM_LNG_CG_BANK_MMVSCLDSTCG_ER,
+    .control_class = AIE2_CORE_REG_CLASS_ID_ER,
+    .accumulator_class = AIE2_CORE_REG_CLASS_ID_MBMA,
+    .accumulator_units = 1,
+    .block_m = 4,
+    .block_n = 4,
+    .block_k = 8,
+    .bf16_k = 8,
+    .accumulator_payload_words = 16,
+    .bf16_control = 28,
+    .operations =
+        {
+            [LOOM_AIE_MATRIX_NUMERIC_SS] = {UINT32_MAX, UINT32_MAX},
+            [LOOM_AIE_MATRIX_NUMERIC_US] = {UINT32_MAX, UINT32_MAX},
+            [LOOM_AIE_MATRIX_NUMERIC_SU] = {UINT32_MAX, UINT32_MAX},
+            [LOOM_AIE_MATRIX_NUMERIC_UU] = {UINT32_MAX, UINT32_MAX},
+            [LOOM_AIE_MATRIX_NUMERIC_BFP] = {UINT32_MAX, UINT32_MAX},
+            [LOOM_AIE_MATRIX_NUMERIC_BF16] =
+                {
+                    AIE2_CORE_DESCRIPTOR_REF_MATRIX_BF16_MUL,
+                    AIE2_CORE_DESCRIPTOR_REF_MATRIX_BF16_MAC,
+                },
+        },
+};
+
+// Validates vector.mma fragment layout, roles, payloads, and flags before the
+// generated direct emission rule runs. Legal requests stay unhandled so the
+// direct rule owns register-class conversion; unsupported requests carry the
+// shared matrix contract rejection.
+static iree_status_t loom_aie2_query_vector_mma_contract(
+    void* user_data,
+    const loom_target_contract_query_environment_t* environment,
+    const loom_op_t* source_op,
+    loom_target_contract_query_result_t* out_result) {
+  (void)user_data;
+  *out_result = loom_target_contract_query_result_empty();
+  if (!loom_vector_mma_isa(source_op)) {
+    return iree_ok_status();
+  }
+  const loom_target_contract_descriptor_matrix_rule_t rule = {
+      .source = LOOM_TARGET_CONTRACT_DESCRIPTOR_MATRIX_SOURCE_VECTOR_MMA,
+  };
+  const loom_low_lower_descriptor_matrix_t descriptor_matrix = {
+      .options = loom_aie_descriptor_matrix_options,
+      .query = loom_aie_descriptor_matrix_query,
+      .user_data = (void*)&kAie2Matrix,
+  };
+  loom_target_contract_query_result_t result =
+      loom_target_contract_query_result_empty();
+  IREE_RETURN_IF_ERROR(loom_low_lower_query_descriptor_matrix_contract(
+      environment, &descriptor_matrix, &rule, source_op, NULL, &result));
+  if (result.outcome == LOOM_TARGET_CONTRACT_QUERY_UNHANDLED) {
+    *out_result = loom_target_contract_query_result_empty();
+    return iree_ok_status();
+  }
+  if (result.outcome == LOOM_TARGET_CONTRACT_QUERY_LEGAL) {
+    // The generated direct rule emits the instruction sequence.
+    return iree_ok_status();
+  }
+  result.outcome = LOOM_TARGET_CONTRACT_QUERY_TERMINAL_REJECTION;
+  *out_result = result;
+  return iree_ok_status();
+}
+
 static const loom_low_lower_function_storage_mapping_t kAie2FunctionStorage[] =
     {
         {LOOM_VALUE_FACT_MEMORY_SPACE_PRIVATE, LOOM_STORAGE_SPACE_PRIVATE,
@@ -259,6 +330,15 @@ static const loom_low_lower_policy_t kAie2CoreLowLowerPolicy = {
     .map_value = {.fn = loom_aie2_map_value, .user_data = NULL},
     .map_argument = {.fn = loom_aie2_map_argument, .user_data = NULL},
     .contract = LOOM_AIE2_CORE_CONTRACT,
+    .query_op_contract =
+        {
+            .fn = loom_aie2_query_vector_mma_contract,
+            .user_data = NULL,
+            .first_op_kind = LOOM_OP_VECTOR_MMA,
+            .op_kind_count = 1,
+            .first_terminal_rejection_op_kind = LOOM_OP_VECTOR_MMA,
+            .terminal_rejection_op_kind_count = 1,
+        },
     .source_plan_observer = &loom_aie2_f32_representation_observer,
     .single_memory_participant = true,
 };

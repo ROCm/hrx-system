@@ -60,7 +60,7 @@ def _semantic_immediate_value(immediate) -> int:
 
 def test_aie2_core_descriptor_set_is_closed() -> None:
     spec = AIE2_CORE_DESCRIPTOR_SET
-    assert len(spec.descriptors) == 767
+    assert len(spec.descriptors) == 772
     # Every concrete AIE2 machine form is covered, with extra descriptors only
     # for register-bank-specialized schedules.
     form_names = {row.name for row in CORE_MACHINE_TABLE.forms}
@@ -217,7 +217,7 @@ def test_aie2_allocation_moves_are_direct_register_copies() -> None:
         for descriptor in AIE2_CORE_DESCRIPTOR_SET.descriptors
         if DescriptorFlag.ALLOCATION_MOVE in descriptor.flags
     ]
-    assert len(moves) == 25
+    assert len(moves) == 27
     for descriptor in moves:
         assert descriptor.op_kind is DescriptorOpKind.OP
         assert len(descriptor.operands) == 2

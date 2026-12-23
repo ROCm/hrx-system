@@ -47,17 +47,22 @@ static loom_low_lower_resolved_descriptor_t loom_aie_matrix_descriptor(
 }
 
 static bool loom_aie_matrix_numeric_mode(
-    loom_contract_numeric_type_t lhs, loom_contract_numeric_type_t rhs,
-    uint32_t k, loom_aie_matrix_numeric_mode_t* out_mode) {
-  if (k == 32) {
+    const loom_aie_matrix_rules_t* rules, loom_contract_numeric_type_t lhs,
+    loom_contract_numeric_type_t rhs, uint32_t k,
+    loom_aie_matrix_numeric_mode_t* out_mode) {
+  const uint32_t bf16_k = rules->bf16_k != 0 ? rules->bf16_k : 32;
+  if (k == bf16_k && lhs == LOOM_CONTRACT_NUMERIC_BF16 &&
+      rhs == LOOM_CONTRACT_NUMERIC_BF16) {
     *out_mode = LOOM_AIE_MATRIX_NUMERIC_BF16;
-    return lhs == LOOM_CONTRACT_NUMERIC_BF16 &&
-           rhs == LOOM_CONTRACT_NUMERIC_BF16;
+    return true;
   }
   if (k == 8 && lhs == LOOM_CONTRACT_NUMERIC_BFP16EBS8 &&
       rhs == LOOM_CONTRACT_NUMERIC_BFP16EBS8) {
     *out_mode = LOOM_AIE_MATRIX_NUMERIC_BFP;
     return true;
+  }
+  if (k != 8 && k != 128) {
+    return false;
   }
   const bool nibble = k == 128;
   const loom_contract_numeric_type_t signed_type =
@@ -119,8 +124,11 @@ static loom_aie_matrix_rejection_bit_t loom_aie_matrix_select(
     const loom_contract_request_t* request,
     loom_aie_matrix_mma_plan_t* out_plan) {
   loom_aie_matrix_numeric_mode_t numeric_mode;
-  const bool block =
-      request->shape.m == 8 && request->shape.n == 8 && request->shape.k == 8;
+  const uint32_t block_m = rules->block_m != 0 ? rules->block_m : 8;
+  const uint32_t block_n = rules->block_n != 0 ? rules->block_n : 8;
+  const uint32_t block_k = rules->block_k != 0 ? rules->block_k : 8;
+  const bool block = request->shape.m == block_m &&
+                     request->shape.n == block_n && request->shape.k == block_k;
   const bool panel = rules->bank_broadcast && request->shape.m == 1 &&
                      request->shape.n == 64 &&
                      (request->shape.k == 32 || request->shape.k == 64 ||
@@ -128,7 +136,7 @@ static loom_aie_matrix_rejection_bit_t loom_aie_matrix_select(
   if (!block && !panel) {
     return LOOM_AIE_MATRIX_REJECTION_SHAPE;
   }
-  if (!loom_aie_matrix_numeric_mode(request->lhs.numeric_type,
+  if (!loom_aie_matrix_numeric_mode(rules, request->lhs.numeric_type,
                                     request->rhs.numeric_type, request->shape.k,
                                     &numeric_mode) ||
       rules->operations[numeric_mode].multiply == UINT32_MAX) {
@@ -146,7 +154,10 @@ static loom_aie_matrix_rejection_bit_t loom_aie_matrix_select(
       (panel &&
        request->rhs.encoded.target_schema.encoded_operand.payload_packing !=
            LOOM_VALUE_FACT_PAYLOAD_PACKING_TARGET_FRAGMENT) ||
-      request->accumulator.payload_register_count != 64 ||
+      request->accumulator.payload_register_count !=
+          (rules->accumulator_payload_words != 0
+               ? rules->accumulator_payload_words
+               : 64) ||
       !loom_aie_matrix_encoded_operand_is_native_unscaled(
           &request->lhs.encoded) ||
       !loom_aie_matrix_encoded_operand_is_native_unscaled(
@@ -170,9 +181,10 @@ static loom_aie_matrix_rejection_bit_t loom_aie_matrix_select(
     }
   }
   // For integers, B-mode selects the width and bits 9 and 8 select
-  // signed LHS and RHS independently. BF16 uses the floating opcode
-  // with no mode bits. Both staged forms ignore the addend with bit 0.
-  uint16_t control = is_bfp ? 780 : 0;
+  // signed LHS and RHS independently. BF16 uses the floating opcode with
+  // the generation's accumulator control word. Both staged forms ignore the
+  // addend with bit 0.
+  uint16_t control = is_bfp ? 780 : (floating ? rules->bf16_control : 0);
   if (!floating) {
     control = ((numeric_mode & 1u) == 0 ? 512 : 0) |
               ((numeric_mode & 2u) == 0 ? 256 : 0) |
