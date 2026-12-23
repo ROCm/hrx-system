@@ -75,8 +75,8 @@ TEST(XdnaArrayFactsTest, IndexesAllDmaQueuesDenselyInEachDirection) {
 }
 
 TEST(XdnaArrayFactsTest, ArchitectureIdentityIsStableAndMultiFamilyLookupWorks) {
-  // Existing native values remain stable; AIE2 is registered for the future
-  // NPU1 family without inventing NPU1 facts in this change.
+  // Existing native values remain stable; each architecture resolves to its
+  // independently materialized family. AIE4 facts remain a separate family.
   EXPECT_EQ(LOOM_XDNA_ARCHITECTURE_AIE2, 2);
   EXPECT_EQ(LOOM_XDNA_ARCHITECTURE_AIE2P, 3);
   EXPECT_EQ(LOOM_XDNA_ARCHITECTURE_AIE4, 4);
@@ -85,7 +85,7 @@ TEST(XdnaArrayFactsTest, ArchitectureIdentityIsStableAndMultiFamilyLookupWorks) 
             loom_xdna_npu2_array_family());
   EXPECT_EQ(loom_xdna_array_family_for_architecture(
                 LOOM_XDNA_ARCHITECTURE_AIE2),
-            nullptr);
+            loom_xdna_npu1_array_family());
   EXPECT_EQ(
       loom_xdna_array_family_for_architecture(LOOM_XDNA_ARCHITECTURE_AIE4),
       nullptr);
@@ -140,6 +140,54 @@ TEST(XdnaArrayFactsTest, ExposesCompleteNpu2Topology) {
   tile = loom_xdna_array_tile_kind_facts(family, LOOM_XDNA_TILE_KIND_COMPUTE);
   EXPECT_EQ(tile->kind, LOOM_XDNA_TILE_KIND_COMPUTE);
   EXPECT_EQ(tile->first_row, 2u);
+}
+
+TEST(XdnaArrayFactsTest, ExposesCompleteNpu1Topology) {
+  const loom_xdna_array_family_t* family = loom_xdna_npu1_array_family();
+  EXPECT_STREQ(family->key, "amd.xdna.npu1");
+  EXPECT_EQ(family->architecture, LOOM_XDNA_ARCHITECTURE_AIE2);
+  EXPECT_EQ(family->column_count, 4u);
+  EXPECT_EQ(family->row_count, 6u);
+  EXPECT_EQ(family->column_shift, 25u);
+  EXPECT_EQ(family->row_shift, 20u);
+
+  const loom_xdna_tile_facts_t* tile =
+      loom_xdna_array_tile_facts(family, {0, 0});
+  EXPECT_EQ(tile->kind, LOOM_XDNA_TILE_KIND_SHIM_NOC);
+  EXPECT_EQ(tile->dma.buffer_descriptor_count, 16u);
+  EXPECT_EQ(tile->dma.maximum_task_repeat_count, 256u);
+  EXPECT_EQ(tile->dma.address_encoding_shift, 0u);
+  EXPECT_EQ(tile->dma.maximum_encoded_transfer_length, UINT32_MAX);
+  EXPECT_EQ(tile->dma.feature_bits,
+            LOOM_XDNA_DMA_FEATURE_OUT_OF_ORDER |
+                LOOM_XDNA_DMA_FEATURE_TOKENS |
+                LOOM_XDNA_DMA_FEATURE_TLAST_SUPPRESSION);
+  tile = loom_xdna_array_tile_facts(family, {3, 1});
+  EXPECT_EQ(tile->kind, LOOM_XDNA_TILE_KIND_MEMORY);
+  EXPECT_EQ(tile->memory.local_capacity, 512u * 1024u);
+  EXPECT_EQ(tile->memory.local_load_base, 0x80000u);
+  EXPECT_EQ(tile->dma.buffer_descriptor_count, 48u);
+  EXPECT_EQ(tile->dma.maximum_encoded_transfer_length, 0x1FFFFu);
+  // AIE2 has no memtile constant-pad-value extension.
+  EXPECT_EQ(tile->dma.feature_bits &
+                LOOM_XDNA_DMA_FEATURE_PADDING,
+            0u);
+  tile = loom_xdna_array_tile_facts(family, {3, 5});
+  EXPECT_EQ(tile->kind, LOOM_XDNA_TILE_KIND_COMPUTE);
+  EXPECT_EQ(tile->memory.local_capacity, 64u * 1024u);
+  EXPECT_EQ(tile->memory.local_load_base, 0x70000u);
+  EXPECT_EQ(tile->memory.program_capacity, 16u * 1024u);
+  EXPECT_EQ(tile->memory.vector_alignment, 32u);
+  EXPECT_EQ(tile->memory.accumulator_alignment, 32u);
+  EXPECT_EQ(tile->dma.address_encoding_shift, 2u);
+  EXPECT_EQ(tile->dma.maximum_encoded_transfer_length, 0x3FFFu);
+
+  const auto* partition = &loom_xdna_npu1_partitions[3];
+  const auto compute =
+      loom_xdna_array_resource_totals(partition, LOOM_XDNA_TILE_KIND_COMPUTE);
+  EXPECT_EQ(compute.physical_tile_count, 16u);
+  EXPECT_EQ(compute.lock_count, 256u);
+  EXPECT_EQ(compute.dma_buffer_descriptor_count, 256u);
 }
 
 TEST(XdnaArrayFactsTest, CountsOnlyResourcesInThePartition) {

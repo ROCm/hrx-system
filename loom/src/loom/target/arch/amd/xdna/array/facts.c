@@ -8,6 +8,11 @@
 
 #include "loom/target/arch/amd/xdna/array_facts_tables.inl"
 
+const loom_xdna_array_family_t* loom_xdna_npu1_array_family(void) {
+  return &loom_xdna_npu1_partitions[IREE_ARRAYSIZE(loom_xdna_npu1_partitions) -
+                                    1];
+}
+
 const loom_xdna_array_family_t* loom_xdna_npu2_array_family(void) {
   return &loom_xdna_npu2_partitions[IREE_ARRAYSIZE(loom_xdna_npu2_partitions) -
                                     1];
@@ -16,9 +21,10 @@ const loom_xdna_array_family_t* loom_xdna_npu2_array_family(void) {
 const loom_xdna_array_family_t* loom_xdna_array_family_for_architecture(
     loom_xdna_architecture_t architecture) {
   switch (architecture) {
+    case LOOM_XDNA_ARCHITECTURE_AIE2:
+      return loom_xdna_npu1_array_family();
     case LOOM_XDNA_ARCHITECTURE_AIE2P:
       return loom_xdna_npu2_array_family();
-    case LOOM_XDNA_ARCHITECTURE_AIE2:
     case LOOM_XDNA_ARCHITECTURE_AIE4:
       return NULL;
     default:

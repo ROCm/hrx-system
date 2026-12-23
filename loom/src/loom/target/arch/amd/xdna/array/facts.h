@@ -376,6 +376,13 @@ static inline iree_host_size_t loom_xdna_array_dma_channel_index(
          channel;
 }
 
+// Immutable NPU1 partitions indexed by admitted width minus one. All widths
+// share the tile, switch, and DMA tables referenced by the planner.
+extern const loom_xdna_array_family_t loom_xdna_npu1_partitions[];
+
+// Returns the complete immutable NPU1 physical-array family.
+const loom_xdna_array_family_t* loom_xdna_npu1_array_family(void);
+
 // Immutable NPU2 partitions indexed by admitted width minus one. All widths
 // share the tile, switch, and DMA tables referenced by the planner.
 extern const loom_xdna_array_family_t loom_xdna_npu2_partitions[];

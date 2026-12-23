@@ -4,7 +4,7 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-"""Generates one coherent native NPU2/Strix hardware table family."""
+"""Generates coherent native XDNA hardware table families."""
 
 from __future__ import annotations
 
@@ -31,6 +31,12 @@ from loom.target.arch.amd.xdna.array.model import (
     maximum_encoded_dma_transfer_length,
     tile_address_rows,
     validate_array_family,
+)
+from loom.target.arch.amd.xdna.array.npu1 import (
+    AIE_RT_SOURCE_COMMIT as NPU1_AIE_RT_SOURCE_COMMIT,
+    MLIR_AIE_SOURCE_COMMIT as NPU1_MLIR_AIE_SOURCE_COMMIT,
+    NPU1_ARRAY_FAMILY,
+    REGISTER_DATABASE_VERSION as NPU1_REGISTER_DATABASE_VERSION,
 )
 from loom.target.arch.amd.xdna.array.npu2 import (
     AIE_RT_SOURCE_COMMIT,
@@ -66,14 +72,29 @@ _ARCHITECTURE_IDS = {
     Architecture.AIE2P: "LOOM_XDNA_ARCHITECTURE_AIE2P",
     Architecture.AIE4: "LOOM_XDNA_ARCHITECTURE_AIE4",
 }
-# Complete family-table partitions symbol registered for each family key.
+# Complete family-table partitions symbol and static-table prefix for each key.
 _FAMILY_PARTITIONS_SYMBOLS = {
+    NPU1_ARRAY_FAMILY.key: "loom_xdna_npu1_partitions",
     NPU2_ARRAY_FAMILY.key: "loom_xdna_npu2_partitions",
 }
-# Registered source families. Only existing NPU2 facts are materialized; a
-# future NPU1 family adds its Python source and extends this registry without
-# parameterizing or cloning the NPU2/AIE2P backend.
-ARRAY_FAMILIES = ArrayFamilyRegistry((NPU2_ARRAY_FAMILY,))
+_FAMILY_STATIC_PREFIXES = {
+    NPU1_ARRAY_FAMILY.key: "kLoomXdnaNpu1",
+    NPU2_ARRAY_FAMILY.key: "kLoomXdnaNpu2",
+}
+_FAMILY_PROVENANCE = {
+    NPU1_ARRAY_FAMILY.key: (
+        NPU1_AIE_RT_SOURCE_COMMIT,
+        NPU1_MLIR_AIE_SOURCE_COMMIT,
+        NPU1_REGISTER_DATABASE_VERSION,
+    ),
+    NPU2_ARRAY_FAMILY.key: (
+        AIE_RT_SOURCE_COMMIT,
+        MLIR_AIE_SOURCE_COMMIT,
+        REGISTER_DATABASE_VERSION,
+    ),
+}
+# Registered source families. Each architecture keeps its own source facts.
+ARRAY_FAMILIES = ArrayFamilyRegistry((NPU1_ARRAY_FAMILY, NPU2_ARRAY_FAMILY))
 
 _TILE_KIND_IDS = {
     TileKind.SHIM_NOC: "LOOM_XDNA_TILE_KIND_SHIM_NOC",
@@ -112,6 +133,11 @@ _REGISTER_ACCESS_IDS = {
 def emit_array_facts(family: ArrayFamily = NPU2_ARRAY_FAMILY) -> str:
     """Emits compact native topology and resource facts for one family."""
     validate_array_family(family)
+    partitions_symbol = _FAMILY_PARTITIONS_SYMBOLS[family.key]
+    static_prefix = _FAMILY_STATIC_PREFIXES[family.key]
+    aie_rt_commit, mlir_aie_commit, register_database_version = _FAMILY_PROVENANCE[
+        family.key
+    ]
 
     rows = tile_address_rows(family)
     row_lines = []
@@ -151,7 +177,7 @@ def emit_array_facts(family: ArrayFamily = NPU2_ARRAY_FAMILY) -> str:
         )
         channel_starts = []
         for channels, loopbacks in zip((dma.memory_to_stream_channels, dma.stream_to_memory_channels), dma_loopbacks(family, tile), strict=True):
-            channel_starts.append(f"kLoomXdnaNpu2DmaChannels + {len(channel_lines)}")
+            channel_starts.append(f"{static_prefix}DmaChannels + {len(channel_lines)}")
             channel_lines.extend(f"    {{.loopbacks = UINT32_C(0x{mask:08x}), .stream_channel = {channel}}}," for channel, mask in zip(channels, loopbacks, strict=True))
         tile_lines.extend(
             [
@@ -218,39 +244,39 @@ def emit_array_facts(family: ArrayFamily = NPU2_ARRAY_FAMILY) -> str:
         )
     lines = [
         *_header(),
-        "static const loom_xdna_tile_row_t kLoomXdnaNpu2Rows[] = {",
+        f"static const loom_xdna_tile_row_t {static_prefix}Rows[] = {{",
         *row_lines,
         "};",
         "",
-        "static const uint8_t kLoomXdnaNpu2LastAddressRows[] = {",
+        f"static const uint8_t {static_prefix}LastAddressRows[] = {{",
         f"    {', '.join(last_rows)},",
         "};",
         "",
-        "static const loom_xdna_address_window_t kLoomXdnaNpu2AddressWindows[] = {",
+        f"static const loom_xdna_address_window_t {static_prefix}AddressWindows[] = {{",
         *window_lines,
         "};",
         "",
-        "static const loom_xdna_dma_channel_t kLoomXdnaNpu2DmaChannels[] = {",
+        f"static const loom_xdna_dma_channel_t {static_prefix}DmaChannels[] = {{",
         *channel_lines,
         "};",
         "",
-        "static const loom_xdna_tile_facts_t kLoomXdnaNpu2TileFacts[] = {",
+        f"static const loom_xdna_tile_facts_t {static_prefix}TileFacts[] = {{",
         *tile_lines,
         "};",
         "",
-        "static const loom_xdna_event_module_facts_t kLoomXdnaNpu2EventFacts[] = {",
+        f"static const loom_xdna_event_module_facts_t {static_prefix}EventFacts[] = {{",
         *event_lines,
         "};",
         "",
-        "static const loom_xdna_stream_port_range_t kLoomXdnaNpu2StreamPorts[] = {",
+        f"static const loom_xdna_stream_port_range_t {static_prefix}StreamPorts[] = {{",
         *stream_lines,
         "};",
         "",
-        "static const uint32_t kLoomXdnaNpu2StreamConnections[] = {",
+        f"static const uint32_t {static_prefix}StreamConnections[] = {{",
         *connection_lines,
         "};",
         "",
-        "const loom_xdna_array_family_t loom_xdna_npu2_partitions[] = {",
+        f"const loom_xdna_array_family_t {partitions_symbol}[] = {{",
     ]
     partition_fields = [
         f'    .key = "{c_string_literal(family.key)}",',
@@ -263,25 +289,30 @@ def emit_array_facts(family: ArrayFamily = NPU2_ARRAY_FAMILY) -> str:
         f"    .row_shift = {family.row_shift},",
         f"    .address_generation_granularity_bits = {family.address_generation_granularity_bits},",
         f"    .provenance_bits = UINT32_C(0x{int(family.provenance):08x}),",
-        "    .rows = kLoomXdnaNpu2Rows,",
-        "    .last_address_rows = kLoomXdnaNpu2LastAddressRows,",
-        "    .address_windows = kLoomXdnaNpu2AddressWindows,",
+        f"    .rows = {static_prefix}Rows,",
+        f"    .last_address_rows = {static_prefix}LastAddressRows,",
+        f"    .address_windows = {static_prefix}AddressWindows,",
         f"    .address_window_count = {len(window_lines)},",
-        "    .tiles = kLoomXdnaNpu2TileFacts,",
+        f"    .tiles = {static_prefix}TileFacts,",
         f"    .tile_count = {len(family.tiles)},",
-        "    .events = kLoomXdnaNpu2EventFacts,",
+        f"    .events = {static_prefix}EventFacts,",
         f"    .event_count = {len(family.events)},",
-        "    .stream_ports = kLoomXdnaNpu2StreamPorts,",
+        f"    .stream_ports = {static_prefix}StreamPorts,",
         f"    .stream_port_count = {len(family.stream_ports)},",
-        "    .stream_connections = kLoomXdnaNpu2StreamConnections,",
-        f'    .aie_rt_source_commit = "{AIE_RT_SOURCE_COMMIT}",',
-        f'    .mlir_aie_source_commit = "{MLIR_AIE_SOURCE_COMMIT}",',
-        f'    .register_database_version = "{REGISTER_DATABASE_VERSION}",',
+        f"    .stream_connections = {static_prefix}StreamConnections,",
+        f'    .aie_rt_source_commit = "{aie_rt_commit}",',
+        f'    .mlir_aie_source_commit = "{mlir_aie_commit}",',
+        f'    .register_database_version = "{register_database_version}",',
     ]
     for columns in range(1, family.column_count + 1):
         lines.extend(["  {", f"    .column_count = {columns},", *partition_fields, "  },"])
     lines.extend(["};", ""])
     return "\n".join(lines)
+
+
+def emit_array_facts_tables() -> str:
+    """Emits all registered array families into one generated include."""
+    return "\n\n".join(emit_array_facts(family) for family in ARRAY_FAMILIES.families) + "\n"
 
 
 def _build_string_table(strings: Sequence[str]) -> tuple[dict[str, int], list[str]]:
@@ -505,7 +536,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not args.check and any(path is None for path in output_paths):
         parser.error("all XDNA hardware output paths are required")
 
-    array_contents = emit_array_facts()
+    array_contents = emit_array_facts_tables()
     register_contents = emit_register_facts()
     register_field_contents = emit_register_field_ids()
     profile_contents = emit_device_profiles()
