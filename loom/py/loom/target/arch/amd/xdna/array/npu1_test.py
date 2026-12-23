@@ -79,6 +79,7 @@ def test_npu1_topology_resources_and_registers_are_complete() -> None:
     assert family.key == "amd.xdna.npu1"
     assert family.architecture is Architecture.AIE2
     assert (family.column_count, family.row_count) == (4, 6)
+    assert family.physical_column_origin == 1
     assert (family.column_shift, family.row_shift) == (25, 20)
     assert family.core_data_address_bits == 20
     assert family.address_generation_granularity_bits == 32
@@ -295,6 +296,10 @@ def test_npu1_validator_rejects_npu2_only_misconfigurations() -> None:
     bad = replace(family, column_count=(1 << 16) - 1)
     with pytest.raises(ValueError, match="physical-plan carrier overflows"):
         validate_array_family(bad)
+    with pytest.raises(ValueError, match="array native carrier overflows"):
+        validate_array_family(replace(family, physical_column_origin=1 << 16))
+    with pytest.raises(ValueError, match="configuration address overflows"):
+        validate_array_family(replace(family, physical_column_origin=1 << 15))
     compute = family.tiles[-1]
     assert compute.dma is not None
     invalid = replace(
@@ -303,6 +308,71 @@ def test_npu1_validator_rejects_npu2_only_misconfigurations() -> None:
     )
     with pytest.raises(ValueError, match="invalid DMA stream channels"):
         validate_array_family(replace(family, tiles=(*family.tiles[:-1], invalid)))
+    padded = replace(compute, dma=replace(compute.dma, supports_padding=True))
+    with pytest.raises(ValueError, match="AIE2 DMA does not support padding"):
+        validate_array_family(replace(family, tiles=(*family.tiles[:-1], padded)))
+    wide = replace(
+        compute,
+        memory=replace(compute.memory, vector_alignment=64),
+    )
+    with pytest.raises(ValueError, match="AIE2 tile alignment exceeds 256 bits"):
+        validate_array_family(replace(family, tiles=(*family.tiles[:-1], wide)))
+
+
+def test_npu1_validator_requires_shim_mux_fields_for_dma_channels() -> None:
+    family = NPU1_ARRAY_FAMILY
+    missing_mux = replace(
+        next(
+            pattern
+            for pattern in family.registers
+            if pattern.key == "shim_noc.mux_config"
+        ),
+        fields=tuple(
+            field
+            for field in next(
+                pattern
+                for pattern in family.registers
+                if pattern.key == "shim_noc.mux_config"
+            ).fields
+            if field.name != "south7"
+        ),
+    )
+    with pytest.raises(ValueError, match="shim DMA channel 7 has no mux"):
+        validate_array_family(
+            replace(
+                family,
+                registers=tuple(
+                    missing_mux if pattern.key == "shim_noc.mux_config" else pattern
+                    for pattern in family.registers
+                ),
+            )
+        )
+    missing_demux = replace(
+        next(
+            pattern
+            for pattern in family.registers
+            if pattern.key == "shim_noc.demux_config"
+        ),
+        fields=tuple(
+            field
+            for field in next(
+                pattern
+                for pattern in family.registers
+                if pattern.key == "shim_noc.demux_config"
+            ).fields
+            if field.name != "south2"
+        ),
+    )
+    with pytest.raises(ValueError, match="shim DMA channel 2 has no demux"):
+        validate_array_family(
+            replace(
+                family,
+                registers=tuple(
+                    missing_demux if pattern.key == "shim_noc.demux_config" else pattern
+                    for pattern in family.registers
+                ),
+            )
+        )
 
 
 def test_npu1_stream_port_ranges_match_aie_rt_port_maps() -> None:

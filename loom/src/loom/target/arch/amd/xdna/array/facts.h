@@ -299,6 +299,8 @@ typedef struct loom_xdna_array_family_t {
   uint16_t column_count;
   // Physical row count.
   uint16_t row_count;
+  // Physical column represented by family-relative column zero.
+  uint16_t physical_column_origin;
   // Configuration address rows occupied by one column.
   uint16_t address_row_count;
   // Number of data channels in a whole column, MM2S then S2MM.
@@ -337,6 +339,11 @@ typedef struct loom_xdna_array_family_t {
   uint8_t stream_port_count;
   // Legal master-ordinal masks indexed by each slave range and channel.
   const uint32_t* stream_connections;
+  // Direction-major (MM2S, S2MM) shim DMA mux/demux field identifiers indexed
+  // by south stream channel. Null when the family has no shim DMA mux.
+  const uint16_t* shim_dma_mux_fields;
+  // Number of channels indexed per direction in |shim_dma_mux_fields|.
+  uint8_t shim_dma_mux_channel_count;
   // Pinned aie-rt source revision.
   const char* aie_rt_source_commit;
   // Pinned MLIR-AIE target-model source revision.
@@ -345,14 +352,24 @@ typedef struct loom_xdna_array_family_t {
   const char* register_database_version;
 } loom_xdna_array_family_t;
 
+// Returns whether |coordinate| is within the family's placeable geometry.
+static inline bool loom_xdna_array_coordinate_admitted(
+    const loom_xdna_array_family_t* family,
+    loom_xdna_tile_coordinate_t coordinate) {
+  return family != NULL && coordinate.column < family->column_count &&
+         coordinate.row < family->row_count;
+}
+
 // Maps a tile-relative byte offset to a partition-relative array address.
 // Physical planning has admitted the tile and the offset in its aperture.
 static inline uint64_t loom_xdna_array_tile_address(
     const loom_xdna_array_family_t* family,
     loom_xdna_tile_coordinate_t coordinate, uint32_t byte_offset) {
+  const uint64_t column =
+      (uint64_t)coordinate.column + family->physical_column_origin;
   const uint64_t row = family->rows[coordinate.row].first_address_row;
-  return ((uint64_t)coordinate.column << family->column_shift) +
-         (row << family->row_shift) + byte_offset;
+  return (column << family->column_shift) + (row << family->row_shift) +
+         byte_offset;
 }
 
 // Number of bytes from |address| to the end of its configuration aperture.
@@ -432,6 +449,12 @@ const loom_xdna_event_id_facts_t* loom_xdna_array_named_event_by_id(
 const loom_xdna_event_id_facts_t* loom_xdna_array_named_event_by_name(
     const loom_xdna_array_family_t* family, loom_xdna_register_module_t module,
     iree_string_view_t name);
+
+// Returns the programmable ordinal range for an architectural stream port,
+// or NULL when the generated family does not expose it.
+const loom_xdna_stream_port_range_t* loom_xdna_array_stream_port_range_lookup(
+    const loom_xdna_array_family_t* family, loom_xdna_tile_kind_t tile_kind,
+    loom_xdna_stream_direction_t direction, loom_xdna_stream_port_t port);
 
 // Returns the programmable ordinal range for an architectural stream port
 // present in the generated family. Routing and register emission use only

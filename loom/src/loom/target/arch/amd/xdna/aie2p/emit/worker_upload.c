@@ -45,9 +45,9 @@ static loom_aie2p_program_record_t* loom_aie2p_worker_initialize(
     const loom_aie2p_worker_upload_plan_t* upload,
     const loom_aie2p_xdna_tile_t* tiles, iree_host_size_t tile_count,
     loom_aie2p_program_record_t* next) {
-  const loom_xdna_register_field_id_t mux =
-      loom_xdna_shim_dma_mux_field(LOOM_XDNA_DMA_DIRECTION_MEMORY_TO_STREAM,
-                                   shim->dma.channels[0][0].stream_channel);
+  const loom_xdna_register_field_id_t mux = loom_xdna_shim_dma_mux_field(
+      family, LOOM_XDNA_DMA_DIRECTION_MEMORY_TO_STREAM,
+      shim->dma.channels[0][0].stream_channel);
   for (uint16_t column = 0; column < family->column_count; ++column) {
     if (!upload->senders[column]) {
       continue;

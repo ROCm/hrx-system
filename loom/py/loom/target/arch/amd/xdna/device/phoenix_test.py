@@ -101,6 +101,11 @@ def test_phoenix_profile_matches_hardware_and_runtime_contract() -> None:
     )
 
 
+def test_phoenix_profile_rejects_array_family_origin_mismatch() -> None:
+    with pytest.raises(ValueError, match="disagrees with array family"):
+        validate_device_profile(replace(PHOENIX_PROFILE, physical_column_origin=0))
+
+
 def test_phoenix_selectors_follow_profile_generator_convention() -> None:
     assert PHOENIX_PROFILE_SELECTORS == (
         "core",

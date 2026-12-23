@@ -81,6 +81,7 @@ def test_npu2_topology_and_resource_domains_are_complete() -> None:
 
     assert family.key == "amd.xdna.npu2"
     assert (family.column_count, family.row_count) == (8, 6)
+    assert family.physical_column_origin == 0
     assert (family.column_shift, family.row_shift) == (25, 20)
     assert tuple(
         (tile.kind, tile.first_row, tile.row_count) for tile in family.tiles
@@ -1000,16 +1001,36 @@ def test_architecture_identity_and_multi_family_registry() -> None:
     assert registry.for_architecture(Architecture.AIE2P) is NPU2_ARRAY_FAMILY
     assert registry.for_architecture(Architecture.AIE2) is None
     assert registry.for_key(NPU2_ARRAY_FAMILY.key) is NPU2_ARRAY_FAMILY
+    synthetic_tiles = tuple(
+        replace(
+            tile,
+            memory=replace(
+                tile.memory,
+                vector_alignment=min(tile.memory.vector_alignment, 32),
+                accumulator_alignment=min(tile.memory.accumulator_alignment, 32),
+            ),
+            dma=replace(tile.dma, supports_padding=False),
+        )
+        for tile in NPU2_ARRAY_FAMILY.tiles
+    )
     synthetic_npu1 = replace(
         NPU2_ARRAY_FAMILY,
         key="test.npu1",
         architecture=Architecture.AIE2,
+        tiles=synthetic_tiles,
     )
     multi = ArrayFamilyRegistry((NPU2_ARRAY_FAMILY, synthetic_npu1))
     assert multi.for_architecture(Architecture.AIE2P) is NPU2_ARRAY_FAMILY
     assert multi.for_architecture(Architecture.AIE2) is synthetic_npu1
     with pytest.raises(ValueError, match="duplicate array family architecture"):
-        ArrayFamilyRegistry((NPU2_ARRAY_FAMILY, replace(synthetic_npu1, key="test.other", architecture=Architecture.AIE2P)))
+        ArrayFamilyRegistry(
+            (
+                NPU2_ARRAY_FAMILY,
+                replace(
+                    synthetic_npu1, key="test.other", architecture=Architecture.AIE2P
+                ),
+            )
+        )
     duplicate_key = replace(synthetic_npu1, architecture=Architecture.AIE4)
     with pytest.raises(ValueError, match="duplicate array family key"):
         ArrayFamilyRegistry((synthetic_npu1, duplicate_key))

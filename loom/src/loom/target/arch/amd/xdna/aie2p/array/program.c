@@ -193,7 +193,7 @@ static void loom_aie2p_program_append_register_mask_write32(
           .address = address,
           .mask = mask,
           .value = value,
-      };
+  };
 }
 
 static uint32_t* loom_aie2p_program_append_register_block_write32(
@@ -209,7 +209,7 @@ static uint32_t* loom_aie2p_program_append_register_block_write32(
           .address = address,
           .words = words,
           .word_count = word_count,
-      };
+  };
   return words;
 }
 
@@ -519,11 +519,13 @@ static iree_status_t loom_aie2p_program_accumulate_shim_mux_route(
   if (route->source_port == LOOM_XDNA_STREAM_PORT_DMA &&
       route->destination_port == LOOM_XDNA_STREAM_PORT_NORTH) {
     field_id = loom_xdna_shim_dma_mux_field(
-        LOOM_XDNA_DMA_DIRECTION_MEMORY_TO_STREAM, route->destination_channel);
+        builder->plan->family, LOOM_XDNA_DMA_DIRECTION_MEMORY_TO_STREAM,
+        route->destination_channel);
   } else if (route->source_port == LOOM_XDNA_STREAM_PORT_NORTH &&
              route->destination_port == LOOM_XDNA_STREAM_PORT_DMA) {
     field_id = loom_xdna_shim_dma_mux_field(
-        LOOM_XDNA_DMA_DIRECTION_STREAM_TO_MEMORY, route->source_channel);
+        builder->plan->family, LOOM_XDNA_DMA_DIRECTION_STREAM_TO_MEMORY,
+        route->source_channel);
   }
   if (field_id == LOOM_XDNA_REGISTER_FIELD_INVALID) {
     return iree_make_status(
@@ -742,7 +744,7 @@ static void loom_aie2p_program_append_relocation(
           .maximum_value =
               dma_facts->address_maximum - binding_span_byte_length,
           .required_alignment = dma_facts->address_alignment,
-      };
+  };
 }
 
 static void loom_aie2p_program_build_shim_dma_descriptor(

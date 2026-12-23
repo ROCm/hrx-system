@@ -250,9 +250,11 @@ static iree_status_t loom_aie2p_native_config_routes(
     const loom_xdna_register_field_id_t field =
         edge->source_port == LOOM_XDNA_STREAM_PORT_DMA
             ? loom_xdna_shim_dma_mux_field(
+                  plan->routing.family,
                   LOOM_XDNA_DMA_DIRECTION_MEMORY_TO_STREAM,
                   edge->destination_channel)
             : loom_xdna_shim_dma_mux_field(
+                  plan->routing.family,
                   LOOM_XDNA_DMA_DIRECTION_STREAM_TO_MEMORY,
                   edge->source_channel);
     IREE_RETURN_IF_ERROR(loom_aie2p_native_config_register(

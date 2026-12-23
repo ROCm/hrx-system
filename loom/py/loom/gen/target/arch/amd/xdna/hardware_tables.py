@@ -137,12 +137,70 @@ _REGISTER_ACCESS_IDS = {
 }
 
 
+def _register_field_id_map(
+    fields: Sequence[tuple[str, RegisterPattern, RegisterField]],
+) -> dict[str, int]:
+    return {key: field_id for field_id, (key, _pattern, _field) in enumerate(fields, start=1)}
+
+
+def _shim_dma_mux_field_table(family: ArrayFamily, field_ids: dict[str, int]) -> tuple[int, tuple[int, ...]]:
+    """Derives per-family shim DMA mux/demux selectors from family facts."""
+    shim = next((tile for tile in family.tiles if tile.kind is TileKind.SHIM_NOC), None)
+    if shim is None or shim.dma is None:
+        return 0, ()
+    mux_pattern = next(
+        (pattern for pattern in family.registers if pattern.module is RegisterModule.SHIM_NOC and pattern.key.endswith(".mux_config")),
+        None,
+    )
+    demux_pattern = next(
+        (pattern for pattern in family.registers if pattern.module is RegisterModule.SHIM_NOC and pattern.key.endswith(".demux_config")),
+        None,
+    )
+    if mux_pattern is None or demux_pattern is None:
+        raise ValueError(f"{family.key}: shim DMA requires mux_config and demux_config registers")
+    mux_fields = {field.name: field_ids[f"{mux_pattern.key}.{field.name}"] for field in mux_pattern.fields}
+    demux_fields = {field.name: field_ids[f"{demux_pattern.key}.{field.name}"] for field in demux_pattern.fields}
+    direction_channels = (
+        shim.dma.memory_to_stream_channels,
+        shim.dma.stream_to_memory_channels,
+    )
+    max_channel = max(
+        (channel for channels in direction_channels for channel in channels),
+        default=-1,
+    )
+    channel_count = max_channel + 1
+    if channel_count == 0:
+        return 0, ()
+    rows = [0] * (2 * channel_count)
+    for direction_index, (channels, fields) in enumerate(zip(direction_channels, (mux_fields, demux_fields), strict=True)):
+        for channel in channels:
+            name = f"south{channel}"
+            if name not in fields:
+                raise ValueError(f"{family.key}: shim DMA channel {channel} has no {'mux' if direction_index == 0 else 'demux'} register field")
+            rows[direction_index * channel_count + channel] = fields[name]
+    return channel_count, tuple(rows)
+
+
 def emit_array_facts(family: ArrayFamily = NPU2_ARRAY_FAMILY) -> str:
     """Emits compact native topology and resource facts for one family."""
     validate_array_family(family)
     partitions_symbol = _FAMILY_PARTITIONS_SYMBOLS[family.key]
     static_prefix = _FAMILY_STATIC_PREFIXES[family.key]
     aie_rt_commit, mlir_aie_commit, register_database_version = _FAMILY_PROVENANCE[family.key]
+    _patterns, register_fields = _register_rows()
+    shim_mux_channel_count, shim_mux_field_ids = _shim_dma_mux_field_table(family, _register_field_id_map(register_fields))
+    shim_mux_symbol = f"{static_prefix}ShimDmaMuxFields"
+    shim_mux_lines = (
+        [
+            f"static const uint16_t {shim_mux_symbol}[] = {{",
+            *(f"    UINT16_C({field_id})," for field_id in shim_mux_field_ids),
+            "};",
+            "",
+        ]
+        if shim_mux_channel_count
+        else []
+    )
+    shim_mux_reference = shim_mux_symbol if shim_mux_channel_count else "NULL"
 
     rows = tile_address_rows(family)
     row_lines = []
@@ -296,6 +354,7 @@ def emit_array_facts(family: ArrayFamily = NPU2_ARRAY_FAMILY) -> str:
         *connection_lines,
         "};",
         "",
+        *shim_mux_lines,
         f"const loom_xdna_array_family_t {partitions_symbol}[] = {{",
     ]
     partition_fields = [
@@ -303,6 +362,7 @@ def emit_array_facts(family: ArrayFamily = NPU2_ARRAY_FAMILY) -> str:
         f"    .revision = {family.revision},",
         f"    .architecture = {_ARCHITECTURE_IDS[family.architecture]},",
         f"    .row_count = {family.row_count},",
+        f"    .physical_column_origin = {family.physical_column_origin},",
         f"    .address_row_count = {len(last_rows)},",
         f"    .dma_channels_per_column = {{{sender_count}, {receiver_count}}},",
         f"    .column_shift = {family.column_shift},",
@@ -322,6 +382,8 @@ def emit_array_facts(family: ArrayFamily = NPU2_ARRAY_FAMILY) -> str:
         f"    .stream_ports = {static_prefix}StreamPorts,",
         f"    .stream_port_count = {len(family.stream_ports)},",
         f"    .stream_connections = {static_prefix}StreamConnections,",
+        f"    .shim_dma_mux_fields = {shim_mux_reference},",
+        f"    .shim_dma_mux_channel_count = {shim_mux_channel_count},",
         f'    .aie_rt_source_commit = "{aie_rt_commit}",',
         f'    .mlir_aie_source_commit = "{mlir_aie_commit}",',
         f'    .register_database_version = "{register_database_version}",',
@@ -359,7 +421,13 @@ def _register_rows() -> tuple[
     tuple[tuple[str, RegisterPattern, RegisterField], ...],
 ]:
     """Orders the corpus shared by field identifiers and native tables."""
-    family = NPU2_ARRAY_FAMILY
+    families = ARRAY_FAMILIES.families
+    if not families:
+        raise ValueError("no XDNA array families are registered")
+    family = families[0]
+    for other in families[1:]:
+        if other.registers != family.registers:
+            raise ValueError(f"{other.key}: register corpus differs from {family.key}; family-scoped register tables are required")
     validate_array_family(family)
     patterns = tuple(sorted(family.registers, key=lambda row: row.key))
     fields = tuple(
@@ -388,7 +456,7 @@ def emit_register_field_ids() -> str:
 
 
 def emit_register_facts() -> str:
-    """Emits deduplicated native NPU2 register-pattern and field tables."""
+    """Emits deduplicated native XDNA register-pattern and field tables."""
     patterns, fields = _register_rows()
     pattern_ids = {pattern.key: index for index, pattern in enumerate(patterns)}
     strings = [key for key, _pattern_row, _field_row in fields]

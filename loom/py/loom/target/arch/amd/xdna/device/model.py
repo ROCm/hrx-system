@@ -150,6 +150,10 @@ def validate_device_profile(profile: DeviceProfile) -> None:
     column_count = profile.array_family.column_count
     if profile.physical_column_origin + column_count > 1 << 16:
         raise ValueError(f"{profile.key}: physical columns overflow coordinates")
+    if profile.physical_column_origin != profile.array_family.physical_column_origin:
+        raise ValueError(
+            f"{profile.key}: profile physical column origin disagrees with array family"
+        )
     if column_count > 64:
         raise ValueError(f"{profile.key}: column mask exceeds 64 bits")
     known_column_mask = (1 << column_count) - 1

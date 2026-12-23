@@ -255,6 +255,8 @@ class ArrayFamily:
     architecture: Architecture
     column_count: int
     row_count: int
+    # Physical column represented by family-relative column zero.
+    physical_column_origin: int
     column_shift: int
     row_shift: int
     # Width of a compute core's data pointer, independent of the array bus.
@@ -1007,6 +1009,47 @@ def _validate_dma_register_fields(family: ArrayFamily, tile: TileFacts) -> None:
             raise ValueError(f"{tile.kind.value}: DMA queue token field is not boolean")
 
 
+def _validate_shim_dma_register_fields(family: ArrayFamily, tile: TileFacts) -> None:
+    """Checks that every shim DMA channel has a matching mux/demux field."""
+    dma = tile.dma
+    if tile.kind is not TileKind.SHIM_NOC or dma is None:
+        return
+    mux_pattern = next(
+        (
+            pattern
+            for pattern in family.registers
+            if pattern.module is RegisterModule.SHIM_NOC
+            and pattern.key.endswith(".mux_config")
+        ),
+        None,
+    )
+    demux_pattern = next(
+        (
+            pattern
+            for pattern in family.registers
+            if pattern.module is RegisterModule.SHIM_NOC
+            and pattern.key.endswith(".demux_config")
+        ),
+        None,
+    )
+    if mux_pattern is None or demux_pattern is None:
+        raise ValueError(
+            f"{family.key}: shim DMA requires mux_config and demux_config registers"
+        )
+    mux_fields = {field.name for field in mux_pattern.fields}
+    demux_fields = {field.name for field in demux_pattern.fields}
+    for channel in dma.memory_to_stream_channels:
+        if f"south{channel}" not in mux_fields:
+            raise ValueError(
+                f"{family.key}: shim DMA channel {channel} has no mux register field"
+            )
+    for channel in dma.stream_to_memory_channels:
+        if f"south{channel}" not in demux_fields:
+            raise ValueError(
+                f"{family.key}: shim DMA channel {channel} has no demux register field"
+            )
+
+
 def validate_array_family(family: ArrayFamily) -> None:
     """Validates one complete materialized physical-array fact set."""
     if not family.key or family.revision <= 0:
@@ -1018,6 +1061,9 @@ def validate_array_family(family: ArrayFamily) -> None:
     if (
         family.column_count > _UINT16_MAXIMUM
         or family.row_count > _UINT16_MAXIMUM
+        or family.physical_column_origin < 0
+        or family.physical_column_origin > _UINT16_MAXIMUM
+        or family.physical_column_origin + family.column_count > 1 << 16
         or len(family.tiles) > _UINT8_MAXIMUM
         or sum(len(tile.memory.load_windows) for tile in family.tiles) > _UINT16_MAXIMUM
         or len(family.events) > _UINT8_MAXIMUM
@@ -1072,6 +1118,14 @@ def validate_array_family(family: ArrayFamily) -> None:
         _validate_dma(tile)
         _validate_tile_memory(tile, family)
         _validate_load_window_resources(family, tile)
+        if family.architecture is Architecture.AIE2:
+            if tile.dma is not None and tile.dma.supports_padding:
+                raise ValueError(f"{family.key}: AIE2 DMA does not support padding")
+            if (
+                tile.memory.vector_alignment > 32
+                or tile.memory.accumulator_alignment > 32
+            ):
+                raise ValueError(f"{family.key}: AIE2 tile alignment exceeds 256 bits")
     if covered_rows != set(range(family.row_count)):
         raise ValueError(f"{family.key}: tile rows do not cover the array")
     resource_totals = tuple(tile_resource_totals(family, tile) for tile in family.tiles)
@@ -1118,7 +1172,8 @@ def validate_array_family(family: ArrayFamily) -> None:
         raise ValueError(f"{family.key}: tile apertures overlap the next column")
     if (
         address_rows - 1 > _UINT8_MAXIMUM
-        or family.column_count << family.column_shift > 1 << 32
+        or (family.physical_column_origin + family.column_count) << family.column_shift
+        > 1 << 32
     ):
         raise ValueError(f"{family.key}: configuration address overflows")
     event_modules = [event.module for event in family.events]
@@ -1161,6 +1216,7 @@ def validate_array_family(family: ArrayFamily) -> None:
     _validate_registers(family)
     for tile in family.tiles:
         _validate_dma_register_fields(family, tile)
+        _validate_shim_dma_register_fields(family, tile)
 
 
 def maximum_encoded_dma_transfer_length(tile: TileFacts) -> int:

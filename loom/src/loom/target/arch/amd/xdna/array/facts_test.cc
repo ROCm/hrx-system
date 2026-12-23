@@ -74,18 +74,19 @@ TEST(XdnaArrayFactsTest, IndexesAllDmaQueuesDenselyInEachDirection) {
   }
 }
 
-TEST(XdnaArrayFactsTest, ArchitectureIdentityIsStableAndMultiFamilyLookupWorks) {
+TEST(XdnaArrayFactsTest,
+     ArchitectureIdentityIsStableAndMultiFamilyLookupWorks) {
   // Existing native values remain stable; each architecture resolves to its
   // independently materialized family. AIE4 facts remain a separate family.
   EXPECT_EQ(LOOM_XDNA_ARCHITECTURE_AIE2, 2);
   EXPECT_EQ(LOOM_XDNA_ARCHITECTURE_AIE2P, 3);
   EXPECT_EQ(LOOM_XDNA_ARCHITECTURE_AIE4, 4);
-  EXPECT_EQ(loom_xdna_array_family_for_architecture(
-                LOOM_XDNA_ARCHITECTURE_AIE2P),
-            loom_xdna_npu2_array_family());
-  EXPECT_EQ(loom_xdna_array_family_for_architecture(
-                LOOM_XDNA_ARCHITECTURE_AIE2),
-            loom_xdna_npu1_array_family());
+  EXPECT_EQ(
+      loom_xdna_array_family_for_architecture(LOOM_XDNA_ARCHITECTURE_AIE2P),
+      loom_xdna_npu2_array_family());
+  EXPECT_EQ(
+      loom_xdna_array_family_for_architecture(LOOM_XDNA_ARCHITECTURE_AIE2),
+      loom_xdna_npu1_array_family());
   EXPECT_EQ(
       loom_xdna_array_family_for_architecture(LOOM_XDNA_ARCHITECTURE_AIE4),
       nullptr);
@@ -148,8 +149,11 @@ TEST(XdnaArrayFactsTest, ExposesCompleteNpu1Topology) {
   EXPECT_EQ(family->architecture, LOOM_XDNA_ARCHITECTURE_AIE2);
   EXPECT_EQ(family->column_count, 4u);
   EXPECT_EQ(family->row_count, 6u);
+  EXPECT_EQ(family->physical_column_origin, 1u);
   EXPECT_EQ(family->column_shift, 25u);
   EXPECT_EQ(family->row_shift, 20u);
+  EXPECT_NE(family->shim_dma_mux_fields, nullptr);
+  EXPECT_EQ(family->shim_dma_mux_channel_count, 8u);
 
   const loom_xdna_tile_facts_t* tile =
       loom_xdna_array_tile_facts(family, {0, 0});
@@ -159,8 +163,7 @@ TEST(XdnaArrayFactsTest, ExposesCompleteNpu1Topology) {
   EXPECT_EQ(tile->dma.address_encoding_shift, 0u);
   EXPECT_EQ(tile->dma.maximum_encoded_transfer_length, UINT32_MAX);
   EXPECT_EQ(tile->dma.feature_bits,
-            LOOM_XDNA_DMA_FEATURE_OUT_OF_ORDER |
-                LOOM_XDNA_DMA_FEATURE_TOKENS |
+            LOOM_XDNA_DMA_FEATURE_OUT_OF_ORDER | LOOM_XDNA_DMA_FEATURE_TOKENS |
                 LOOM_XDNA_DMA_FEATURE_TLAST_SUPPRESSION);
   tile = loom_xdna_array_tile_facts(family, {3, 1});
   EXPECT_EQ(tile->kind, LOOM_XDNA_TILE_KIND_MEMORY);
@@ -169,9 +172,7 @@ TEST(XdnaArrayFactsTest, ExposesCompleteNpu1Topology) {
   EXPECT_EQ(tile->dma.buffer_descriptor_count, 48u);
   EXPECT_EQ(tile->dma.maximum_encoded_transfer_length, 0x1FFFFu);
   // AIE2 has no memtile constant-pad-value extension.
-  EXPECT_EQ(tile->dma.feature_bits &
-                LOOM_XDNA_DMA_FEATURE_PADDING,
-            0u);
+  EXPECT_EQ(tile->dma.feature_bits & LOOM_XDNA_DMA_FEATURE_PADDING, 0u);
   tile = loom_xdna_array_tile_facts(family, {3, 5});
   EXPECT_EQ(tile->kind, LOOM_XDNA_TILE_KIND_COMPUTE);
   EXPECT_EQ(tile->memory.local_capacity, 64u * 1024u);
@@ -188,6 +189,83 @@ TEST(XdnaArrayFactsTest, ExposesCompleteNpu1Topology) {
   EXPECT_EQ(compute.physical_tile_count, 16u);
   EXPECT_EQ(compute.lock_count, 256u);
   EXPECT_EQ(compute.dma_buffer_descriptor_count, 256u);
+}
+
+TEST(XdnaArrayFactsTest, AddressesNpu1TilesAtPhysicalColumnsAndLoadWindows) {
+  const loom_xdna_array_family_t* family = loom_xdna_npu1_array_family();
+  EXPECT_TRUE(loom_xdna_array_coordinate_admitted(family, {0, 0}));
+  EXPECT_TRUE(loom_xdna_array_coordinate_admitted(family, {3, 5}));
+  EXPECT_FALSE(loom_xdna_array_coordinate_admitted(family, {4, 0}));
+  EXPECT_FALSE(loom_xdna_array_coordinate_admitted(family, {0, 6}));
+  EXPECT_FALSE(loom_xdna_array_coordinate_admitted(NULL, {0, 0}));
+
+  // Family-relative column zero maps to physical column one (ShimNOC row).
+  EXPECT_EQ(loom_xdna_array_tile_address(family, {0, 0}, 0),
+            UINT64_C(0x02000000));
+  EXPECT_EQ(loom_xdna_array_tile_address(family, {0, 2}, 0x20000),
+            UINT64_C(0x02220000));
+  EXPECT_EQ(loom_xdna_array_tile_address(family, {3, 5}, 0),
+            UINT64_C(0x08500000));
+  EXPECT_EQ(
+      loom_xdna_array_tile_address_extent(family, 4, UINT32_C(0x020FFFFC)), 4u);
+  EXPECT_EQ(
+      loom_xdna_array_tile_address_extent(family, 4, UINT32_C(0x085FFFFC)), 4u);
+  // Physical column zero (raw ShimPL) and the first out-of-partition column
+  // are never admitted by register or transaction addressing.
+  EXPECT_EQ(loom_xdna_array_tile_address_extent(family, 4, 0), 0u);
+  EXPECT_EQ(
+      loom_xdna_array_tile_address_extent(family, 4, UINT32_C(0x0A000000)), 0u);
+  const auto* two_columns = &loom_xdna_npu1_partitions[1];
+  EXPECT_EQ(
+      loom_xdna_array_tile_address_extent(two_columns, 2, UINT32_C(0x040FFFFC)),
+      4u);
+  EXPECT_EQ(
+      loom_xdna_array_tile_address_extent(two_columns, 2, UINT32_C(0x06000000)),
+      0u);
+
+  const struct {
+    loom_xdna_tile_coordinate_t accessor;
+    loom_xdna_tile_coordinate_t owner;
+    uint32_t base;
+    uint32_t capacity;
+    uint16_t lock_selector_base;
+  } windows[] = {
+      {{0, 3}, {0, 2}, 0x40000, 64 * 1024, 0},
+      {{0, 3}, {0, 3}, 0x70000, 64 * 1024, 48},
+      {{0, 3}, {0, 4}, 0x60000, 64 * 1024, 32},
+      {{1, 3}, {0, 3}, 0x50000, 64 * 1024, 16},
+      {{0, 1}, {0, 1}, 0x80000, 512 * 1024, 64},
+      {{0, 1}, {1, 1}, 0x100000, 512 * 1024, 128},
+  };
+  for (const auto& test_case : windows) {
+    SCOPED_TRACE(test_case.base);
+    const loom_xdna_address_window_t* window = loom_xdna_array_load_window(
+        family, test_case.accessor, test_case.owner);
+    ASSERT_NE(window, nullptr);
+    EXPECT_EQ(window->base, test_case.base);
+    EXPECT_EQ(window->capacity, test_case.capacity);
+    EXPECT_EQ(window->lock_selector_base, test_case.lock_selector_base);
+  }
+  EXPECT_EQ(loom_xdna_array_load_window(family, {0, 3}, {2, 3}), nullptr);
+  EXPECT_EQ(loom_xdna_array_load_window(family, {0, 1}, {2, 1}), nullptr);
+  EXPECT_EQ(loom_xdna_array_load_window(family, {0, 0}, {0, 0}), nullptr);
+
+  EXPECT_NE(loom_xdna_array_stream_port_range_lookup(
+                family, LOOM_XDNA_TILE_KIND_SHIM_NOC,
+                LOOM_XDNA_STREAM_DIRECTION_MASTER, LOOM_XDNA_STREAM_PORT_SOUTH),
+            nullptr);
+  EXPECT_EQ(loom_xdna_array_stream_port_range_lookup(
+                family, LOOM_XDNA_TILE_KIND_SHIM_NOC,
+                LOOM_XDNA_STREAM_DIRECTION_MASTER, LOOM_XDNA_STREAM_PORT_CORE),
+            nullptr);
+  EXPECT_EQ(loom_xdna_array_stream_port_range_lookup(
+                family, LOOM_XDNA_TILE_KIND_MEMORY,
+                LOOM_XDNA_STREAM_DIRECTION_MASTER, LOOM_XDNA_STREAM_PORT_WEST),
+            nullptr);
+  EXPECT_EQ(loom_xdna_array_stream_port_range_lookup(
+                NULL, LOOM_XDNA_TILE_KIND_COMPUTE,
+                LOOM_XDNA_STREAM_DIRECTION_SLAVE, LOOM_XDNA_STREAM_PORT_CORE),
+            nullptr);
 }
 
 TEST(XdnaArrayFactsTest, CountsOnlyResourcesInThePartition) {
@@ -343,8 +421,7 @@ TEST(XdnaArrayFactsTest, ExposesNpu1StreamEventsAndConnectivity) {
   for (uint8_t i = 0; i < family->event_count; ++i) {
     EXPECT_EQ(family->events[i].module, events[i].module);
     EXPECT_EQ(family->events[i].event_count, events[i].event_count);
-    EXPECT_EQ(family->events[i].named_event_count,
-              events[i].named_event_count);
+    EXPECT_EQ(family->events[i].named_event_count, events[i].named_event_count);
   }
   EXPECT_EQ(family->event_id_count, 538u);
   ASSERT_NE(family->event_ids, nullptr);

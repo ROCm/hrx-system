@@ -1510,6 +1510,7 @@ NPU1_ARRAY_FAMILY = ArrayFamily(
     architecture=Architecture.AIE2,
     column_count=4,
     row_count=6,
+    physical_column_origin=PHYSICAL_COLUMN_ORIGIN,
     column_shift=25,
     row_shift=20,
     core_data_address_bits=20,
@@ -1768,6 +1769,8 @@ def npu1_tile_address(relative_column: int, row: int, byte_offset: int = 0) -> i
     physical_column = npu1_physical_column(relative_column)
     npu1_tile_kind_at_relative(relative_column, row)
     _validate_tile_offset(row, byte_offset)
+    if physical_column != relative_column + NPU1_ARRAY_FAMILY.physical_column_origin:
+        raise ValueError("NPU1 physical column origin disagrees with array family")
     return (
         (physical_column << NPU1_ARRAY_FAMILY.column_shift)
         + (row << NPU1_ARRAY_FAMILY.row_shift)

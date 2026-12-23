@@ -1395,8 +1395,7 @@ void ExpectNpu1RoutesUseLegalSwitches(
     }
     const auto* tile = loom_xdna_array_tile_facts(family, edge.coordinate);
     const auto* input = loom_xdna_array_stream_port_range(
-        family, tile->kind, LOOM_XDNA_STREAM_DIRECTION_SLAVE,
-        edge.source_port);
+        family, tile->kind, LOOM_XDNA_STREAM_DIRECTION_SLAVE, edge.source_port);
     const auto* output = loom_xdna_array_stream_port_range(
         family, tile->kind, LOOM_XDNA_STREAM_DIRECTION_MASTER,
         edge.destination_port);
@@ -1440,8 +1439,8 @@ TEST(Npu1RouteTest, EveryMemoryAndCorePairUsesLegalNpu1Switches) {
         IREE_ASSERT_OK(loom_xdna_array_route_builder_initialize(
             family, family->column_count + family->row_count, &arena,
             &routing));
-        ASSERT_TRUE(loom_xdna_array_route_dma(
-            &routing, 0, &tree, source, 0, destination, 0, packet));
+        ASSERT_TRUE(loom_xdna_array_route_dma(&routing, 0, &tree, source, 0,
+                                              destination, 0, packet));
         ASSERT_GT(routing.route_count, 0u);
         ASSERT_LE(routing.route_count,
                   family->column_count + family->row_count - 1);
@@ -1492,6 +1491,155 @@ TEST(Npu1RouteTest, ShimControlReachesEveryCoreAcrossFourColumns) {
       }
     }
   }
+  iree_arena_deinitialize(&arena);
+  iree_arena_block_pool_deinitialize(&blocks);
+}
+
+TEST(Npu1RouteTest, ShimDmaSharesPayloadAndQueryRoutesWithCoreCreditReturn) {
+  iree_arena_block_pool_t blocks;
+  iree_arena_block_pool_initialize(4096, iree_allocator_system(), &blocks);
+  iree_arena_allocator_t arena;
+  iree_arena_initialize(&blocks, &arena);
+  const auto* family = loom_xdna_npu1_array_family();
+  const auto* shim_facts =
+      loom_xdna_array_tile_kind_facts(family, LOOM_XDNA_TILE_KIND_SHIM_NOC);
+  const auto* core_facts =
+      loom_xdna_array_tile_kind_facts(family, LOOM_XDNA_TILE_KIND_COMPUTE);
+  for (uint16_t column = 0; column < family->column_count; ++column) {
+    const loom_xdna_tile_coordinate_t shim = {column, 0};
+    for (uint16_t destination = 0; destination < family->column_count;
+         ++destination) {
+      for (uint16_t row = 1; row < family->row_count; ++row) {
+        const loom_xdna_tile_coordinate_t payload = {destination, row};
+        const loom_xdna_tile_coordinate_t core = {
+            destination, static_cast<uint16_t>(row < core_facts->first_row
+                                                   ? core_facts->first_row
+                                                   : row)};
+        for (uint8_t engine = 0; engine < shim_facts->dma.channel_counts[0];
+             ++engine) {
+          SCOPED_TRACE(::testing::Message()
+                       << column << ":" << unsigned(engine) << " -> "
+                       << destination << "," << row);
+          iree_arena_reset(&arena);
+          loom_xdna_array_route_builder_t routing;
+          loom_xdna_array_route_tree_t trees[8] = {};
+          IREE_ASSERT_OK(loom_xdna_array_route_builder_initialize(
+              family, 3 * (family->column_count + family->row_count + 2),
+              &arena, &routing));
+          ASSERT_TRUE(loom_xdna_array_route_stream(
+              &routing, 0, &trees[0], shim, LOOM_XDNA_STREAM_PORT_DMA, engine,
+              payload, LOOM_XDNA_STREAM_PORT_DMA, 0, true));
+          const auto& source_mux = routing.routes[0];
+          EXPECT_EQ(source_mux.switch_kind,
+                    LOOM_XDNA_ARRAY_SWITCH_KIND_SHIM_MUX);
+          EXPECT_EQ(source_mux.coordinate.column, column);
+          EXPECT_EQ(source_mux.coordinate.row, 0);
+          EXPECT_EQ(source_mux.source_channel, engine);
+          EXPECT_EQ(source_mux.destination_channel,
+                    shim_facts->dma.channels[0][engine].stream_channel);
+          const size_t query_begin = routing.route_count;
+          ASSERT_TRUE(loom_xdna_array_route_stream(
+              &routing, 1, &trees[0], shim, LOOM_XDNA_STREAM_PORT_DMA, engine,
+              core, LOOM_XDNA_STREAM_PORT_CORE, 0, true));
+          EXPECT_EQ(routing.routes[query_begin].source_port,
+                    LOOM_XDNA_STREAM_PORT_SOUTH);
+          EXPECT_EQ(routing.routes[query_begin].source_channel,
+                    source_mux.destination_channel);
+          EXPECT_EQ(routing.routes[routing.route_count - 1].destination_port,
+                    LOOM_XDNA_STREAM_PORT_CORE);
+          ASSERT_TRUE(loom_xdna_array_route_stream(
+              &routing, 2, &trees[2], core, LOOM_XDNA_STREAM_PORT_CORE, 0, shim,
+              LOOM_XDNA_STREAM_PORT_DMA, engine, true));
+          const auto& credit_mux = routing.routes[routing.route_count - 1];
+          const auto& credit_switch = routing.routes[routing.route_count - 2];
+          EXPECT_EQ(credit_mux.switch_kind,
+                    LOOM_XDNA_ARRAY_SWITCH_KIND_SHIM_MUX);
+          EXPECT_EQ(credit_mux.destination_channel, engine);
+          EXPECT_EQ(credit_switch.destination_port,
+                    LOOM_XDNA_STREAM_PORT_SOUTH);
+          EXPECT_EQ(credit_mux.source_channel,
+                    shim_facts->dma.channels[1][engine].stream_channel);
+          ExpectNpu1RoutesUseLegalSwitches(family, routing);
+        }
+      }
+    }
+  }
+  iree_arena_deinitialize(&arena);
+  iree_arena_block_pool_deinitialize(&blocks);
+}
+
+TEST(Npu1RouteTest, RejectsInvalidCoordinatesPortsAndDmaChannels) {
+  iree_arena_block_pool_t blocks;
+  iree_arena_block_pool_initialize(4096, iree_allocator_system(), &blocks);
+  iree_arena_allocator_t arena;
+  iree_arena_initialize(&blocks, &arena);
+  const auto* family = loom_xdna_npu1_array_family();
+  loom_xdna_array_route_builder_t routing;
+  IREE_ASSERT_OK(
+      loom_xdna_array_route_builder_initialize(family, 32, &arena, &routing));
+  loom_xdna_array_route_tree_t tree = {};
+  EXPECT_FALSE(loom_xdna_array_route_dma(&routing, 0, &tree, {4, 2}, 0, {0, 2},
+                                         0, false));
+  EXPECT_FALSE(loom_xdna_array_route_dma(&routing, 0, &tree, {0, 6}, 0, {0, 2},
+                                         0, false));
+  EXPECT_FALSE(loom_xdna_array_route_dma(&routing, 0, &tree, {0, 2}, 0, {0, 6},
+                                         0, false));
+  // NPU1 compute/shims have two engines per direction; memory has six.
+  EXPECT_FALSE(loom_xdna_array_route_dma(&routing, 0, &tree, {0, 2}, 2, {0, 3},
+                                         0, false));
+  EXPECT_FALSE(loom_xdna_array_route_dma(&routing, 0, &tree, {0, 1}, 6, {0, 3},
+                                         0, false));
+  EXPECT_FALSE(loom_xdna_array_route_dma(&routing, 0, &tree, {0, 0}, 2, {0, 3},
+                                         0, false));
+  EXPECT_FALSE(loom_xdna_array_route_dma(&routing, 0, &tree, {0, 2}, 0, {0, 3},
+                                         2, false));
+  EXPECT_FALSE(loom_xdna_array_route_dma(&routing, 0, &tree, {0, 2}, 0, {0, 0},
+                                         2, false));
+  // ShimNOC has no CORE switch port; memory tiles have no WEST/East ports.
+  EXPECT_FALSE(loom_xdna_array_route_stream(
+      &routing, 0, &tree, {0, 0}, LOOM_XDNA_STREAM_PORT_CORE, 0, {0, 2},
+      LOOM_XDNA_STREAM_PORT_CORE, 0, true));
+  EXPECT_FALSE(loom_xdna_array_route_stream(
+      &routing, 0, &tree, {0, 2}, LOOM_XDNA_STREAM_PORT_CORE, 1, {0, 3},
+      LOOM_XDNA_STREAM_PORT_CORE, 0, true));
+  EXPECT_FALSE(loom_xdna_array_route_stream(
+      &routing, 0, &tree, {0, 2}, LOOM_XDNA_STREAM_PORT_CORE, 0, {0, 1},
+      LOOM_XDNA_STREAM_PORT_CORE, 0, true));
+  EXPECT_FALSE(loom_xdna_array_route_control(&routing, 0, &tree, {4, 0},
+                                             LOOM_XDNA_STREAM_PORT_TILE_CONTROL,
+                                             0, {0, 2}, nullptr));
+  EXPECT_FALSE(loom_xdna_array_route_control(&routing, 0, &tree, {0, 0},
+                                             LOOM_XDNA_STREAM_PORT_DMA, 2,
+                                             {0, 2}, nullptr));
+  loom_xdna_array_route_multicast_t multicast;
+  IREE_ASSERT_OK(
+      loom_xdna_array_route_multicast_initialize(&routing, &multicast));
+  EXPECT_FALSE(loom_xdna_array_route_multicast(&routing, 0, &tree, {0, 1}, 0,
+                                               {0, 2}, 2, &multicast));
+  EXPECT_EQ(routing.route_count, 0u);
+  EXPECT_EQ(routing.prefixes.node_count, 0u);
+  for (uint16_t i = 0; i < family->column_count * family->row_count; ++i) {
+    EXPECT_EQ(routing.tile_route_counts[i], 0u);
+  }
+  loom_xdna_array_route_sharing_t sharing;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_OUT_OF_RANGE,
+      loom_xdna_array_route_sharing_initialize(
+          &routing, 1, 0, {0, 2}, LOOM_XDNA_ARRAY_ROUTE_CARRIER_GRANTED_PAYLOAD,
+          &sharing));
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      loom_xdna_array_route_sharing_initialize(
+          &routing, 0, 0, {4, 2}, LOOM_XDNA_ARRAY_ROUTE_CARRIER_GRANTED_PAYLOAD,
+          &sharing));
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      loom_xdna_array_route_sharing_initialize(
+          &routing, 0, 0, {0, 2},
+          static_cast<loom_xdna_array_route_carrier_t>(7), &sharing));
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      loom_xdna_array_route_builder_initialize(NULL, 0, &arena, &routing));
   iree_arena_deinitialize(&arena);
   iree_arena_block_pool_deinitialize(&blocks);
 }

@@ -4,7 +4,7 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-// Table-driven NPU2 register-field selection and encoding.
+// Table-driven XDNA register-field selection, encoding, and decoding.
 
 #ifndef LOOM_TARGET_ARCH_AMD_XDNA_ARRAY_REGISTERS_H_
 #define LOOM_TARGET_ARCH_AMD_XDNA_ARRAY_REGISTERS_H_
@@ -17,7 +17,7 @@ extern "C" {
 #endif
 
 // Dense process-local register-field identifier. Zero is invalid. Identifiers
-// index the generated NPU2 corpus and are not part of the serialized ABI.
+// index the shared generated corpus and are not part of the serialized ABI.
 typedef uint16_t loom_xdna_register_field_id_t;
 
 // Compile-time field selection from the same corpus as the encoding tables.
@@ -76,10 +76,12 @@ loom_xdna_register_field_info_t loom_xdna_register_field_info(
 loom_xdna_register_dimension_info_t loom_xdna_register_field_dimension(
     loom_xdna_register_field_id_t field_id, iree_host_size_t ordinal);
 
-// Selects the shim DMA mux (MM2S) or demux (S2MM) field for a south port.
-// Returns INVALID for south lanes without a DMA connection in this direction.
+// Selects the shim DMA mux (MM2S) or demux (S2MM) field for a south port in
+// |family|. Returns INVALID for south lanes without a DMA connection in this
+// direction or for families without shim DMA mux fields.
 loom_xdna_register_field_id_t loom_xdna_shim_dma_mux_field(
-    loom_xdna_dma_direction_t direction, uint8_t south_channel);
+    const loom_xdna_array_family_t* family, loom_xdna_dma_direction_t direction,
+    uint8_t south_channel);
 
 // Encodes an admitted raw semantic value into positioned 32-bit register bits.
 // The generated field identifier and value's signed or unsigned domain are
@@ -88,6 +90,11 @@ loom_xdna_register_field_id_t loom_xdna_shim_dma_mux_field(
 // describe comparisons against read-only status fields.
 uint32_t loom_xdna_register_field_encode(loom_xdna_register_field_id_t field_id,
                                          int64_t value);
+
+// Decodes a positioned 32-bit register field into its raw signed or unsigned
+// value. Bits outside the field are ignored.
+int64_t loom_xdna_register_field_decode(loom_xdna_register_field_id_t field_id,
+                                        uint32_t bits);
 
 // Selects the tile-relative register byte offset used by routed control
 // packets. |indices| is the complete admitted dimension tuple for |field_id|.
