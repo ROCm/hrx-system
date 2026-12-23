@@ -64,10 +64,14 @@ amdf_cts_test_suite(
         "//libamdf/cts/util:native_event",
         "//libamdf/cts/util:native_event_headers",
         "//libamdf/cts/xdna/util:controller_program",
-    ] if name == "kernel_queue" else []),
+    ] if name == "kernel_queue" else []) + ([
+        "//libamdf/cts/util:mapped_memory",
+        "//libamdf/cts/xdna/util:execution",
+    ] if name == "phoenix_transaction" else []),
 ) for name in [
     "kernel_queue",
     "memory",
+    "phoenix_transaction",
     "xdna_extension",
 ]]
 
