@@ -39,8 +39,30 @@ def test_aie2_encoding_table_is_structurally_complete() -> None:
         "st": 21,
         "vec": 26,
     }
-    assert len(CORE_ENCODING_TABLE.instructions) == 31
-    assert len(CORE_ENCODING_TABLE.bundle_formats) == 9
+    assert len(CORE_ENCODING_TABLE.instructions) == 608
+    assert len(CORE_ENCODING_TABLE.bundle_formats) == 78
+    assert len(CORE_ENCODING_WITNESSES) == 600
+    assert len({witness.symbol for witness in CORE_ENCODING_WITNESSES}) == 600
+    # Every composite bundle layout has a pinned NOP witness, and the
+    # fixture-derived corpus covers every instruction family slot.
+    witness_formats = {
+        bundle.format_name
+        for witness in CORE_ENCODING_WITNESSES
+        for bundle in witness.bundles
+    }
+    assert witness_formats == {
+        bundle_format.name for bundle_format in CORE_ENCODING_TABLE.bundle_formats
+    }
+    fixture_slots = {
+        instruction.slot
+        for witness in CORE_ENCODING_WITNESSES
+        if witness.symbol.startswith("fixture_")
+        for bundle in witness.bundles
+        for encoded in bundle.instructions
+        for instruction in CORE_ENCODING_TABLE.instructions
+        if instruction.name == encoded.instruction_name
+    }
+    assert fixture_slots == set(SLOT_BIT_COUNTS)
 
 
 def test_aie2_all_instruction_fields_round_trip() -> None:
@@ -66,5 +88,36 @@ def test_aie2_fixture_witnesses_match_llvm_aie_binary_output() -> None:
 
 def test_aie2_excludes_unproven_aie2p_only_forms() -> None:
     names = {row.name for row in CORE_ENCODING_TABLE.instructions}
-    for forbidden in ("BFP", "MX", "FP8", "FIFO", "load_fifo", "store_fifo", "VADD_2048"):
+    for forbidden in (
+        "BFP",
+        "MX",
+        "FP8",
+        "FIFO",
+        "load_fifo",
+        "store_fifo",
+        "VADD_2048",
+        "ACC2048",
+        "MOV_OR",
+    ):
         assert not any(forbidden.lower() in name.lower() for name in names)
+    # Covered families include scalar/control, loads/stores, vector ALU,
+    # matrix/accumulator forms, moves, and stream/cascade register transfers.
+    for expected in (
+        "ABS",
+        "ADC",
+        "CLB",
+        "DIVS",
+        "J_jump_imm",
+        "JL",
+        "LDA_2D_dms_lda",
+        "ST_2D_dms_sts",
+        "VLDA_128",
+        "VLDB_128_ag_idx",
+        "VADD_8",
+        "VABS_GTZ_D8",
+        "VINSERT_8",
+        "VMUL_vmac_cm_core_dense",
+        "VMOV_mv_scd",
+        "VSRS_D8_S32_mv_w_srs",
+    ):
+        assert expected in names
