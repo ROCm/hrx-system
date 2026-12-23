@@ -249,6 +249,16 @@ typedef struct loom_xdna_event_module_facts_t {
   uint16_t named_event_count;
 } loom_xdna_event_module_facts_t;
 
+// One semantically named event identifier inside a module domain.
+typedef struct loom_xdna_event_id_facts_t {
+  // Stable semantic event name without the module prefix.
+  const char* name;
+  // Register module owning the event identifier domain.
+  loom_xdna_register_module_t module;
+  // Numeric event identifier within that module's domain.
+  uint16_t event_id;
+} loom_xdna_event_id_facts_t;
+
 // Contiguous channel range in one switch direction's ordinal space.
 typedef struct loom_xdna_stream_port_range_t {
   // Tile role implementing the range.
@@ -317,6 +327,10 @@ typedef struct loom_xdna_array_family_t {
   const loom_xdna_event_module_facts_t* events;
   // Number of event-module rows.
   uint8_t event_count;
+  // Named event identifiers sorted by module and event ID, when recorded.
+  const loom_xdna_event_id_facts_t* event_ids;
+  // Number of named event-identifier rows; zero means names were not recorded.
+  uint16_t event_id_count;
   // Stream-port range rows.
   const loom_xdna_stream_port_range_t* stream_ports;
   // Number of stream-port range rows.
@@ -408,6 +422,16 @@ const loom_xdna_tile_facts_t* loom_xdna_array_tile_kind_facts(
 // Aggregate resources available to |tile_kind| within the selected columns.
 loom_xdna_tile_resource_totals_t loom_xdna_array_resource_totals(
     const loom_xdna_array_family_t* family, loom_xdna_tile_kind_t tile_kind);
+
+// Returns the named event facts for |module| and numeric event ID, or NULL.
+const loom_xdna_event_id_facts_t* loom_xdna_array_named_event_by_id(
+    const loom_xdna_array_family_t* family, loom_xdna_register_module_t module,
+    uint16_t event_id);
+
+// Returns the named event facts for |module| and semantic name, or NULL.
+const loom_xdna_event_id_facts_t* loom_xdna_array_named_event_by_name(
+    const loom_xdna_array_family_t* family, loom_xdna_register_module_t module,
+    iree_string_view_t name);
 
 // Returns the programmable ordinal range for an architectural stream port
 // present in the generated family. Routing and register emission use only

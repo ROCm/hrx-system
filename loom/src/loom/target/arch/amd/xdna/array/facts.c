@@ -78,6 +78,33 @@ loom_xdna_tile_resource_totals_t loom_xdna_array_resource_totals(
   };
 }
 
+const loom_xdna_event_id_facts_t* loom_xdna_array_named_event_by_id(
+    const loom_xdna_array_family_t* family, loom_xdna_register_module_t module,
+    uint16_t event_id) {
+  if (family == NULL) return NULL;
+  for (uint16_t i = 0; i < family->event_id_count; ++i) {
+    const loom_xdna_event_id_facts_t* event = &family->event_ids[i];
+    if (event->module == module && event->event_id == event_id) {
+      return event;
+    }
+  }
+  return NULL;
+}
+
+const loom_xdna_event_id_facts_t* loom_xdna_array_named_event_by_name(
+    const loom_xdna_array_family_t* family, loom_xdna_register_module_t module,
+    iree_string_view_t name) {
+  if (family == NULL) return NULL;
+  for (uint16_t i = 0; i < family->event_id_count; ++i) {
+    const loom_xdna_event_id_facts_t* event = &family->event_ids[i];
+    if (event->module == module &&
+        iree_string_view_equal(iree_make_cstring_view(event->name), name)) {
+      return event;
+    }
+  }
+  return NULL;
+}
+
 const loom_xdna_stream_port_range_t* loom_xdna_array_stream_port_range(
     const loom_xdna_array_family_t* family, loom_xdna_tile_kind_t tile_kind,
     loom_xdna_stream_direction_t direction, loom_xdna_stream_port_t port) {

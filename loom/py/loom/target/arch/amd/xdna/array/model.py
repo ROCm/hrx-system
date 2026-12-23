@@ -177,12 +177,22 @@ class TileResourceTotals:
 
 
 @dataclass(frozen=True, slots=True)
+class EventIdFacts:
+    """One semantically named event identifier inside a module domain."""
+
+    event_id: int
+    name: str
+
+
+@dataclass(frozen=True, slots=True)
 class EventModuleFacts:
     """Event identifier domain implemented by one register module."""
 
     module: RegisterModule
     event_count: int
     named_event_count: int
+    # Sorted named identifiers, when the family records the complete mapping.
+    named_events: tuple[EventIdFacts, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -581,6 +591,126 @@ def dma_loopbacks(
                     sources[sender] |= 1 << receiver
                     destinations[receiver] |= 1 << sender
     return tuple(sources), tuple(destinations)
+
+
+def tile_facts_at(family: ArrayFamily, column: int, row: int) -> TileFacts:
+    """Returns tile facts for an admitted family-relative coordinate."""
+    if column < 0 or column >= family.column_count:
+        raise ValueError(f"{family.key}: column {column} is outside the family")
+    if row < 0 or row >= family.row_count:
+        raise ValueError(f"{family.key}: row {row} is outside the family")
+    for tile in family.tiles:
+        if tile.first_row <= row < tile.first_row + tile.row_count:
+            return tile
+    raise ValueError(f"{family.key}: row {row} has no tile facts")
+
+
+def stream_port_range(
+    family: ArrayFamily,
+    tile_kind: TileKind,
+    direction: StreamDirection,
+    port: StreamPort,
+) -> StreamPortRange:
+    """Returns the unique programmable ordinal range for a stream port."""
+    for row in family.stream_ports:
+        if (
+            row.tile_kind is tile_kind
+            and row.direction is direction
+            and row.port is port
+        ):
+            return row
+    raise ValueError(
+        f"{family.key}: {tile_kind.value}.{direction.value} has no "
+        f"{port.value} stream port"
+    )
+
+
+def stream_port_ordinal(
+    family: ArrayFamily,
+    tile_kind: TileKind,
+    direction: StreamDirection,
+    port: StreamPort,
+    channel: int,
+) -> int:
+    """Maps a port-local channel to its programmable switch ordinal."""
+    row = stream_port_range(family, tile_kind, direction, port)
+    if channel < 0 or channel >= row.count:
+        raise ValueError(
+            f"{family.key}: {tile_kind.value}.{direction.value}.{port.value} "
+            f"channel {channel} is out of range"
+        )
+    return row.ordinal + channel
+
+
+def stream_destination_channels(
+    family: ArrayFamily,
+    tile_kind: TileKind,
+    source_port: StreamPort,
+    source_channel: int,
+    destination_port: StreamPort,
+) -> int:
+    """Returns a bitmask of legal destination-port channels."""
+    source = stream_port_range(family, tile_kind, StreamDirection.SLAVE, source_port)
+    destination = stream_port_range(
+        family, tile_kind, StreamDirection.MASTER, destination_port
+    )
+    if source_channel < 0 or source_channel >= source.count:
+        raise ValueError(
+            f"{family.key}: {tile_kind.value}.{source_port.value} channel "
+            f"{source_channel} is out of range"
+        )
+    mask = source.connections[source_channel] >> destination.ordinal
+    return mask & ((1 << destination.count) - 1)
+
+
+def is_legal_stream_connection(
+    family: ArrayFamily,
+    tile_kind: TileKind,
+    source_port: StreamPort,
+    source_channel: int,
+    destination_port: StreamPort,
+    destination_channel: int,
+) -> bool:
+    """Returns whether one slave-to-master switch connection is physically legal."""
+    source = stream_port_range(family, tile_kind, StreamDirection.SLAVE, source_port)
+    destination = stream_port_range(
+        family, tile_kind, StreamDirection.MASTER, destination_port
+    )
+    if (
+        source_channel < 0
+        or source_channel >= source.count
+        or destination_channel < 0
+        or destination_channel >= destination.count
+    ):
+        return False
+    channels = stream_destination_channels(
+        family, tile_kind, source_port, source_channel, destination_port
+    )
+    return (channels & (1 << destination_channel)) != 0
+
+
+def event_module_facts(family: ArrayFamily, module: RegisterModule) -> EventModuleFacts:
+    """Returns the event-domain facts for one register module."""
+    for event in family.events:
+        if event.module is module:
+            return event
+    raise ValueError(f"{family.key}: {module.value} has no event domain")
+
+
+def event_id(family: ArrayFamily, module: RegisterModule, name: str) -> int:
+    """Resolves one named event identifier for a module."""
+    for event in event_module_facts(family, module).named_events:
+        if event.name == name:
+            return event.event_id
+    raise ValueError(f"{family.key}: unknown {module.value} event {name!r}")
+
+
+def event_name(family: ArrayFamily, module: RegisterModule, event_id_value: int) -> str:
+    """Resolves one event identifier back to its semantic name."""
+    for event in event_module_facts(family, module).named_events:
+        if event.event_id == event_id_value:
+            return event.name
+    raise ValueError(f"{family.key}: unnamed {module.value} event {event_id_value}")
 
 
 def _validate_stream_ports(family: ArrayFamily) -> None:
@@ -1005,6 +1135,28 @@ def validate_array_family(family: ArrayFamily) -> None:
         for event in family.events
     ):
         raise ValueError(f"{family.key}: invalid event domain")
+    for event in family.events:
+        if not event.named_events:
+            continue
+        if len(event.named_events) != event.named_event_count:
+            raise ValueError(
+                f"{family.key}: {event.module.value} named event count disagrees"
+            )
+        previous_id = -1
+        names: set[str] = set()
+        for named in event.named_events:
+            if (
+                named.event_id < 0
+                or named.event_id >= event.event_count
+                or named.event_id <= previous_id
+                or not named.name
+                or named.name in names
+            ):
+                raise ValueError(
+                    f"{family.key}: invalid named event for {event.module.value}"
+                )
+            previous_id = named.event_id
+            names.add(named.name)
     _validate_stream_ports(family)
     _validate_registers(family)
     for tile in family.tiles:

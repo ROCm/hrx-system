@@ -327,4 +327,118 @@ TEST(XdnaArrayFactsTest, OmitsUnavailableLoadWindows) {
   EXPECT_EQ(loom_xdna_array_load_window(family, {0, 0}, {0, 0}), nullptr);
 }
 
+TEST(XdnaArrayFactsTest, ExposesNpu1StreamEventsAndConnectivity) {
+  const loom_xdna_array_family_t* family = loom_xdna_npu1_array_family();
+  ASSERT_EQ(family->event_count, 4u);
+  const struct {
+    loom_xdna_register_module_t module;
+    uint16_t event_count;
+    uint16_t named_event_count;
+  } events[] = {
+      {LOOM_XDNA_REGISTER_MODULE_CORE, 128, 127},
+      {LOOM_XDNA_REGISTER_MODULE_COMPUTE_MEMORY, 128, 122},
+      {LOOM_XDNA_REGISTER_MODULE_MEMORY_TILE, 161, 161},
+      {LOOM_XDNA_REGISTER_MODULE_SHIM_PL, 128, 128},
+  };
+  for (uint8_t i = 0; i < family->event_count; ++i) {
+    EXPECT_EQ(family->events[i].module, events[i].module);
+    EXPECT_EQ(family->events[i].event_count, events[i].event_count);
+    EXPECT_EQ(family->events[i].named_event_count,
+              events[i].named_event_count);
+  }
+  EXPECT_EQ(family->event_id_count, 538u);
+  ASSERT_NE(family->event_ids, nullptr);
+  const auto* core_dec = loom_xdna_array_named_event_by_name(
+      family, LOOM_XDNA_REGISTER_MODULE_CORE,
+      iree_make_cstring_view("DECOMPRESSION_UNDERFLOW"));
+  ASSERT_NE(core_dec, nullptr);
+  EXPECT_EQ(core_dec->event_id, 70u);
+  EXPECT_STREQ(core_dec->name, "DECOMPRESSION_UNDERFLOW");
+  const auto* shim_user = loom_xdna_array_named_event_by_id(
+      family, LOOM_XDNA_REGISTER_MODULE_SHIM_PL, 126);
+  ASSERT_NE(shim_user, nullptr);
+  EXPECT_STREQ(shim_user->name, "USER_EVENT_0");
+  EXPECT_EQ(loom_xdna_array_named_event_by_id(
+                family, LOOM_XDNA_REGISTER_MODULE_CORE, 54),
+            nullptr);
+  EXPECT_EQ(loom_xdna_array_named_event_by_name(
+                family, LOOM_XDNA_REGISTER_MODULE_CORE,
+                iree_make_cstring_view("SPARSITY_OVERFLOW")),
+            nullptr);
+  const auto* npu2 = loom_xdna_npu2_array_family();
+  EXPECT_EQ(npu2->event_id_count, 0u);
+  EXPECT_EQ(npu2->event_ids, nullptr);
+
+  const auto* compute_trace = loom_xdna_array_stream_port_range(
+      family, LOOM_XDNA_TILE_KIND_COMPUTE, LOOM_XDNA_STREAM_DIRECTION_SLAVE,
+      LOOM_XDNA_STREAM_PORT_TRACE);
+  ASSERT_NE(compute_trace, nullptr);
+  EXPECT_EQ(compute_trace->ordinal, 23u);
+  EXPECT_EQ(compute_trace->count, 2u);
+  const auto* memory_trace = loom_xdna_array_stream_port_range(
+      family, LOOM_XDNA_TILE_KIND_MEMORY, LOOM_XDNA_STREAM_DIRECTION_SLAVE,
+      LOOM_XDNA_STREAM_PORT_TRACE);
+  ASSERT_NE(memory_trace, nullptr);
+  EXPECT_EQ(memory_trace->ordinal, 17u);
+  EXPECT_EQ(memory_trace->count, 1u);
+  const auto* shim_trace = loom_xdna_array_stream_port_range(
+      family, LOOM_XDNA_TILE_KIND_SHIM_NOC, LOOM_XDNA_STREAM_DIRECTION_SLAVE,
+      LOOM_XDNA_STREAM_PORT_TRACE);
+  ASSERT_NE(shim_trace, nullptr);
+  EXPECT_EQ(shim_trace->ordinal, 22u);
+  EXPECT_EQ(shim_trace->count, 1u);
+
+  struct ConnectionCase {
+    loom_xdna_tile_kind_t kind;
+    loom_xdna_stream_port_t source;
+    uint8_t channel;
+    loom_xdna_stream_port_t destination;
+    uint32_t channels;
+  };
+  const ConnectionCase cases[] = {
+      {LOOM_XDNA_TILE_KIND_COMPUTE, LOOM_XDNA_STREAM_PORT_DMA, 1,
+       LOOM_XDNA_STREAM_PORT_DMA, 2},
+      {LOOM_XDNA_TILE_KIND_COMPUTE, LOOM_XDNA_STREAM_PORT_CORE, 0,
+       LOOM_XDNA_STREAM_PORT_CORE, 0},
+      {LOOM_XDNA_TILE_KIND_MEMORY, LOOM_XDNA_STREAM_PORT_NORTH, 3,
+       LOOM_XDNA_STREAM_PORT_SOUTH, 8},
+      {LOOM_XDNA_TILE_KIND_MEMORY, LOOM_XDNA_STREAM_PORT_TRACE, 0,
+       LOOM_XDNA_STREAM_PORT_DMA, 32},
+      {LOOM_XDNA_TILE_KIND_SHIM_NOC, LOOM_XDNA_STREAM_PORT_SOUTH, 7,
+       LOOM_XDNA_STREAM_PORT_SOUTH, 63},
+      {LOOM_XDNA_TILE_KIND_SHIM_NOC, LOOM_XDNA_STREAM_PORT_TRACE, 0,
+       LOOM_XDNA_STREAM_PORT_EAST, 1},
+  };
+  for (const ConnectionCase& test_case : cases) {
+    SCOPED_TRACE(test_case.kind);
+    SCOPED_TRACE(test_case.source);
+    SCOPED_TRACE(test_case.destination);
+    const auto* source = loom_xdna_array_stream_port_range(
+        family, test_case.kind, LOOM_XDNA_STREAM_DIRECTION_SLAVE,
+        test_case.source);
+    const auto* destination = loom_xdna_array_stream_port_range(
+        family, test_case.kind, LOOM_XDNA_STREAM_DIRECTION_MASTER,
+        test_case.destination);
+    ASSERT_NE(source, nullptr);
+    ASSERT_NE(destination, nullptr);
+    EXPECT_EQ(loom_xdna_array_stream_destination_channels(
+                  family, source, test_case.channel, destination),
+              test_case.channels);
+  }
+
+  // NPU1 exposes only ShimNOC row 0 (no ShimPL tile kind) and four columns.
+  EXPECT_EQ(loom_xdna_array_tile_facts(family, {3, 0})->kind,
+            LOOM_XDNA_TILE_KIND_SHIM_NOC);
+  EXPECT_EQ(loom_xdna_array_tile_facts(family, {3, 1})->kind,
+            LOOM_XDNA_TILE_KIND_MEMORY);
+  EXPECT_EQ(loom_xdna_array_tile_facts(family, {3, 5})->kind,
+            LOOM_XDNA_TILE_KIND_COMPUTE);
+  for (uint16_t row = 0; row < family->row_count; ++row) {
+    EXPECT_EQ(loom_xdna_array_tile_facts(family, {3, row})->kind,
+              row == 0   ? LOOM_XDNA_TILE_KIND_SHIM_NOC
+              : row == 1 ? LOOM_XDNA_TILE_KIND_MEMORY
+                         : LOOM_XDNA_TILE_KIND_COMPUTE);
+  }
+}
+
 }  // namespace

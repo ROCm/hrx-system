@@ -228,6 +228,26 @@ def emit_array_facts(family: ArrayFamily = NPU2_ARRAY_FAMILY) -> str:
         )
 
     event_lines = [f"    {{.module = {_REGISTER_MODULE_IDS[event.module]}, .event_count = {event.event_count}, .named_event_count = {event.named_event_count}}}," for event in family.events]
+    event_id_lines = [
+        "    {"
+        f'.name = "{c_string_literal(named.name)}", '
+        f".module = {_REGISTER_MODULE_IDS[event.module]}, "
+        f".event_id = {named.event_id}"
+        "},"
+        for event in family.events
+        for named in event.named_events
+    ]
+    event_id_table = (
+        [
+            f"static const loom_xdna_event_id_facts_t {static_prefix}EventIds[] = {{",
+            *event_id_lines,
+            "};",
+            "",
+        ]
+        if event_id_lines
+        else []
+    )
+    event_id_ref = f"{static_prefix}EventIds" if event_id_lines else "NULL"
     stream_lines: list[str] = []
     connection_lines: list[str] = []
     for row in family.stream_ports:
@@ -268,6 +288,7 @@ def emit_array_facts(family: ArrayFamily = NPU2_ARRAY_FAMILY) -> str:
         *event_lines,
         "};",
         "",
+        *event_id_table,
         f"static const loom_xdna_stream_port_range_t {static_prefix}StreamPorts[] = {{",
         *stream_lines,
         "};",
@@ -297,6 +318,8 @@ def emit_array_facts(family: ArrayFamily = NPU2_ARRAY_FAMILY) -> str:
         f"    .tile_count = {len(family.tiles)},",
         f"    .events = {static_prefix}EventFacts,",
         f"    .event_count = {len(family.events)},",
+        f"    .event_ids = {event_id_ref},",
+        f"    .event_id_count = {len(event_id_lines)},",
         f"    .stream_ports = {static_prefix}StreamPorts,",
         f"    .stream_port_count = {len(family.stream_ports)},",
         f"    .stream_connections = {static_prefix}StreamConnections,",

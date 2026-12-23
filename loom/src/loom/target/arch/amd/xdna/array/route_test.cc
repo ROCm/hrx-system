@@ -1380,4 +1380,120 @@ TEST(Aie2pRouteTest, EmptyOwnerCanBeClonedAndExtended) {
   iree_arena_block_pool_deinitialize(&blocks);
 }
 
+namespace {
+
+void ExpectNpu1RoutesUseLegalSwitches(
+    const loom_xdna_array_family_t* family,
+    const loom_xdna_array_route_builder_t& routing) {
+  for (size_t i = 0; i < routing.route_count; ++i) {
+    const auto& edge = routing.routes[i];
+    SCOPED_TRACE(i);
+    EXPECT_LT(edge.coordinate.column, family->column_count);
+    EXPECT_LT(edge.coordinate.row, family->row_count);
+    if (edge.switch_kind != LOOM_XDNA_ARRAY_SWITCH_KIND_STREAM_SWITCH) {
+      continue;
+    }
+    const auto* tile = loom_xdna_array_tile_facts(family, edge.coordinate);
+    const auto* input = loom_xdna_array_stream_port_range(
+        family, tile->kind, LOOM_XDNA_STREAM_DIRECTION_SLAVE,
+        edge.source_port);
+    const auto* output = loom_xdna_array_stream_port_range(
+        family, tile->kind, LOOM_XDNA_STREAM_DIRECTION_MASTER,
+        edge.destination_port);
+    ASSERT_NE(input, nullptr);
+    ASSERT_NE(output, nullptr);
+    EXPECT_NE(loom_xdna_array_stream_destination_channels(
+                  family, input, edge.source_channel, output) &
+                  (UINT32_C(1) << edge.destination_channel),
+              0u);
+  }
+}
+
+}  // namespace
+
+TEST(Npu1RouteTest, EveryMemoryAndCorePairUsesLegalNpu1Switches) {
+  iree_arena_block_pool_t blocks;
+  iree_arena_block_pool_initialize(4096, iree_allocator_system(), &blocks);
+  iree_arena_allocator_t arena;
+  iree_arena_initialize(&blocks, &arena);
+  const auto* family = loom_xdna_npu1_array_family();
+  const uint16_t worker_rows = family->row_count - 1;
+  const uint16_t worker_count = family->column_count * worker_rows;
+  for (bool packet : {false, true}) {
+    for (uint16_t source_index = 0; source_index < worker_count;
+         ++source_index) {
+      const loom_xdna_tile_coordinate_t source = {
+          static_cast<uint16_t>(source_index / worker_rows),
+          static_cast<uint16_t>(1 + source_index % worker_rows)};
+      for (uint16_t destination_index = 0; destination_index < worker_count;
+           ++destination_index) {
+        const loom_xdna_tile_coordinate_t destination = {
+            static_cast<uint16_t>(destination_index / worker_rows),
+            static_cast<uint16_t>(1 + destination_index % worker_rows)};
+        SCOPED_TRACE(::testing::Message()
+                     << source.column << "," << source.row << " -> "
+                     << destination.column << "," << destination.row
+                     << " packet=" << packet);
+        iree_arena_reset(&arena);
+        loom_xdna_array_route_builder_t routing;
+        loom_xdna_array_route_tree_t tree = {};
+        IREE_ASSERT_OK(loom_xdna_array_route_builder_initialize(
+            family, family->column_count + family->row_count, &arena,
+            &routing));
+        ASSERT_TRUE(loom_xdna_array_route_dma(
+            &routing, 0, &tree, source, 0, destination, 0, packet));
+        ASSERT_GT(routing.route_count, 0u);
+        ASSERT_LE(routing.route_count,
+                  family->column_count + family->row_count - 1);
+        ExpectNpu1RoutesUseLegalSwitches(family, routing);
+        const auto& terminal = routing.routes[routing.route_count - 1];
+        EXPECT_EQ(terminal.coordinate.column, destination.column);
+        EXPECT_EQ(terminal.coordinate.row, destination.row);
+        EXPECT_EQ(terminal.destination_port, LOOM_XDNA_STREAM_PORT_DMA);
+        EXPECT_EQ(terminal.destination_channel, 0);
+      }
+    }
+  }
+  iree_arena_deinitialize(&arena);
+  iree_arena_block_pool_deinitialize(&blocks);
+}
+
+TEST(Npu1RouteTest, ShimControlReachesEveryCoreAcrossFourColumns) {
+  iree_arena_block_pool_t blocks;
+  iree_arena_block_pool_initialize(4096, iree_allocator_system(), &blocks);
+  iree_arena_allocator_t arena;
+  iree_arena_initialize(&blocks, &arena);
+  const auto* family = loom_xdna_npu1_array_family();
+  for (uint16_t source_column = 0; source_column < family->column_count;
+       ++source_column) {
+    for (uint16_t destination_column = 0;
+         destination_column < family->column_count; ++destination_column) {
+      for (uint16_t destination_row = 2; destination_row < family->row_count;
+           ++destination_row) {
+        SCOPED_TRACE(::testing::Message()
+                     << source_column << ",0 -> " << destination_column << ","
+                     << destination_row);
+        iree_arena_reset(&arena);
+        loom_xdna_array_route_builder_t routing;
+        loom_xdna_array_route_tree_t tree = {};
+        IREE_ASSERT_OK(loom_xdna_array_route_builder_initialize(
+            family, family->column_count + family->row_count + 2, &arena,
+            &routing));
+        ASSERT_TRUE(loom_xdna_array_route_control(
+            &routing, 0, &tree, {source_column, 0},
+            LOOM_XDNA_STREAM_PORT_TILE_CONTROL, 0,
+            {destination_column, destination_row}, nullptr));
+        ExpectNpu1RoutesUseLegalSwitches(family, routing);
+        const auto& terminal = routing.routes[routing.route_count - 1];
+        EXPECT_EQ(terminal.coordinate.column, destination_column);
+        EXPECT_EQ(terminal.coordinate.row, destination_row);
+        EXPECT_EQ(terminal.destination_port,
+                  LOOM_XDNA_STREAM_PORT_TILE_CONTROL);
+      }
+    }
+  }
+  iree_arena_deinitialize(&arena);
+  iree_arena_block_pool_deinitialize(&blocks);
+}
+
 }  // namespace
