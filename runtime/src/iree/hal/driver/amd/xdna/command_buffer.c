@@ -40,6 +40,12 @@ typedef struct iree_hal_amd_xdna_command_buffer_t {
     iree_host_size_t length;
     // Largest consecutive dispatch run in the recording.
     iree_host_size_t maximum_length;
+    // Total native commands in the current run, including AIE2 chains.
+    iree_host_size_t command_length;
+    // Largest total native command count among recorded runs.
+    iree_host_size_t maximum_command_length;
+    // Longest individual invocation chain in the current run.
+    iree_host_size_t maximum_invocation_command_length;
   } dispatch_run;
   // Placed replay storage geometry, finalized at end().
   struct {
@@ -141,17 +147,21 @@ static void iree_hal_amd_xdna_command_buffer_finish_dispatch_run(
   }
   buffer->dispatch_run.first = NULL;
   buffer->dispatch_run.length = 0;
+  buffer->dispatch_run.command_length = 0;
 }
 
 static iree_status_t iree_hal_amd_xdna_command_buffer_end(
     iree_hal_command_buffer_t* base) {
   iree_hal_amd_xdna_command_buffer_t* buffer = (void*)base;
   iree_hal_amd_xdna_command_buffer_finish_dispatch_run(buffer);
-  buffer->layout.batch_capacity = iree_min(buffer->layout.batch_capacity,
-                                           buffer->dispatch_run.maximum_length);
+  buffer->layout.batch_capacity =
+      (uint32_t)iree_min((iree_host_size_t)buffer->layout.batch_capacity,
+                         buffer->dispatch_run.maximum_command_length);
   if (buffer->layout.batch_capacity &&
       buffer->layout.batch_capacity < IREE_HAL_AMD_XDNA_MINIMUM_BATCH_COUNT) {
-    buffer->layout.batch_capacity = 1;
+    buffer->layout.batch_capacity = (uint32_t)iree_max(
+        (iree_host_size_t)1u,
+        buffer->dispatch_run.maximum_invocation_command_length);
   }
   return IREE_STRUCT_LAYOUT(
       sizeof(iree_hal_amd_xdna_execution_t), &buffer->layout.size,
@@ -254,10 +264,23 @@ static void iree_hal_amd_xdna_command_buffer_append(
     }
     if (!buffer->dispatch_run.first) {
       buffer->dispatch_run.first = record;
+      buffer->dispatch_run.command_length = 0;
+      buffer->dispatch_run.maximum_invocation_command_length = 0;
     }
     ++buffer->dispatch_run.length;
     buffer->dispatch_run.maximum_length = iree_max(
         buffer->dispatch_run.maximum_length, buffer->dispatch_run.length);
+    const iree_host_size_t invocation_command_count = iree_max(
+        (iree_host_size_t)1u,
+        (iree_host_size_t)iree_hal_amd_xdna_function_maximum_command_count(
+            record->dispatch.function));
+    buffer->dispatch_run.command_length += invocation_command_count;
+    buffer->dispatch_run.maximum_command_length =
+        iree_max(buffer->dispatch_run.maximum_command_length,
+                 buffer->dispatch_run.command_length);
+    buffer->dispatch_run.maximum_invocation_command_length =
+        iree_max(buffer->dispatch_run.maximum_invocation_command_length,
+                 invocation_command_count);
   } else {
     iree_hal_amd_xdna_command_buffer_finish_dispatch_run(buffer);
   }
@@ -496,7 +519,10 @@ void iree_hal_amd_xdna_execution_release(
   }
   iree_hal_amd_xdna_command_buffer_t* buffer = (void*)execution->owner;
   for (uint32_t i = 0; i < execution->batch.count; ++i) {
-    iree_hal_amd_xdna_invocation_release(execution->batch.invocations[i]);
+    if (i == 0 || execution->batch.invocations[i] !=
+                      execution->batch.invocations[i - 1]) {
+      iree_hal_amd_xdna_invocation_release(execution->batch.invocations[i]);
+    }
   }
   if (!iree_any_bit_set(
           execution->flags,
@@ -515,8 +541,7 @@ void iree_hal_amd_xdna_execution_release(
 static iree_status_t iree_hal_amd_xdna_execution_prepare_dispatch(
     iree_hal_amd_xdna_execution_t* execution,
     const iree_hal_amd_xdna_record_t* record,
-    iree_hal_amd_xdna_invocation_t** out_invocation,
-    amdf_xdna_kernel_command_t* out_command) {
+    iree_hal_amd_xdna_invocation_t** out_invocation) {
   memcpy(execution->bindings, record->dispatch.bindings,
          record->dispatch.binding_count * sizeof(*execution->bindings));
   iree_status_t status = iree_ok_status();
@@ -536,19 +561,13 @@ static iree_status_t iree_hal_amd_xdna_execution_prepare_dispatch(
           reference, &execution->bindings[i]);
     }
   }
+  amdf_xdna_kernel_command_t prepared_command = {0};
   if (iree_status_is_ok(status)) {
-    status = iree_hal_amd_xdna_function_prepare(record->dispatch.function,
-                                                execution->bindings,
-                                                out_invocation, out_command);
+    status = iree_hal_amd_xdna_function_prepare(
+        record->dispatch.function, execution->bindings, out_invocation,
+        &prepared_command);
   }
-  if (iree_status_is_ok(status) &&
-      iree_hal_amd_xdna_invocation_command_count(*out_invocation) != 1) {
-    iree_hal_amd_xdna_invocation_release(*out_invocation);
-    *out_invocation = NULL;
-    status = iree_make_status(
-        IREE_STATUS_UNIMPLEMENTED,
-        "recorded XDNA execution does not support multi-command AIE2 chains");
-  }
+  (void)prepared_command;
   return status;
 }
 
@@ -558,23 +577,72 @@ iree_status_t iree_hal_amd_xdna_execution_prepare_batch(
     return iree_ok_status();
   }
   IREE_TRACE_ZONE_BEGIN(z0);
-  const iree_hal_amd_xdna_record_t* record = execution->cursor;
-  uint32_t capacity =
-      iree_min(iree_min(execution->batch.capacity, maximum_command_count),
-               record->dispatch.remaining);
-  if (capacity < IREE_HAL_AMD_XDNA_MINIMUM_BATCH_COUNT) {
-    capacity = 1;
+  const iree_hal_amd_xdna_record_t* first = execution->cursor;
+  if (!first) {
+    execution->batch.next = NULL;
+    IREE_TRACE_ZONE_END(z0);
+    return iree_ok_status();
   }
+  uint32_t command_limit =
+      iree_min(execution->batch.capacity, maximum_command_count);
+  const iree_host_size_t run_length = first->dispatch.remaining;
+  if (run_length < IREE_HAL_AMD_XDNA_MINIMUM_BATCH_COUNT ||
+      command_limit < IREE_HAL_AMD_XDNA_MINIMUM_BATCH_COUNT) {
+    const iree_hal_amd_xdna_command_buffer_t* owner =
+        (const iree_hal_amd_xdna_command_buffer_t*)execution->owner;
+    command_limit = (uint32_t)iree_max(
+        (iree_host_size_t)1u,
+        owner->dispatch_run.maximum_invocation_command_length);
+  }
+  const iree_hal_amd_xdna_record_t* record = first;
+  uint32_t prepared_records = 0;
   iree_status_t status = iree_ok_status();
-  while (execution->batch.count < capacity && iree_status_is_ok(status)) {
-    const uint32_t index = execution->batch.count;
-    status = iree_hal_amd_xdna_execution_prepare_dispatch(
-        execution, record, &execution->batch.invocations[index],
-        &execution->batch.commands[index]);
-    if (iree_status_is_ok(status)) {
-      ++execution->batch.count;
-      record = record->next;
+  while (record && iree_status_is_ok(status) &&
+         record->kind == IREE_HAL_AMD_XDNA_RECORD_DISPATCH &&
+         prepared_records < run_length &&
+         execution->batch.count < command_limit) {
+    iree_hal_amd_xdna_invocation_t* invocation = NULL;
+    status = iree_hal_amd_xdna_execution_prepare_dispatch(execution, record,
+                                                          &invocation);
+    if (!iree_status_is_ok(status)) {
+      break;
     }
+    const uint32_t invocation_commands =
+        iree_hal_amd_xdna_invocation_command_count(invocation);
+    if (invocation_commands == 0 ||
+        invocation_commands > IREE_XDNA_TRANSACTION_MAX_CHAIN_COMMANDS) {
+      iree_hal_amd_xdna_invocation_release(invocation);
+      status = iree_make_status(
+          IREE_STATUS_FAILED_PRECONDITION,
+          "recorded XDNA invocation chain has invalid command count %u",
+          invocation_commands);
+      break;
+    }
+    if (prepared_records != 0 &&
+        execution->batch.count + invocation_commands > command_limit) {
+      iree_hal_amd_xdna_invocation_release(invocation);
+      break;
+    }
+    if (execution->batch.count + invocation_commands >
+        execution->batch.capacity) {
+      iree_hal_amd_xdna_invocation_release(invocation);
+      status = iree_make_status(
+          IREE_STATUS_OUT_OF_RANGE,
+          "recorded XDNA invocation requires %u commands; batch capacity is "
+          "%u",
+          invocation_commands, execution->batch.capacity);
+      break;
+    }
+    const amdf_xdna_kernel_command_t* invocation_native_commands =
+        iree_hal_amd_xdna_invocation_commands(invocation);
+    for (uint32_t i = 0; i < invocation_commands; ++i) {
+      const uint32_t index = execution->batch.count + i;
+      execution->batch.commands[index] = invocation_native_commands[i];
+      execution->batch.invocations[index] = invocation;
+    }
+    execution->batch.count += invocation_commands;
+    ++prepared_records;
+    record = record->next;
   }
   execution->batch.next = record;
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, execution->batch.count);

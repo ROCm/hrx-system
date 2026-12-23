@@ -150,6 +150,34 @@ std::vector<uint8_t> BuildNoOpTransaction(uint8_t header_column_count,
   return transaction;
 }
 
+void BuildDmaLoopbackTransaction(std::vector<uint8_t>& transaction,
+                                 uint8_t header_column_count,
+                                 uint32_t field_offsets[2]) {
+  constexpr uint32_t kColumn = 1;
+  constexpr uint32_t kOrigin = kColumn << kColumnShift;
+  constexpr uint32_t kDataBytes = 64;
+  const uint32_t bd[8] = {
+      kDataBytes / 4, 0, 0, 0, 2u << 30, 2u << 24, 0, 1u << 25,
+  };
+  BeginTransaction(transaction, header_column_count);
+  AppendMaskWrite32(transaction, kOrigin + 0x0001F000, 0x00000400, 0x00000C00);
+  AppendMaskWrite32(transaction, kOrigin + 0x0001F004, 0x00000010, 0x00000030);
+  AppendWrite32(transaction, kOrigin + 0x0003F114, 0x80000000u);
+  AppendWrite32(transaction, kOrigin + 0x0003F010, 0x80000005u);
+  const uint32_t first_block_offset = static_cast<uint32_t>(transaction.size());
+  AppendBlockWrite32(transaction, kColumn, 0, kOrigin + 0x0001D000, bd, 8);
+  const uint32_t second_block_offset =
+      static_cast<uint32_t>(transaction.size());
+  AppendBlockWrite32(transaction, kColumn, 0, kOrigin + 0x0001D020, bd, 8);
+  AppendWrite32(transaction, kOrigin + 0x0001D204, 0);
+  AppendWrite32(transaction, kOrigin + 0x0001D214, 1);
+  AppendMaskPoll32(transaction, kOrigin + 0x0001D220, 0, 0x0078003Cu);
+  AppendMaskPoll32(transaction, kOrigin + 0x0001D228, 0, 0x0078003Cu);
+  FinishTransaction(transaction, 10);
+  field_offsets[0] = first_block_offset + 16 + 4;
+  field_offsets[1] = second_block_offset + 16 + 4;
+}
+
 }  // namespace
 
 iree_hal_amd_xdna_image_target_t MakeAie2ImageTarget(uint16_t column_count) {
@@ -277,51 +305,45 @@ std::vector<uint8_t> BuildAie2ChainTransactionProduct(uint32_t command_count,
   return product.Build();
 }
 
-std::vector<uint8_t> BuildAie2DmaLoopbackTransactionProduct(
-    uint16_t column_count, uint8_t header_column_count) {
-  constexpr uint32_t kColumn = 1;
-  constexpr uint32_t kOrigin = kColumn << kColumnShift;
-  constexpr uint32_t kDataBytes = 64;
-  const uint32_t bd[8] = {
-      kDataBytes / 4, 0, 0, 0, 2u << 30, 2u << 24, 0, 1u << 25,
-  };
+std::vector<uint8_t> BuildAie2DmaLoopbackChainTransactionProduct(
+    uint32_t command_count, uint16_t column_count,
+    uint8_t header_column_count) {
   std::vector<uint8_t> transaction;
-  BeginTransaction(transaction, header_column_count);
-  AppendMaskWrite32(transaction, kOrigin + 0x0001F000, 0x00000400, 0x00000C00);
-  AppendMaskWrite32(transaction, kOrigin + 0x0001F004, 0x00000010, 0x00000030);
-  AppendWrite32(transaction, kOrigin + 0x0003F114, 0x80000000u);
-  AppendWrite32(transaction, kOrigin + 0x0003F010, 0x80000005u);
-  const uint32_t first_block_offset = static_cast<uint32_t>(transaction.size());
-  AppendBlockWrite32(transaction, kColumn, 0, kOrigin + 0x0001D000, bd, 8);
-  const uint32_t second_block_offset =
-      static_cast<uint32_t>(transaction.size());
-  AppendBlockWrite32(transaction, kColumn, 0, kOrigin + 0x0001D020, bd, 8);
-  AppendWrite32(transaction, kOrigin + 0x0001D204, 0);
-  AppendWrite32(transaction, kOrigin + 0x0001D214, 1);
-  AppendMaskPoll32(transaction, kOrigin + 0x0001D220, 0, 0x0078003Cu);
-  AppendMaskPoll32(transaction, kOrigin + 0x0001D228, 0, 0x0078003Cu);
-  FinishTransaction(transaction, 10);
-
+  uint32_t field_offsets[2] = {0, 0};
+  BuildDmaLoopbackTransaction(transaction, header_column_count, field_offsets);
+  const uint32_t stride = IREE_XDNA_TRANSACTION_INSTRUCTION_ALIGNMENT;
+  const uint64_t allocation_length =
+      (uint64_t)(command_count - 1u) * stride + transaction.size();
   ProductBuilder product;
   iree_xdna_transaction_header_initialize_phoenix(
       column_count, header_column_count, &product.header);
   product.allocations.push_back({
       .domain = IREE_XDNA_TRANSACTION_ALLOCATION_DOMAIN_COMMAND,
       .flags = 0,
-      .byte_length = transaction.size(),
-      .alignment = IREE_XDNA_TRANSACTION_INSTRUCTION_ALIGNMENT,
+      .byte_length = allocation_length,
+      .alignment = stride,
       .first_load = 0,
-      .load_count = 1,
+      .load_count = command_count,
   });
   product.allocation_uses.push_back(0);
-  product.loads.push_back({
-      .allocation_ordinal = 0,
-      .destination_offset = 0,
-      .source_offset = 0,
-      .file_size = static_cast<uint32_t>(transaction.size()),
-      .memory_size = static_cast<uint32_t>(transaction.size()),
-      .alignment = 4,
-  });
+  for (uint32_t i = 0; i < command_count; ++i) {
+    product.loads.push_back({
+        .allocation_ordinal = 0,
+        .destination_offset = i * stride,
+        .source_offset = i * static_cast<uint32_t>(transaction.size()),
+        .file_size = static_cast<uint32_t>(transaction.size()),
+        .memory_size = static_cast<uint32_t>(transaction.size()),
+        .alignment = 4,
+    });
+    product.commands.push_back({
+        .allocation_use = 0,
+        .byte_offset = i * stride,
+        .byte_length = static_cast<uint32_t>(transaction.size()),
+        .flags = 0,
+    });
+    product.payload.insert(product.payload.end(), transaction.begin(),
+                           transaction.end());
+  }
   product.entries.push_back({
       .name_offset = 0,
       .name_length = static_cast<uint32_t>(product.names.size()),
@@ -332,9 +354,9 @@ std::vector<uint8_t> BuildAie2DmaLoopbackTransactionProduct(
       .first_static_relocation = 0,
       .static_relocation_count = 0,
       .first_dynamic_relocation = 0,
-      .dynamic_relocation_count = 2,
+      .dynamic_relocation_count = 2 * command_count,
       .first_command = 0,
-      .command_count = 1,
+      .command_count = command_count,
       .first_invocation = 0,
       .invocation_count = 1,
   });
@@ -359,36 +381,33 @@ std::vector<uint8_t> BuildAie2DmaLoopbackTransactionProduct(
       .minimum_byte_offset = 0,
       .maximum_byte_offset = UINT64_MAX,
   });
-  const uint32_t field_offsets[] = {
-      first_block_offset + 16 + 4,
-      second_block_offset + 16 + 4,
-  };
-  for (uint32_t i = 0; i < 2; ++i) {
-    product.relocations.push_back({
-        .destination_use = 0,
-        .source_ordinal = i,
-        .byte_offset = field_offsets[i],
-        .kind = IREE_XDNA_TRANSACTION_RELOCATION_KIND_DMA_ADDRESS_48,
-        .addend = 128,
-        .minimum_value = IREE_XDNA_TRANSACTION_DMA_ADDRESS_BIAS,
-        .maximum_value = IREE_XDNA_TRANSACTION_DMA_ADDRESS_MAXIMUM,
-        .alignment = 4,
-    });
+  for (uint32_t i = 0; i < command_count; ++i) {
+    for (uint32_t j = 0; j < 2; ++j) {
+      product.relocations.push_back({
+          .destination_use = 0,
+          .source_ordinal = j,
+          .byte_offset = i * stride + field_offsets[j],
+          .kind = IREE_XDNA_TRANSACTION_RELOCATION_KIND_DMA_ADDRESS_48,
+          .addend = 128,
+          .minimum_value = IREE_XDNA_TRANSACTION_DMA_ADDRESS_BIAS,
+          .maximum_value = IREE_XDNA_TRANSACTION_DMA_ADDRESS_MAXIMUM,
+          .alignment = 4,
+      });
+    }
   }
-  product.commands.push_back({
-      .allocation_use = 0,
-      .byte_offset = 0,
-      .byte_length = static_cast<uint32_t>(transaction.size()),
-      .flags = 0,
-  });
   product.invocations.push_back({
       .first_command = 0,
-      .command_count = 1,
+      .command_count = command_count,
       .next_invocation = 0,
       .flags = 0,
   });
-  product.payload = transaction;
   return product.Build();
+}
+
+std::vector<uint8_t> BuildAie2DmaLoopbackTransactionProduct(
+    uint16_t column_count, uint8_t header_column_count) {
+  return BuildAie2DmaLoopbackChainTransactionProduct(1, column_count,
+                                                     header_column_count);
 }
 
 }  // namespace iree::hal::amd::xdna::testing

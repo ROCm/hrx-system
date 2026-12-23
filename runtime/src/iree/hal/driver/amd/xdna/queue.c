@@ -463,8 +463,7 @@ static void iree_hal_amd_xdna_publisher_execute(
         break;
       }
     }
-    if (command_count > queue->maximum_command_count ||
-        command_count > operation->native.publication.capacity) {
+    if (command_count > queue->maximum_command_count) {
       operation->native.publication.status = iree_make_status(
           IREE_STATUS_OUT_OF_RANGE,
           "XDNA invocation requires %u commands; queue admits at most %u",
@@ -528,7 +527,9 @@ static void iree_hal_amd_xdna_publisher_execute(
                              queue->pending.capacity;
       iree_hal_amd_xdna_invocation_t* pending_invocation = NULL;
       if (operation->kind == IREE_HAL_AMD_XDNA_OPERATION_EXECUTE) {
-        pending_invocation = invocations[i];
+        if (i == 0 || invocations[i] != invocations[i - 1]) {
+          pending_invocation = invocations[i];
+        }
       } else if (i == 0) {
         pending_invocation = operation->native.invocation;
       }

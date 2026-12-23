@@ -265,6 +265,49 @@ TEST_F(XdnaNativeTest, Aie2TransactionProductRejectsMismatchedGeometry) {
   EXPECT_EQ(executable, nullptr);
 }
 
+TEST_F(XdnaNativeTest, Aie2RecordedMultiCommandChainExecutes) {
+  const std::string target_key(target_->target_key.data,
+                               target_->target_key.size);
+  if (target_key.find("amd.xdna.phoenix.") == std::string::npos) {
+    GTEST_SKIP() << "requires a Phoenix/AIE2 executable target, got "
+                 << target_key;
+  }
+  const std::vector<uint8_t> bytes =
+      iree::hal::amd::xdna::testing::BuildAie2ChainTransactionProduct(
+          /*command_count=*/3, /*column_count=*/1);
+  iree_hal_executable_load_params_t params;
+  iree_hal_executable_load_params_initialize(&params);
+  params.executable_data =
+      iree_make_const_byte_span(bytes.data(), bytes.size());
+  iree_hal_executable_t* executable = nullptr;
+  IREE_ASSERT_OK(iree_hal_executable_load(iree_hal_queue_family(queue_),
+                                          target_, &params, &executable));
+  iree_hal_executable_function_t function =
+      iree_hal_executable_function_invalid();
+  IREE_ASSERT_OK(iree_hal_executable_lookup_function_by_name(
+      executable, IREE_SV("main"), &function));
+  iree_hal_command_buffer_t* command_buffer = nullptr;
+  IREE_ASSERT_OK(iree_hal_command_buffer_create(
+      iree_hal_queue_family(queue_), IREE_HAL_COMMAND_BUFFER_MODE_DEFAULT,
+      IREE_HAL_COMMAND_CATEGORY_DISPATCH, /*binding_capacity=*/0,
+      &command_buffer));
+  IREE_ASSERT_OK(iree_hal_command_buffer_begin(command_buffer));
+  IREE_ASSERT_OK(iree_hal_command_buffer_dispatch(
+      command_buffer, executable, function,
+      iree_hal_make_static_dispatch_config(1, 1, 1),
+      iree_const_byte_span_empty(), {}, IREE_HAL_DISPATCH_FLAG_NONE));
+  IREE_ASSERT_OK(iree_hal_command_buffer_end(command_buffer));
+  iree_hal_executable_release(executable);
+  iree_hal_semaphore_t* done = nullptr;
+  ASSERT_NO_FATAL_FAILURE(MakeSemaphore(&done));
+  uint64_t value = 1;
+  IREE_ASSERT_OK(iree_hal_queue_execute(queue_, {}, {1, &done, &value},
+                                        command_buffer, {}, 0));
+  iree_hal_command_buffer_release(command_buffer);
+  IREE_ASSERT_OK(iree_hal_semaphore_wait(
+      done, value, iree_make_timeout_ms(10000), IREE_ASYNC_WAIT_FLAG_NONE));
+}
+
 TEST_F(XdnaNativeTest, ReplacesDeviceMappingsOverRetainedBacking) {
   if (!SupportsAie2pExecutables()) {
     GTEST_SKIP() << "requires an AIE2P executable target";
@@ -1699,4 +1742,5 @@ TEST_F(XdnaNativeTest, AllocationPublishesItsActualMemoryProperties) {
 // Compiled CPU kernel using the same ABI as loaded Task executables. The
 // fixture supplies immutable library metadata; recording and dispatch use the
 // production Task implementation.
+
 }  // namespace

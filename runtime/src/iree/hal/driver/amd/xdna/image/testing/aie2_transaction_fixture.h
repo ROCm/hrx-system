@@ -35,6 +35,13 @@ std::vector<uint8_t> BuildAie2ChainTransactionProduct(
 std::vector<uint8_t> BuildAie2DmaLoopbackTransactionProduct(
     uint16_t column_count = 4, uint8_t header_column_count = 5);
 
+// Builds a chain of |command_count| shim-DMA loopback transactions (1..32)
+// sharing the same two bindings, with per-command dynamic 48-bit fixups for
+// both descriptor address fields.
+std::vector<uint8_t> BuildAie2DmaLoopbackChainTransactionProduct(
+    uint32_t command_count, uint16_t column_count = 4,
+    uint8_t header_column_count = 5);
+
 }  // namespace iree::hal::amd::xdna::testing
 
 #endif  // IREE_HAL_DRIVER_AMD_XDNA_IMAGE_TESTING_AIE2_TRANSACTION_FIXTURE_H_
