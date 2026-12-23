@@ -309,8 +309,15 @@ iree_hal_buffer_t* loom_runtime_virtual_buffer_handle(
 // translations. Both reservations survive a failed edit for checked cleanup.
 // Growth within the native reservation updates logical bounds without an
 // operation or readiness signal. A shorter request changes nothing.
+//
+// |quiesce_semaphore| and |quiesce_value| name prior GPU work that must retire
+// before the previous address is unmapped during relocation. The unbind stage
+// host-waits on this point so in-flight kernels using the old translation
+// cannot observe a page fault. Pass NULL/0 when no prior work can alias the
+// old address (for example, first-time growth of an unused reservation).
 iree_status_t loom_runtime_virtual_buffer_grow_async(
     loom_runtime_virtual_buffer_t* buffer, iree_device_size_t length,
+    iree_hal_semaphore_t* quiesce_semaphore, uint64_t quiesce_value,
     iree_hal_semaphore_t* readiness, uint64_t value,
     loom_runtime_memory_operation_t** out_operation);
 

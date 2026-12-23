@@ -512,7 +512,7 @@ TEST_F(MemoryMappingTest, GrowthRebindsRunsWithoutCopyingOrFillingHoles) {
       previous_owner(previous, iree_hal_buffer_release);
   loom_runtime_memory_operation_t* operation = nullptr;
   IREE_ASSERT_OK(loom_runtime_virtual_buffer_grow_async(
-      first, 9 * page, nullptr, 0, &operation));
+      first, 9 * page, nullptr, 0, nullptr, 0, &operation));
   const auto completed = AwaitOperation(operation);
   IREE_ASSERT_OK(loom_runtime_memory_operation_query_status(operation));
   // Rebinding the same storage into a larger address reservation preserves

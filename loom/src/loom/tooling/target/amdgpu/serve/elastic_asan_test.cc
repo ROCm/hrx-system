@@ -207,7 +207,7 @@ TEST_F(ElasticAsanTest, BoundsFollowGrowthRelocationAndRebind) {
   for (uint64_t length : {21, 9}) {
     loom_runtime_memory_operation_t* operation = nullptr;
     IREE_ASSERT_OK(loom_runtime_virtual_buffer_grow_async(
-        cache, length, nullptr, 0, &operation));
+        cache, length, nullptr, 0, nullptr, 0, &operation));
     ASSERT_EQ(operation, nullptr);
     EXPECT_EQ(loom_runtime_virtual_buffer_handle(cache), first);
     Inspect(first, 8, 0);
@@ -217,7 +217,7 @@ TEST_F(ElasticAsanTest, BoundsFollowGrowthRelocationAndRebind) {
   iree_hal_buffer_retain(first);
   loom_runtime_memory_operation_t* relocation = nullptr;
   IREE_ASSERT_OK(loom_runtime_virtual_buffer_grow_async(
-      cache, page + 13, nullptr, 0, &relocation));
+      cache, page + 13, nullptr, 0, nullptr, 0, &relocation));
   ASSERT_NE(relocation, nullptr);
   loom_runtime_memory_operation_await(relocation);
   IREE_ASSERT_OK(loom_runtime_memory_operation_query_status(relocation));

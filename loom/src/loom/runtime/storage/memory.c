@@ -42,6 +42,11 @@ typedef struct loom_runtime_memory_relocation_t {
   loom_runtime_virtual_buffer_t* buffer;
   // Publication of the new address precedes unbinding the old address.
   loom_runtime_memory_stage_t bind;
+  // Prior GPU work that must retire before the old address is unmapped.
+  // Retained by the operation and released on free. NULL when no prior work
+  // can alias the old translation.
+  iree_hal_semaphore_t* quiesce_semaphore;
+  uint64_t quiesce_value;
 } loom_runtime_memory_relocation_t;
 
 // Present in the mapping allocation only when physical parents are pending.
@@ -960,6 +965,8 @@ static iree_status_t loom_runtime_memory_operation_allocate(
     operation->relocation =
         (loom_runtime_memory_relocation_t*)(operation->selections + count);
     operation->relocation->buffer = growing;
+    operation->relocation->quiesce_semaphore = NULL;
+    operation->relocation->quiesce_value = 0;
   }
   loom_runtime_backing_plan_initialize(&operation->plan, run_capacity,
                                        operation->initial_runs);
@@ -1221,8 +1228,13 @@ static void loom_runtime_memory_operation_enqueue(
                               iree_status_clone(status));
     } else if (relocation) {
       uint64_t value = 1;
-      const iree_hal_semaphore_list_t bound = {1, &relocation->bind.semaphore,
-                                               &value};
+      iree_hal_semaphore_t* wait_semaphores[2] = {relocation->bind.semaphore,
+                                                  relocation->quiesce_semaphore};
+      uint64_t wait_values[2] = {1, relocation->quiesce_value};
+      const iree_host_size_t wait_count =
+          relocation->quiesce_semaphore ? 2 : 1;
+      const iree_hal_semaphore_list_t bound = {wait_count, wait_semaphores,
+                                               wait_values};
       const iree_hal_semaphore_list_t unbound = {
           1, &operation->mapping.semaphore, &value};
       const iree_host_size_t mapping_count = operation->mapping_count;
@@ -1312,6 +1324,7 @@ static iree_status_t loom_runtime_memory_accept_existing(
 
 iree_status_t loom_runtime_virtual_buffer_grow_async(
     loom_runtime_virtual_buffer_t* buffer, iree_device_size_t length,
+    iree_hal_semaphore_t* quiesce_semaphore, uint64_t quiesce_value,
     iree_hal_semaphore_t* readiness, uint64_t value,
     loom_runtime_memory_operation_t** out_operation) {
   *out_operation = NULL;
@@ -1382,6 +1395,11 @@ iree_status_t loom_runtime_virtual_buffer_grow_async(
   operation->readiness = readiness;
   operation->value = value;
   iree_hal_semaphore_retain(readiness);
+  if (quiesce_semaphore) {
+    iree_hal_semaphore_retain(quiesce_semaphore);
+    operation->relocation->quiesce_semaphore = quiesce_semaphore;
+    operation->relocation->quiesce_value = quiesce_value;
+  }
   buffer->previous = buffer->address;
   buffer->address = address;
   buffer->user_length = length;
@@ -1787,6 +1805,7 @@ void loom_runtime_memory_operation_free(
     iree_slim_mutex_deinitialize(&operation->mutex);
     if (operation->relocation) {
       iree_hal_semaphore_release(operation->relocation->bind.semaphore);
+      iree_hal_semaphore_release(operation->relocation->quiesce_semaphore);
     }
     iree_hal_semaphore_release(operation->mapping.semaphore);
     iree_hal_semaphore_release(operation->readiness);
