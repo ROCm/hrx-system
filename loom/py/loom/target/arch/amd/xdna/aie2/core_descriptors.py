@@ -1128,6 +1128,60 @@ def _stack_transfer_descriptors(base_by_key: dict[str, Descriptor]) -> list[Desc
     return result
 
 
+# Compiler-owned vector X-carrier descriptors retarget the native mXm/mXn
+# operand classes onto the Low VEC512 carrier class. The owned encoding
+# fields and register bank are unchanged; only the Low storage class matches
+# the source vector carrier selected by the AIE2 lowering policy.
+_VECTOR_CARRIER_DEFINITIONS = (
+    ("amd.xdna.aie2.vector.add.i8", "vector.add.i8", "amd.xdna.aie2.vadd.8"),
+    ("amd.xdna.aie2.vector.add.i16", "vector.add.i16", "amd.xdna.aie2.vadd.16"),
+    ("amd.xdna.aie2.vector.add.i32", "vector.add.i32", "amd.xdna.aie2.vadd.32"),
+    ("amd.xdna.aie2.vector.sub.i8", "vector.sub.i8", "amd.xdna.aie2.vsub.8"),
+    ("amd.xdna.aie2.vector.sub.i16", "vector.sub.i16", "amd.xdna.aie2.vsub.16"),
+    ("amd.xdna.aie2.vector.sub.i32", "vector.sub.i32", "amd.xdna.aie2.vsub.32"),
+    ("amd.xdna.aie2.vector.and", "vector.and", "amd.xdna.aie2.vband"),
+    ("amd.xdna.aie2.vector.or", "vector.or", "amd.xdna.aie2.vbor"),
+    ("amd.xdna.aie2.vector.splat.i8", "vector.splat.i8", "amd.xdna.aie2.vbcst.8"),
+    ("amd.xdna.aie2.vector.splat.i16", "vector.splat.i16", "amd.xdna.aie2.vbcst.16"),
+    ("amd.xdna.aie2.vector.splat.i32", "vector.splat.i32", "amd.xdna.aie2.vbcst.32"),
+)
+
+
+def _vector_carrier_descriptors(base_by_key: dict[str, Descriptor]) -> list[Descriptor]:
+    result: list[Descriptor] = []
+    for key, mnemonic, base_key in _VECTOR_CARRIER_DEFINITIONS:
+        base = base_by_key[base_key]
+        operands = tuple(
+            replace(
+                operand,
+                reg_alts=tuple(
+                    replace(alt, reg_class="amd.xdna.aie2.vec512")
+                    if alt.reg_class
+                    in (
+                        "amd.xdna.aie2.mxm",
+                        "amd.xdna.aie2.mxn",
+                    )
+                    else alt
+                    for alt in operand.reg_alts
+                ),
+            )
+            if operand.role in (OperandRole.RESULT, OperandRole.OPERAND)
+            else operand
+            for operand in base.operands
+        )
+        asm_forms = tuple(replace(form, mnemonic=mnemonic) for form in base.asm_forms)
+        result.append(
+            replace(
+                base,
+                key=key,
+                mnemonic=mnemonic,
+                operands=operands,
+                asm_forms=asm_forms,
+            )
+        )
+    return result
+
+
 def _build_core_descriptor_set() -> DescriptorSet:
     descriptors: list[Descriptor] = []
     schedule_classes: dict[str, ScheduleClass] = {}
@@ -1150,7 +1204,10 @@ def _build_core_descriptor_set() -> DescriptorSet:
                     memory_events[event] = itinerary.memory
             descriptors.append(descriptor)
     base_descriptors_by_key = {row.key: row for row in descriptors}
-    for descriptor in _stack_transfer_descriptors(base_descriptors_by_key):
+    for descriptor in (
+        *_stack_transfer_descriptors(base_descriptors_by_key),
+        *_vector_carrier_descriptors(base_descriptors_by_key),
+    ):
         if descriptor.key in keys:
             raise ValueError(f"duplicate AIE2 descriptor key {descriptor.key!r}")
         keys.add(descriptor.key)

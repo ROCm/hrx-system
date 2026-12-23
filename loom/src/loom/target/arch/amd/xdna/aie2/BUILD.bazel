@@ -413,6 +413,7 @@ loom_check_test_suite(
         "lowering.loom-test",
         "source_low.loom-test",
         "target_record.loom-test",
+        "vector.loom-test",
     ],
     target_compatible_with = loom_config_compatible_with([
         "//loom/config/arch:aie2",

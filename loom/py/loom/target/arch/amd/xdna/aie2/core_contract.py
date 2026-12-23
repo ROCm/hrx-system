@@ -21,6 +21,7 @@ from loom.dialect.scalar import conversion as scalar_conversion
 from loom.dialect.scf import ALL_SCF_OPS
 from loom.dialect.scf import defs as scf
 from loom.dialect.vector import ALL_VECTOR_OPS
+from loom.dialect.vector import defs as vector
 from loom.dialect.view import ALL_VIEW_OPS
 from loom.dialect.view import defs as view
 from loom.target.arch.amd.xdna.aie import arithmetic
@@ -46,6 +47,7 @@ from loom.target.contracts import (
     UnsupportedRule,
     ValueAliasRule,
     ValueRef,
+    Vector,
     View,
     descriptor_by_key,
 )
@@ -272,6 +274,78 @@ def _select_rules():
         )
 
 
+def _vector_rules():
+    vector_types = (
+        (Vector("i8", lanes=64), "i8"),
+        (Vector("i16", lanes=32), "i16"),
+        (Vector("i32", lanes=16), "i32"),
+    )
+    descriptors = {
+        (vector.vector_addi, "i8"): _descriptor("vector.add.i8"),
+        (vector.vector_addi, "i16"): _descriptor("vector.add.i16"),
+        (vector.vector_addi, "i32"): _descriptor("vector.add.i32"),
+        (vector.vector_subi, "i8"): _descriptor("vector.sub.i8"),
+        (vector.vector_subi, "i16"): _descriptor("vector.sub.i16"),
+        (vector.vector_subi, "i32"): _descriptor("vector.sub.i32"),
+        (vector.vector_andi, "i8"): _descriptor("vector.and"),
+        (vector.vector_andi, "i16"): _descriptor("vector.and"),
+        (vector.vector_andi, "i32"): _descriptor("vector.and"),
+        (vector.vector_ori, "i8"): _descriptor("vector.or"),
+        (vector.vector_ori, "i16"): _descriptor("vector.or"),
+        (vector.vector_ori, "i32"): _descriptor("vector.or"),
+    }
+    for (source_op, element), descriptor in descriptors.items():
+        vector_type = next(ty for ty, name in vector_types if name == element)
+        yield DescriptorRule(
+            source_op=source_op,
+            descriptor=descriptor,
+            guards=tuple(
+                Guard.value_type(field, vector_type)
+                for field in ("lhs", "rhs", "result")
+            ),
+            emit=(
+                arithmetic.register_op(
+                    descriptor,
+                    ValueRef.result("result"),
+                    ValueRef.operand("lhs"),
+                    ValueRef.operand("rhs"),
+                ),
+            ),
+        )
+    for element, lanes, descriptor_name in (
+        ("i8", 64, "vector.splat.i8"),
+        ("i16", 32, "vector.splat.i16"),
+        ("i32", 16, "vector.splat.i32"),
+    ):
+        descriptor = _descriptor(descriptor_name)
+        scalar = ValueRef.temporary("scalar_splat")
+        yield DescriptorRule(
+            source_op=vector.vector_splati,
+            descriptor=descriptor,
+            guards=(
+                Guard.attr_kind("value", "i64"),
+                Guard.value_type("result", Vector(element, lanes=lanes)),
+                Guard.i64_range("value", -(1 << 31), (1 << 31) - 1),
+            ),
+            emit=(
+                _constant_emit(_MOVXM, scalar, AttrProject.direct("value")),
+                EmitDescriptorOp(
+                    descriptor=descriptor,
+                    operands={"s0": scalar},
+                    results={"dst": ValueRef.result("result")},
+                    form=DescriptorEmitForm.OP,
+                ),
+            ),
+        )
+    yield UnsupportedRule(source_op=vector.vector_shuffle)
+    yield UnsupportedRule(source_op=vector.vector_reduce)
+    yield UnsupportedRule(source_op=vector.vector_reduce_axes)
+    yield UnsupportedRule(source_op=vector.vector_select)
+    yield UnsupportedRule(source_op=vector.vector_cmpi)
+    yield UnsupportedRule(source_op=vector.vector_load)
+    yield UnsupportedRule(source_op=vector.vector_store)
+
+
 def _cases():
     yield UnsupportedRule(source_op=scalar_arithmetic.scalar_remf)
     yield ValueAliasRule(
@@ -286,6 +360,7 @@ def _cases():
     yield from _cast_rules()
     yield from _memory_rules()
     yield from _select_rules()
+    yield from _vector_rules()
 
 
 AIE2_CORE_CONTRACT_FRAGMENT = ContractFragment(

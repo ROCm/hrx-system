@@ -6,13 +6,18 @@
 
 """AIE2 core contract fragment registration and baseline validation."""
 
+from loom.dialect.vector import defs as vector
 from loom.target.arch.amd.xdna.aie2.core_contract import (
     AIE2_CORE_CONTRACT_DIALECT_OPS,
     AIE2_CORE_CONTRACT_FRAGMENT,
 )
 from loom.target.arch.amd.xdna.aie2.core_descriptors import AIE2_CORE_DESCRIPTOR_SET
 from loom.target.contract_fragments import resolve_contract_fragment
-from loom.target.contracts import DescriptorRule, compile_contract_fragment
+from loom.target.contracts import (
+    DescriptorRule,
+    UnsupportedRule,
+    compile_contract_fragment,
+)
 from loom.target.contracts.compile import CompiledDescriptorRule
 
 
@@ -48,3 +53,8 @@ def test_fragment_owns_aie2_core_representation() -> None:
     )
     assert compiled.name == "amd.xdna.aie2.core"
     assert len(compiled.cases) == len(fragment.cases)
+    unsupported = {
+        case.source_op for case in fragment.cases if isinstance(case, UnsupportedRule)
+    }
+    assert vector.vector_shuffle in unsupported
+    assert vector.vector_reduce in unsupported

@@ -1,0 +1,67 @@
+// AIE2 source-to-Low lowering for native 512-bit vector arithmetic and splats.
+// RUN: emit source-low output=low
+
+aie2.target<core> @core
+
+func.def target(@core) @vec_i32(%lhs: vector<16xi32>, %rhs: vector<16xi32>) -> (vector<16xi32>) {
+  %sum = vector.addi %lhs, %rhs : vector<16xi32>
+  %diff = vector.subi %sum, %rhs : vector<16xi32>
+  %masked = vector.andi %diff, %lhs : vector<16xi32>
+  %either = vector.ori %masked, %rhs : vector<16xi32>
+  func.return %either : vector<16xi32>
+}
+
+func.def target(@core) @vec_i16(%lhs: vector<32xi16>, %rhs: vector<32xi16>) -> (vector<32xi16>) {
+  %sum = vector.addi %lhs, %rhs : vector<32xi16>
+  %diff = vector.subi %sum, %lhs : vector<32xi16>
+  func.return %diff : vector<32xi16>
+}
+
+func.def target(@core) @vec_i8(%lhs: vector<64xi8>, %rhs: vector<64xi8>) -> (vector<64xi8>) {
+  %sum = vector.addi %lhs, %rhs : vector<64xi8>
+  %masked = vector.andi %sum, %lhs : vector<64xi8>
+  func.return %masked : vector<64xi8>
+}
+
+func.def target(@core) @splat_i32() -> (vector<16xi32>) {
+  %value = vector.splati 7 : vector<16xi32>
+  func.return %value : vector<16xi32>
+}
+
+func.def target(@core) @splat_i8() -> (vector<64xi8>) {
+  %value = vector.splati -3 : vector<64xi8>
+  func.return %value : vector<64xi8>
+}
+
+// ----
+low.func.def target<amd.xdna.aie2.core>(@core) abi(object_function) @vec_i32(%lhs: reg<amd.xdna.aie2.vec512>, %rhs: reg<amd.xdna.aie2.vec512>) -> (reg<amd.xdna.aie2.vec512>) asm {
+  %sum = vector.add.i32 %lhs, %rhs
+  %diff = vector.sub.i32 %sum, %rhs
+  %masked = vector.and %diff, %lhs
+  %either = vector.or %masked, %rhs
+  return %either
+}
+
+low.func.def target<amd.xdna.aie2.core>(@core) abi(object_function) @vec_i16(%lhs: reg<amd.xdna.aie2.vec512>, %rhs: reg<amd.xdna.aie2.vec512>) -> (reg<amd.xdna.aie2.vec512>) asm {
+  %sum = vector.add.i16 %lhs, %rhs
+  %diff = vector.sub.i16 %sum, %lhs
+  return %diff
+}
+
+low.func.def target<amd.xdna.aie2.core>(@core) abi(object_function) @vec_i8(%lhs: reg<amd.xdna.aie2.vec512>, %rhs: reg<amd.xdna.aie2.vec512>) -> (reg<amd.xdna.aie2.vec512>) asm {
+  %sum = vector.add.i8 %lhs, %rhs
+  %masked = vector.and %sum, %lhs
+  return %masked
+}
+
+low.func.def target<amd.xdna.aie2.core>(@core) abi(object_function) @splat_i32() -> (reg<amd.xdna.aie2.vec512>) asm {
+  %39 = movxm.lng.cg.bank.mmvscldstcg.er 7
+  %value = vector.splat.i32 %39
+  return %value
+}
+
+low.func.def target<amd.xdna.aie2.core>(@core) abi(object_function) @splat_i8() -> (reg<amd.xdna.aie2.vec512>) asm {
+  %42 = movxm.lng.cg.bank.mmvscldstcg.er -3
+  %value = vector.splat.i8 %42
+  return %value
+}

@@ -60,7 +60,7 @@ def _semantic_immediate_value(immediate) -> int:
 
 def test_aie2_core_descriptor_set_is_closed() -> None:
     spec = AIE2_CORE_DESCRIPTOR_SET
-    assert len(spec.descriptors) == 756
+    assert len(spec.descriptors) == 767
     # Every concrete AIE2 machine form is covered, with extra descriptors only
     # for register-bank-specialized schedules.
     form_names = {row.name for row in CORE_MACHINE_TABLE.forms}
