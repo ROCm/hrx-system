@@ -1,0 +1,782 @@
+// Copyright 2026 The IREE Authors
+//
+// Licensed under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+#include "loom/target/arch/amd/xdna/aie2/encoding/encoding.h"
+
+#include <inttypes.h>
+
+#include "loom/target/arch/amd/xdna/aie/bundle.h"
+
+// One contiguous mapping range of an instruction operand.
+typedef struct loom_aie2_encoding_bit_range_t {
+  // First destination bit in the instruction.
+  uint8_t target_bit;
+  // First source bit in the operand value.
+  uint8_t value_bit;
+  // Number of contiguous bits in the range.
+  uint8_t bit_count;
+} loom_aie2_encoding_bit_range_t;
+
+// Deduplicated mapping pattern referenced by physical fields.
+typedef struct loom_aie2_encoding_mapping_pattern_t {
+  // First row in the compact bit-range table.
+  uint8_t bit_range_offset;
+  // Number of contiguous ranges in the pattern.
+  uint8_t bit_range_count;
+  // Number of significant low source bits accepted by the pattern.
+  uint8_t value_bit_count;
+} loom_aie2_encoding_mapping_pattern_t;
+
+// Deduplicated instruction field identity and mapping pattern.
+typedef struct loom_aie2_instruction_field_layout_t {
+  // Target-owned field identifier.
+  uint8_t field_id;
+  // Mapping pattern scattering the field value into instruction bits.
+  uint8_t mapping_pattern_id;
+} loom_aie2_instruction_field_layout_t;
+
+// Deduplicated instruction layout shared by concrete forms.
+typedef struct loom_aie2_instruction_layout_t {
+  // First field-layout identifier in the field-reference table.
+  uint16_t field_ref_offset;
+  // Number of encoded operand fields.
+  uint8_t field_count;
+  // Physical slot identifier.
+  uint8_t slot_id;
+} loom_aie2_instruction_layout_t;
+
+// Concrete named instruction form and its shared physical layout.
+typedef struct loom_aie2_instruction_form_t {
+  // Byte offset into the stable instruction-name table.
+  uint16_t name_offset;
+  // Deduplicated instruction layout identifier.
+  uint16_t layout_id;
+  // Byte length of the stable instruction name.
+  uint8_t name_length;
+  // Number of subsequent bundles in the architectural delay window.
+  uint8_t delay_slot_count;
+} loom_aie2_instruction_form_t;
+
+// Concrete variable-width bundle format.
+typedef struct loom_aie2_bundle_layout_t {
+  // Per-byte bits fixed by the bundle format discriminator.
+  uint8_t fixed_mask[LOOM_AIE2_ENCODING_MAX_PACKET_SIZE];
+  // Per-byte required values for bits in |fixed_mask|.
+  uint8_t fixed_value[LOOM_AIE2_ENCODING_MAX_PACKET_SIZE];
+  // Byte offset into the stable bundle-name table.
+  uint16_t name_offset;
+  // First row in the bundle field table.
+  uint16_t field_offset;
+  // Byte length of the stable bundle name.
+  uint8_t name_length;
+  // Total number of encoded bits in the bundle.
+  uint8_t bit_count;
+  // Number of physical slot fields.
+  uint8_t field_count;
+  // Occupied physical slots, with bit zero for slot ID one.
+  uint8_t slot_mask;
+} loom_aie2_bundle_layout_t;
+
+// Contiguous search range for instruction forms in one physical slot.
+typedef struct loom_aie2_instruction_search_range_t {
+  // First row in the instruction search-order table.
+  uint16_t offset;
+  // Number of candidate instruction forms for the slot.
+  uint16_t count;
+} loom_aie2_instruction_search_range_t;
+
+#include "loom/target/arch/amd/xdna/aie2/encoding/encoding_tables.inl"
+
+static_assert(sizeof(loom_aie2_encoding_bit_range_t) == 3,
+              "AIE2 bit ranges must remain compact");
+static_assert(sizeof(loom_aie2_encoding_mapping_pattern_t) == 3,
+              "AIE2 mapping patterns must remain compact");
+static_assert(sizeof(loom_aie2_instruction_field_layout_t) == 2,
+              "AIE2 instruction fields must remain compact");
+static_assert(sizeof(loom_aie2_instruction_layout_t) == 4,
+              "AIE2 instruction layouts must remain compact");
+static_assert(sizeof(loom_aie2_instruction_form_t) == 6,
+              "AIE2 instruction forms must remain compact");
+static_assert(LOOM_AIE2_SLOT_COUNT - 1 <= 8, "slot mask must fit in uint8_t");
+static_assert(sizeof(loom_aie_bundle_field_t) == 3,
+              "AIE2 bundle fields must remain compact");
+static_assert(sizeof(loom_aie2_bundle_layout_t) == 40,
+              "AIE2 bundle layouts must remain compact");
+static_assert(
+    sizeof(kLoomAie2SlotBitCounts) + sizeof(kLoomAie2SlotNops) +
+            sizeof(kLoomAie2EncodingFieldNames) +
+            sizeof(kLoomAie2EncodingBitRanges) +
+            sizeof(kLoomAie2EncodingMappingPatterns) +
+            sizeof(kLoomAie2InstructionFieldLayouts) +
+            sizeof(kLoomAie2InstructionLayoutFieldRefs) +
+            sizeof(kLoomAie2InstructionLayoutFixedMasks) +
+            sizeof(kLoomAie2InstructionLayouts) +
+            sizeof(kLoomAie2InstructionNames) +
+            sizeof(kLoomAie2InstructionFixedValues) +
+            sizeof(kLoomAie2InstructionForms) + sizeof(kLoomAie2BundleFields) +
+            sizeof(kLoomAie2BundleNames) + sizeof(kLoomAie2BundleLayouts) +
+            sizeof(kLoomAie2BundleFormatsByMask) +
+            sizeof(kLoomAie2IdleFormats) +
+            sizeof(kLoomAie2InstructionSearchOrder) +
+            sizeof(kLoomAie2InstructionSearchRanges) <=
+        64 * 1024,
+    "complete AIE2 physical encoding tables must remain within 64 KiB");
+
+static const loom_aie2_instruction_form_t* loom_aie2_encoding_instruction_form(
+    loom_aie2_instruction_id_t instruction) {
+  if (instruction == LOOM_AIE2_INSTRUCTION_ID_INVALID ||
+      instruction >= IREE_ARRAYSIZE(kLoomAie2InstructionForms)) {
+    return NULL;
+  }
+  return &kLoomAie2InstructionForms[instruction];
+}
+
+static const loom_aie2_instruction_layout_t*
+loom_aie2_encoding_instruction_layout(
+    const loom_aie2_instruction_form_t* form) {
+  return &kLoomAie2InstructionLayouts[form->layout_id];
+}
+
+static const loom_aie2_bundle_layout_t* loom_aie2_encoding_bundle_layout(
+    loom_aie2_bundle_format_id_t format) {
+  if (format == LOOM_AIE2_BUNDLE_FORMAT_ID_INVALID ||
+      format >= IREE_ARRAYSIZE(kLoomAie2BundleLayouts)) {
+    return NULL;
+  }
+  return &kLoomAie2BundleLayouts[format];
+}
+
+static iree_string_view_t loom_aie2_encoding_instruction_form_name(
+    const loom_aie2_instruction_form_t* form) {
+  return iree_make_string_view(kLoomAie2InstructionNames + form->name_offset,
+                               form->name_length);
+}
+
+static iree_string_view_t loom_aie2_encoding_bundle_name(
+    const loom_aie2_bundle_layout_t* layout) {
+  return iree_make_string_view(kLoomAie2BundleNames + layout->name_offset,
+                               layout->name_length);
+}
+
+static uint64_t loom_aie2_encoding_low_bit_mask(uint8_t bit_count) {
+  return UINT64_MAX >> (64u - bit_count);
+}
+
+static uint64_t loom_aie2_encoding_scatter_u64(uint64_t container,
+                                               uint8_t mapping_pattern_id,
+                                               uint64_t value) {
+  const loom_aie2_encoding_mapping_pattern_t* pattern =
+      &kLoomAie2EncodingMappingPatterns[mapping_pattern_id];
+  for (uint8_t i = 0; i < pattern->bit_range_count; ++i) {
+    const loom_aie2_encoding_bit_range_t* range =
+        &kLoomAie2EncodingBitRanges[pattern->bit_range_offset + i];
+    const uint64_t low_mask = loom_aie2_encoding_low_bit_mask(range->bit_count);
+    const uint64_t target_mask = low_mask << range->target_bit;
+    const uint64_t range_value = ((value >> range->value_bit) & low_mask)
+                                 << range->target_bit;
+    container = (container & ~target_mask) | range_value;
+  }
+  return container;
+}
+
+static uint64_t loom_aie2_encoding_gather_u64(uint64_t container,
+                                              uint8_t mapping_pattern_id) {
+  const loom_aie2_encoding_mapping_pattern_t* pattern =
+      &kLoomAie2EncodingMappingPatterns[mapping_pattern_id];
+  uint64_t value = 0;
+  for (uint8_t i = 0; i < pattern->bit_range_count; ++i) {
+    const loom_aie2_encoding_bit_range_t* range =
+        &kLoomAie2EncodingBitRanges[pattern->bit_range_offset + i];
+    const uint64_t low_mask = loom_aie2_encoding_low_bit_mask(range->bit_count);
+    const uint64_t range_value = ((container >> range->target_bit) & low_mask)
+                                 << range->value_bit;
+    value |= range_value;
+  }
+  return value;
+}
+
+static const loom_aie2_encoding_field_value_t*
+loom_aie2_encoding_find_field_value(
+    uint8_t field_id, const loom_aie2_encoding_field_value_t* field_values,
+    iree_host_size_t field_value_count) {
+  for (iree_host_size_t i = 0; i < field_value_count; ++i) {
+    if ((uint16_t)field_values[i].field_id == field_id) {
+      return &field_values[i];
+    }
+  }
+  return NULL;
+}
+
+static const loom_aie2_instruction_field_layout_t*
+loom_aie2_encoding_instruction_field(
+    const loom_aie2_instruction_layout_t* layout, uint8_t field_ordinal) {
+  const uint8_t field_layout_id =
+      kLoomAie2InstructionLayoutFieldRefs[layout->field_ref_offset +
+                                          field_ordinal];
+  return &kLoomAie2InstructionFieldLayouts[field_layout_id];
+}
+
+iree_string_view_t loom_aie2_encoding_llvm_aie_source_commit(void) {
+  return kLoomAie2EncodingLlvmAieSourceCommit;
+}
+
+iree_host_size_t loom_aie2_encoding_instruction_count(void) {
+  return IREE_ARRAYSIZE(kLoomAie2InstructionForms) - 1;
+}
+
+iree_host_size_t loom_aie2_encoding_field_count(void) {
+  return IREE_ARRAYSIZE(kLoomAie2EncodingFieldNames) - 1;
+}
+
+iree_host_size_t loom_aie2_encoding_bundle_format_count(void) {
+  return IREE_ARRAYSIZE(kLoomAie2BundleLayouts) - 1;
+}
+
+loom_aie2_instruction_id_t loom_aie2_encoding_find_instruction(
+    iree_string_view_t name) {
+  iree_host_size_t begin = 1;
+  iree_host_size_t end = IREE_ARRAYSIZE(kLoomAie2InstructionForms);
+  while (begin < end) {
+    const iree_host_size_t middle = begin + (end - begin) / 2;
+    const iree_string_view_t middle_name =
+        loom_aie2_encoding_instruction_form_name(
+            &kLoomAie2InstructionForms[middle]);
+    const int comparison = iree_string_view_compare(name, middle_name);
+    if (comparison == 0) {
+      return (loom_aie2_instruction_id_t)middle;
+    }
+    if (comparison < 0) {
+      end = middle;
+    } else {
+      begin = middle + 1;
+    }
+  }
+  return LOOM_AIE2_INSTRUCTION_ID_INVALID;
+}
+
+loom_aie2_encoding_field_id_t loom_aie2_encoding_find_field(
+    iree_string_view_t name) {
+  for (iree_host_size_t i = 1; i < IREE_ARRAYSIZE(kLoomAie2EncodingFieldNames);
+       ++i) {
+    if (iree_string_view_equal(kLoomAie2EncodingFieldNames[i], name)) {
+      return (loom_aie2_encoding_field_id_t)i;
+    }
+  }
+  return LOOM_AIE2_ENCODING_FIELD_ID_INVALID;
+}
+
+loom_aie2_bundle_format_id_t loom_aie2_encoding_find_bundle_format(
+    iree_string_view_t name) {
+  iree_host_size_t begin = 1;
+  iree_host_size_t end = IREE_ARRAYSIZE(kLoomAie2BundleLayouts);
+  while (begin < end) {
+    const iree_host_size_t middle = begin + (end - begin) / 2;
+    const iree_string_view_t middle_name =
+        loom_aie2_encoding_bundle_name(&kLoomAie2BundleLayouts[middle]);
+    const int comparison = iree_string_view_compare(name, middle_name);
+    if (comparison == 0) {
+      return (loom_aie2_bundle_format_id_t)middle;
+    }
+    if (comparison < 0) {
+      end = middle;
+    } else {
+      begin = middle + 1;
+    }
+  }
+  return LOOM_AIE2_BUNDLE_FORMAT_ID_INVALID;
+}
+
+loom_aie2_bundle_format_id_t loom_aie2_encoding_find_bundle_format_for_slots(
+    const loom_aie2_slot_t* slots, iree_host_size_t slot_count) {
+  if (slot_count == 0 ||
+      slot_count > LOOM_AIE2_ENCODING_MAX_BUNDLE_SLOT_COUNT || slots == NULL) {
+    return LOOM_AIE2_BUNDLE_FORMAT_ID_INVALID;
+  }
+  unsigned slot_mask = 0;
+  for (iree_host_size_t i = 0; i < slot_count; ++i) {
+    if (slots[i] <= LOOM_AIE2_SLOT_INVALID ||
+        slots[i] >= LOOM_AIE2_SLOT_COUNT) {
+      return LOOM_AIE2_BUNDLE_FORMAT_ID_INVALID;
+    }
+    const unsigned slot_bit = 1u << (slots[i] - 1);
+    if (slot_mask & slot_bit) {
+      return LOOM_AIE2_BUNDLE_FORMAT_ID_INVALID;
+    }
+    slot_mask |= slot_bit;
+  }
+  return kLoomAie2BundleFormatsByMask[slot_mask];
+}
+
+loom_aie2_bundle_format_id_t loom_aie2_encoding_extend_bundle_format(
+    loom_aie2_bundle_format_id_t format, loom_aie2_slot_t slot) {
+  const unsigned occupied = kLoomAie2BundleLayouts[format].slot_mask;
+  const unsigned slot_bit = 1u << (slot - 1);
+  if (occupied & slot_bit) {
+    return LOOM_AIE2_BUNDLE_FORMAT_ID_INVALID;
+  }
+  return kLoomAie2BundleFormatsByMask[occupied | slot_bit];
+}
+
+iree_string_view_t loom_aie2_encoding_field_name(
+    loom_aie2_encoding_field_id_t field) {
+  if (field == LOOM_AIE2_ENCODING_FIELD_ID_INVALID ||
+      field >= IREE_ARRAYSIZE(kLoomAie2EncodingFieldNames)) {
+    return iree_string_view_empty();
+  }
+  return kLoomAie2EncodingFieldNames[field];
+}
+
+iree_string_view_t loom_aie2_encoding_instruction_name(
+    loom_aie2_instruction_id_t instruction) {
+  const loom_aie2_instruction_form_t* form =
+      loom_aie2_encoding_instruction_form(instruction);
+  return form ? loom_aie2_encoding_instruction_form_name(form)
+              : iree_string_view_empty();
+}
+
+static iree_string_view_t loom_aie2_encoding_diagnostic_field_name(
+    uint8_t field) {
+  iree_string_view_t name =
+      loom_aie2_encoding_field_name((loom_aie2_encoding_field_id_t)field);
+  return name.size ? name : IREE_SV("<invalid>");
+}
+
+bool loom_aie2_encoding_query_instruction_info(
+    loom_aie2_instruction_id_t instruction,
+    loom_aie2_instruction_info_t* out_info) {
+  if (out_info == NULL) {
+    return false;
+  }
+  const loom_aie2_instruction_form_t* form =
+      loom_aie2_encoding_instruction_form(instruction);
+  if (form == NULL) {
+    return false;
+  }
+  const loom_aie2_instruction_layout_t* layout =
+      loom_aie2_encoding_instruction_layout(form);
+  *out_info = (loom_aie2_instruction_info_t){
+      .name = loom_aie2_encoding_instruction_form_name(form),
+      .slot = (loom_aie2_slot_t)layout->slot_id,
+      .bit_count = kLoomAie2SlotBitCounts[layout->slot_id],
+      .field_count = layout->field_count,
+      .delay_slot_count = form->delay_slot_count,
+  };
+  return true;
+}
+
+bool loom_aie2_encoding_query_bundle_format_info(
+    loom_aie2_bundle_format_id_t format,
+    loom_aie2_bundle_format_info_t* out_info) {
+  if (out_info == NULL) {
+    return false;
+  }
+  const loom_aie2_bundle_layout_t* layout =
+      loom_aie2_encoding_bundle_layout(format);
+  if (layout == NULL) {
+    return false;
+  }
+  *out_info = (loom_aie2_bundle_format_info_t){
+      .name = loom_aie2_encoding_bundle_name(layout),
+      .bit_count = layout->bit_count,
+      .slot_count = layout->field_count,
+  };
+  return true;
+}
+
+iree_host_size_t loom_aie2_encoding_query_bundle_format_slots(
+    loom_aie2_bundle_format_id_t format, iree_host_size_t slot_capacity,
+    loom_aie2_slot_t* out_slots) {
+  if (format == LOOM_AIE2_BUNDLE_FORMAT_ID_INVALID ||
+      format >= IREE_ARRAYSIZE(kLoomAie2BundleLayouts)) {
+    return 0;
+  }
+  const loom_aie2_bundle_layout_t* layout = &kLoomAie2BundleLayouts[format];
+  const iree_host_size_t copied_count =
+      iree_min(slot_capacity, (iree_host_size_t)layout->field_count);
+  if (out_slots != NULL) {
+    for (iree_host_size_t i = 0; i < copied_count; ++i) {
+      out_slots[i] =
+          (loom_aie2_slot_t)kLoomAie2BundleFields[layout->field_offset + i]
+              .slot_id;
+    }
+  }
+  return layout->field_count;
+}
+
+iree_status_t loom_aie2_encoding_pack_instruction(
+    loom_aie2_instruction_id_t instruction,
+    const loom_aie2_encoding_field_value_t* field_values,
+    iree_host_size_t field_value_count, uint64_t* out_value) {
+  if (out_value == NULL || (field_value_count != 0 && field_values == NULL)) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "AIE2 instruction encoding requires valid field and output storage");
+  }
+  *out_value = 0;
+  const loom_aie2_instruction_form_t* form =
+      loom_aie2_encoding_instruction_form(instruction);
+  if (form == NULL) {
+    return iree_make_status(IREE_STATUS_NOT_FOUND,
+                            "unknown AIE2 instruction id %d", instruction);
+  }
+  const loom_aie2_instruction_layout_t* layout =
+      loom_aie2_encoding_instruction_layout(form);
+  const iree_string_view_t instruction_name =
+      loom_aie2_encoding_instruction_form_name(form);
+
+  for (iree_host_size_t i = 0; i < field_value_count; ++i) {
+    bool expected_field = false;
+    for (uint8_t j = 0; j < layout->field_count; ++j) {
+      const loom_aie2_instruction_field_layout_t* field =
+          loom_aie2_encoding_instruction_field(layout, j);
+      expected_field |= field->field_id == (uint16_t)field_values[i].field_id;
+    }
+    if (!expected_field) {
+      const iree_string_view_t field_name =
+          loom_aie2_encoding_diagnostic_field_name(
+              (uint8_t)field_values[i].field_id);
+      return iree_make_status(
+          IREE_STATUS_INVALID_ARGUMENT,
+          "AIE2 instruction %.*s does not encode field %.*s",
+          (int)instruction_name.size, instruction_name.data,
+          (int)field_name.size, field_name.data);
+    }
+    for (iree_host_size_t j = 0; j < i; ++j) {
+      if (field_values[j].field_id == field_values[i].field_id) {
+        const iree_string_view_t field_name =
+            loom_aie2_encoding_diagnostic_field_name(
+                (uint8_t)field_values[i].field_id);
+        return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                "AIE2 instruction %.*s repeats field %.*s",
+                                (int)instruction_name.size,
+                                instruction_name.data, (int)field_name.size,
+                                field_name.data);
+      }
+    }
+  }
+
+  uint64_t encoded_value = kLoomAie2InstructionFixedValues[instruction];
+  for (uint8_t i = 0; i < layout->field_count; ++i) {
+    const loom_aie2_instruction_field_layout_t* field =
+        loom_aie2_encoding_instruction_field(layout, i);
+    const loom_aie2_encoding_field_value_t* field_value =
+        loom_aie2_encoding_find_field_value(field->field_id, field_values,
+                                            field_value_count);
+    if (field_value == NULL) {
+      const iree_string_view_t field_name =
+          loom_aie2_encoding_diagnostic_field_name(field->field_id);
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "AIE2 instruction %.*s is missing field %.*s",
+                              (int)instruction_name.size, instruction_name.data,
+                              (int)field_name.size, field_name.data);
+    }
+    const loom_aie2_encoding_mapping_pattern_t* pattern =
+        &kLoomAie2EncodingMappingPatterns[field->mapping_pattern_id];
+    const uint64_t value_mask =
+        loom_aie2_encoding_low_bit_mask(pattern->value_bit_count);
+    if (field_value->value & ~value_mask) {
+      const iree_string_view_t field_name =
+          loom_aie2_encoding_diagnostic_field_name(field->field_id);
+      return iree_make_status(
+          IREE_STATUS_OUT_OF_RANGE,
+          "AIE2 instruction %.*s field %.*s value 0x%" PRIx64
+          " exceeds mask 0x%" PRIx64,
+          (int)instruction_name.size, instruction_name.data,
+          (int)field_name.size, field_name.data, field_value->value,
+          value_mask);
+    }
+    encoded_value = loom_aie2_encoding_scatter_u64(
+        encoded_value, field->mapping_pattern_id, field_value->value);
+  }
+  *out_value = encoded_value;
+  return iree_ok_status();
+}
+
+loom_aie2_encoded_slot_t loom_aie2_encoding_instruction_base(
+    loom_aie2_instruction_id_t instruction) {
+  const loom_aie2_instruction_form_t* form =
+      &kLoomAie2InstructionForms[instruction];
+  const loom_aie2_instruction_layout_t* layout =
+      loom_aie2_encoding_instruction_layout(form);
+  return (loom_aie2_encoded_slot_t){
+      .slot = (loom_aie2_slot_t)layout->slot_id,
+      .value = kLoomAie2InstructionFixedValues[instruction],
+  };
+}
+
+loom_aie2_encoded_slot_t loom_aie2_encoding_slot_nop(loom_aie2_slot_t slot) {
+  return (loom_aie2_encoded_slot_t){.slot = slot,
+                                    .value = kLoomAie2SlotNops[slot]};
+}
+
+void loom_aie2_encoding_idle_bundle(uint8_t byte_length,
+                                    loom_aie2_decoded_bundle_t* out_bundle) {
+  out_bundle->format = kLoomAie2IdleFormats[byte_length / 2 - 1];
+  const loom_aie2_bundle_layout_t* layout =
+      &kLoomAie2BundleLayouts[out_bundle->format];
+  out_bundle->slot_count = layout->field_count;
+  for (uint8_t i = 0; i < layout->field_count; ++i) {
+    out_bundle->slots[i] = loom_aie2_encoding_slot_nop(
+        (loom_aie2_slot_t)kLoomAie2BundleFields[layout->field_offset + i]
+            .slot_id);
+  }
+}
+
+iree_status_t loom_aie2_encoding_unpack_instruction(
+    loom_aie2_instruction_id_t instruction, uint64_t encoded_value,
+    iree_host_size_t field_value_capacity,
+    loom_aie2_encoding_field_value_t* out_field_values,
+    iree_host_size_t* out_field_value_count) {
+  if (out_field_value_count != NULL) {
+    *out_field_value_count = 0;
+  }
+  const loom_aie2_instruction_form_t* form =
+      loom_aie2_encoding_instruction_form(instruction);
+  if (form == NULL) {
+    return iree_make_status(IREE_STATUS_NOT_FOUND,
+                            "unknown AIE2 instruction id %d", instruction);
+  }
+  const loom_aie2_instruction_layout_t* layout =
+      loom_aie2_encoding_instruction_layout(form);
+  const iree_string_view_t instruction_name =
+      loom_aie2_encoding_instruction_form_name(form);
+  if (out_field_value_count != NULL) {
+    *out_field_value_count = layout->field_count;
+  }
+  if (layout->field_count > field_value_capacity) {
+    return iree_make_status(
+        IREE_STATUS_OUT_OF_RANGE,
+        "AIE2 instruction %.*s needs %u decoded fields; capacity is %" PRIhsz,
+        (int)instruction_name.size, instruction_name.data, layout->field_count,
+        field_value_capacity);
+  }
+  if (layout->field_count != 0 && out_field_values == NULL) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "AIE2 decoded field storage is NULL");
+  }
+  const uint64_t encoding_mask =
+      loom_aie2_encoding_low_bit_mask(kLoomAie2SlotBitCounts[layout->slot_id]);
+  const uint64_t fixed_mask =
+      kLoomAie2InstructionLayoutFixedMasks[form->layout_id];
+  const uint64_t fixed_value = kLoomAie2InstructionFixedValues[instruction];
+  if ((encoded_value & ~encoding_mask) != 0 ||
+      (encoded_value & fixed_mask) != fixed_value) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "encoded value 0x%" PRIx64 " does not match AIE2 instruction %.*s",
+        encoded_value, (int)instruction_name.size, instruction_name.data);
+  }
+
+  for (uint8_t i = 0; i < layout->field_count; ++i) {
+    const loom_aie2_instruction_field_layout_t* field =
+        loom_aie2_encoding_instruction_field(layout, i);
+    const uint64_t value =
+        loom_aie2_encoding_gather_u64(encoded_value, field->mapping_pattern_id);
+    out_field_values[i] = (loom_aie2_encoding_field_value_t){
+        .field_id = (loom_aie2_encoding_field_id_t)field->field_id,
+        .value = value,
+    };
+  }
+  return iree_ok_status();
+}
+
+iree_host_size_t loom_aie2_encoding_query_instruction_candidates(
+    loom_aie2_slot_t slot, uint64_t encoded_value,
+    iree_host_size_t candidate_capacity,
+    loom_aie2_instruction_id_t* out_candidates) {
+  if (slot <= LOOM_AIE2_SLOT_INVALID || slot >= LOOM_AIE2_SLOT_COUNT) {
+    return 0;
+  }
+  const uint8_t slot_bit_count = kLoomAie2SlotBitCounts[slot];
+  const uint64_t slot_mask = loom_aie2_encoding_low_bit_mask(slot_bit_count);
+  if ((encoded_value & ~slot_mask) != 0) {
+    return 0;
+  }
+
+  const loom_aie2_instruction_search_range_t search_range =
+      kLoomAie2InstructionSearchRanges[slot];
+  iree_host_size_t candidate_count = 0;
+  for (uint16_t i = 0; i < search_range.count; ++i) {
+    const loom_aie2_instruction_id_t instruction = (loom_aie2_instruction_id_t)
+        kLoomAie2InstructionSearchOrder[search_range.offset + i];
+    const loom_aie2_instruction_form_t* form =
+        &kLoomAie2InstructionForms[instruction];
+    const uint64_t fixed_mask =
+        kLoomAie2InstructionLayoutFixedMasks[form->layout_id];
+    const uint64_t fixed_value = kLoomAie2InstructionFixedValues[instruction];
+    if ((encoded_value & fixed_mask) != fixed_value) {
+      continue;
+    }
+    if (candidate_count < candidate_capacity && out_candidates != NULL) {
+      out_candidates[candidate_count] = instruction;
+    }
+    ++candidate_count;
+  }
+  return candidate_count;
+}
+
+iree_status_t loom_aie2_encoding_pack_bundle(
+    loom_aie2_bundle_format_id_t format,
+    const loom_aie2_encoded_slot_t* encoded_slots,
+    iree_host_size_t encoded_slot_count,
+    loom_aie2_encoding_packet_t* out_packet) {
+  if (out_packet == NULL ||
+      (encoded_slot_count != 0 && encoded_slots == NULL)) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "AIE2 bundle encoding requires valid slot and output storage");
+  }
+  *out_packet = (loom_aie2_encoding_packet_t){0};
+  const loom_aie2_bundle_layout_t* layout =
+      loom_aie2_encoding_bundle_layout(format);
+  if (layout == NULL) {
+    return iree_make_status(IREE_STATUS_NOT_FOUND,
+                            "unknown AIE2 bundle format id %d", format);
+  }
+  const iree_string_view_t bundle_name = loom_aie2_encoding_bundle_name(layout);
+
+  if (encoded_slot_count != layout->field_count) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "AIE2 bundle %.*s requires %u slots, got %" PRIhsz,
+                            (int)bundle_name.size, bundle_name.data,
+                            layout->field_count, encoded_slot_count);
+  }
+  uint64_t slot_values[LOOM_AIE2_SLOT_COUNT];
+  unsigned remaining = layout->slot_mask;
+  for (iree_host_size_t i = 0; i < encoded_slot_count; ++i) {
+    const loom_aie2_slot_t slot = encoded_slots[i].slot;
+    if (slot <= LOOM_AIE2_SLOT_INVALID || slot >= LOOM_AIE2_SLOT_COUNT ||
+        !(layout->slot_mask & (1u << (slot - 1)))) {
+      return iree_make_status(
+          IREE_STATUS_INVALID_ARGUMENT,
+          "AIE2 bundle %.*s does not contain physical slot %d",
+          (int)bundle_name.size, bundle_name.data, slot);
+    }
+    const unsigned slot_bit = 1u << (slot - 1);
+    if (!(remaining & slot_bit)) {
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "AIE2 bundle %.*s repeats physical slot %d",
+                              (int)bundle_name.size, bundle_name.data, slot);
+    }
+    remaining &= ~slot_bit;
+    const uint64_t value = encoded_slots[i].value;
+    const uint64_t value_mask =
+        loom_aie2_encoding_low_bit_mask(kLoomAie2SlotBitCounts[slot]);
+    if (value & ~value_mask) {
+      return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                              "AIE2 bundle %.*s slot %d value 0x%" PRIx64
+                              " exceeds mask 0x%" PRIx64,
+                              (int)bundle_name.size, bundle_name.data, slot,
+                              value, value_mask);
+    }
+    slot_values[slot] = value;
+  }
+  loom_aie2_encoding_pack_verified_bundle(format, slot_values, out_packet);
+  return iree_ok_status();
+}
+
+void loom_aie2_encoding_pack_verified_bundle(
+    loom_aie2_bundle_format_id_t format, const uint64_t* slot_values,
+    loom_aie2_encoding_packet_t* out_packet) {
+  const loom_aie2_bundle_layout_t* layout = &kLoomAie2BundleLayouts[format];
+  out_packet->data_length = layout->bit_count / 8;
+  loom_aie_bundle_pack(layout->fixed_value, sizeof(layout->fixed_value),
+                       kLoomAie2BundleFields + layout->field_offset,
+                       layout->field_count, slot_values, out_packet->data);
+}
+
+static bool loom_aie2_encoding_bundle_layout_matches(
+    const loom_aie2_bundle_layout_t* layout, iree_const_byte_span_t packet) {
+  const iree_host_size_t packet_length = layout->bit_count / 8u;
+  if (packet_length > packet.data_length) {
+    return false;
+  }
+  for (iree_host_size_t i = 0; i < packet_length; ++i) {
+    if ((packet.data[i] & layout->fixed_mask[i]) != layout->fixed_value[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+static void loom_aie2_encoding_decode_bundle_layout(
+    const loom_aie2_bundle_layout_t* layout,
+    loom_aie2_bundle_format_id_t format, const uint8_t* packet_data,
+    loom_aie2_decoded_bundle_t* out_bundle) {
+  *out_bundle = (loom_aie2_decoded_bundle_t){
+      .format = format,
+      .slot_count = layout->field_count,
+  };
+  uint8_t short_packet[sizeof(uint64_t)] = {0};
+  if (layout->bit_count < 64) {
+    memcpy(short_packet, packet_data, layout->bit_count / 8);
+    packet_data = short_packet;
+  }
+  for (uint8_t i = 0; i < layout->field_count; ++i) {
+    const loom_aie_bundle_field_t field =
+        kLoomAie2BundleFields[layout->field_offset + i];
+    out_bundle->slots[i] = (loom_aie2_encoded_slot_t){
+        .slot = (loom_aie2_slot_t)field.slot_id,
+        .value = loom_aie_bundle_read_field(
+            packet_data, field, kLoomAie2SlotBitCounts[field.slot_id]),
+    };
+  }
+}
+
+iree_status_t loom_aie2_encoding_decode_bundle(
+    iree_const_byte_span_t packet, loom_aie2_decoded_bundle_t* out_bundle) {
+  if (out_bundle == NULL || packet.data == NULL || packet.data_length == 0 ||
+      packet.data_length > LOOM_AIE2_ENCODING_MAX_PACKET_SIZE) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "AIE2 bundle decode requires 1-16 input bytes and "
+                            "valid output storage");
+  }
+  *out_bundle = (loom_aie2_decoded_bundle_t){0};
+  for (iree_host_size_t format = 1;
+       format < IREE_ARRAYSIZE(kLoomAie2BundleLayouts); ++format) {
+    const loom_aie2_bundle_layout_t* layout = &kLoomAie2BundleLayouts[format];
+    if (layout->bit_count / 8u != packet.data_length ||
+        !loom_aie2_encoding_bundle_layout_matches(layout, packet)) {
+      continue;
+    }
+    loom_aie2_encoding_decode_bundle_layout(
+        layout, (loom_aie2_bundle_format_id_t)format, packet.data, out_bundle);
+    return iree_ok_status();
+  }
+  return iree_make_status(IREE_STATUS_NOT_FOUND,
+                          "no AIE2 bundle format matches %" PRIhsz " bytes",
+                          packet.data_length);
+}
+
+iree_status_t loom_aie2_encoding_decode_bundle_prefix(
+    iree_const_byte_span_t packet, loom_aie2_decoded_bundle_t* out_bundle,
+    iree_host_size_t* out_packet_length) {
+  if (out_bundle == NULL || out_packet_length == NULL || packet.data == NULL ||
+      packet.data_length == 0 ||
+      packet.data_length > LOOM_AIE2_ENCODING_MAX_PACKET_SIZE) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "AIE2 bundle prefix decode requires 1-16 input bytes and valid "
+        "output storage");
+  }
+  *out_bundle = (loom_aie2_decoded_bundle_t){0};
+  *out_packet_length = 0;
+  for (iree_host_size_t format = 1;
+       format < IREE_ARRAYSIZE(kLoomAie2BundleLayouts); ++format) {
+    const loom_aie2_bundle_layout_t* layout = &kLoomAie2BundleLayouts[format];
+    if (!loom_aie2_encoding_bundle_layout_matches(layout, packet)) {
+      continue;
+    }
+    loom_aie2_encoding_decode_bundle_layout(
+        layout, (loom_aie2_bundle_format_id_t)format, packet.data, out_bundle);
+    *out_packet_length = layout->bit_count / 8u;
+    return iree_ok_status();
+  }
+  return iree_make_status(IREE_STATUS_NOT_FOUND,
+                          "no AIE2 bundle format matches a %" PRIhsz
+                          "-byte prefix",
+                          packet.data_length);
+}
