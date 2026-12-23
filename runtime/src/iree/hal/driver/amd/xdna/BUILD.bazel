@@ -382,6 +382,22 @@ iree_runtime_cc_library(
 )
 
 iree_runtime_cc_test(
+    name = "aie2_transaction_test",
+    srcs = ["aie2_transaction_test.cc"],
+    target_compatible_with = NATIVE_QUEUE_TEST_PLATFORMS,
+    deps = [
+        ":memory",
+        ":queue",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/hal",
+        "//runtime/src/iree/hal/driver/amd/xdna/image/testing:aie2_transaction_fixture",
+        "//runtime/src/iree/hal/driver/amd/xdna/testing:queue_test_util",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
+iree_runtime_cc_test(
     name = "queue_test",
     srcs = [
         "queue_test.cc",

@@ -1,0 +1,687 @@
+// Copyright 2026 The IREE Authors
+//
+// Licensed under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+#include "loom/target/arch/amd/xdna/aie2/machine/machine.h"
+
+#include <inttypes.h>
+
+#include "iree/base/internal/math.h"
+#include "loom/target/arch/amd/xdna/aie2/encoding/encoding.h"
+
+// One physical register and its slices in the atomic-unit and subregister
+// tables.
+typedef struct loom_aie2_physical_register_t {
+  // Byte offset of the stable target name in the machine string table.
+  uint16_t name_offset;
+  // Byte offset of the native assembly spelling in the string table.
+  uint16_t assembly_name_offset;
+  // First occupied atomic-unit row.
+  uint16_t atomic_unit_start;
+  // First named subregister row.
+  uint16_t subregister_start;
+  // Number of occupied atomic-unit rows.
+  uint8_t atomic_unit_count;
+  // Number of named subregister rows.
+  uint8_t subregister_count;
+} loom_aie2_physical_register_t;
+
+// One physical subregister and its named projection index.
+typedef struct loom_aie2_subregister_t {
+  // Descriptor-set physical-register ID of the projected register.
+  uint16_t register_id;
+  // Byte offset of the stable subregister-index name.
+  uint16_t index_name_offset;
+} loom_aie2_subregister_t;
+
+// One deduplicated register and spill layout.
+typedef struct loom_aie2_register_layout_t {
+  // In-register value width in bits.
+  uint16_t register_size_bits;
+  // Required register alignment in bits.
+  uint16_t alignment_bits;
+  // Spill-slot width in bits.
+  uint16_t spill_size_bits;
+  // Required spill-slot alignment in bits.
+  uint16_t spill_alignment_bits;
+} loom_aie2_register_layout_t;
+
+// One deduplicated machine value-type sequence.
+typedef struct loom_aie2_value_type_group_t {
+  // First stable value-type name offset.
+  uint16_t value_type_start;
+  // Number of accepted value-type names.
+  uint8_t value_type_count;
+  // Reserved for future group properties.
+  uint8_t reserved;
+} loom_aie2_value_type_group_t;
+
+// One ordered physical-register color domain.
+typedef struct loom_aie2_register_class_t {
+  // Byte offset of the stable class name.
+  uint16_t name_offset;
+  // First physical-register candidate row.
+  uint16_t candidate_start;
+  // Deduplicated register and spill layout ID.
+  uint8_t layout_id;
+  // Deduplicated accepted value-type group ID.
+  uint8_t value_type_group_id;
+  // Number of ordered physical-register candidates.
+  uint8_t candidate_count;
+  // Allocation, scheduling, and pressure policy bits.
+  uint8_t flags;
+} loom_aie2_register_class_t;
+
+// One named register adapter selecting a complete encoding map.
+typedef struct loom_aie2_register_adapter_t {
+  // Byte offset of the stable adapter name.
+  uint16_t name_offset;
+  // Register class defining the mapped physical-register domain.
+  uint16_t register_class_id;
+  // Deduplicated effective architectural encoding-map ID.
+  uint8_t encoding_map_id;
+  // Reserved for future adapter properties.
+  uint8_t reserved;
+} loom_aie2_register_adapter_t;
+
+// One scaled immediate domain.
+typedef struct loom_aie2_immediate_t {
+  // Required semantic value granularity.
+  uint32_t step;
+  // Byte offset of the stable immediate-domain name.
+  uint16_t name_offset;
+  // Semantic width including fixed and implicit bits.
+  uint8_t semantic_width_bits;
+  // Width physically carried by the instruction field.
+  uint8_t encoded_width_bits;
+  // Signed, negative-only, and symbol-reference behavior.
+  uint8_t flags;
+  // Reserved for future immediate-domain properties.
+  uint8_t reserved[3];
+} loom_aie2_immediate_t;
+
+// One deduplicated explicit operand sequence, with definitions first.
+typedef struct loom_aie2_operand_list_t {
+  // First explicit machine-operand row.
+  uint16_t operand_start;
+  // Number of explicit definition operands.
+  uint8_t output_count;
+  // Number of explicit use operands.
+  uint8_t input_count;
+} loom_aie2_operand_list_t;
+
+// One explicit operand. The upper two type bits carry the operand kind.
+typedef struct loom_aie2_machine_operand_t {
+  // Byte offset of the stable operand field name.
+  uint16_t name_offset;
+  // Low 14 bits select a type; high two bits select its domain.
+  uint16_t type_and_kind;
+} loom_aie2_machine_operand_t;
+
+// One deduplicated list of physical-register IDs.
+typedef struct loom_aie2_register_list_t {
+  // First physical-register ID row.
+  uint16_t register_start;
+  // Number of physical-register IDs.
+  uint8_t register_count;
+  // Reserved for future list properties.
+  uint8_t reserved;
+} loom_aie2_register_list_t;
+
+// One definition/use equality constraint encoded as operand ordinals.
+typedef struct loom_aie2_machine_tie_t {
+  // Explicit definition operand ordinal.
+  uint8_t definition_ordinal;
+  // Explicit use operand ordinal.
+  uint8_t use_ordinal;
+} loom_aie2_machine_tie_t;
+
+// One deduplicated tie sequence.
+typedef struct loom_aie2_tie_list_t {
+  // First definition/use tie row.
+  uint16_t tie_start;
+  // Number of definition/use ties.
+  uint8_t tie_count;
+  // Reserved for future list properties.
+  uint8_t reserved;
+} loom_aie2_tie_list_t;
+
+// One concrete physical instruction form.
+typedef struct loom_aie2_machine_form_t {
+  // Byte offset of the native assembly template.
+  uint16_t assembly_offset;
+  // Deduplicated explicit operand-list ID.
+  uint16_t operand_list_id;
+  // Machine selection and side-effect properties.
+  uint16_t property_flags;
+  // Deduplicated implicit-definition register-list ID.
+  uint8_t implicit_def_list_id;
+  // Deduplicated implicit-use register-list ID.
+  uint8_t implicit_use_list_id;
+  // Deduplicated explicit definition/use tie-list ID.
+  uint8_t tie_list_id;
+  // Normalized physical control-flow behavior.
+  uint8_t control_flow_kind;
+} loom_aie2_machine_form_t;
+
+#include "loom/target/arch/amd/xdna/aie2/machine/machine_tables.inl"
+
+static_assert(sizeof(loom_aie2_physical_register_t) == 10,
+              "AIE2 physical registers must remain compact");
+static_assert(sizeof(loom_aie2_subregister_t) == 4,
+              "AIE2 subregisters must remain compact");
+static_assert(sizeof(loom_aie2_register_layout_t) == 8,
+              "AIE2 register layouts must remain compact");
+static_assert(sizeof(loom_aie2_register_class_t) == 8,
+              "AIE2 register classes must remain compact");
+static_assert(sizeof(loom_aie2_register_adapter_t) == 6,
+              "AIE2 register adapters must remain compact");
+static_assert(sizeof(loom_aie2_immediate_t) == 12,
+              "AIE2 immediate domains must remain compact");
+static_assert(sizeof(loom_aie2_machine_operand_t) == 4,
+              "AIE2 machine operands must remain compact");
+static_assert(sizeof(loom_aie2_machine_form_t) == 10,
+              "AIE2 machine forms must remain compact");
+static_assert(
+    sizeof(kLoomAie2MachineStrings) + sizeof(kLoomAie2AtomicUnitNameOffsets) +
+            sizeof(kLoomAie2PhysicalRegisters) +
+            sizeof(kLoomAie2PhysicalRegisterAtomicUnits) +
+            sizeof(kLoomAie2Subregisters) + sizeof(kLoomAie2RegisterLayouts) +
+            sizeof(kLoomAie2ValueTypeGroups) +
+            sizeof(kLoomAie2ValueTypeNameOffsets) +
+            sizeof(kLoomAie2RegisterClasses) +
+            sizeof(kLoomAie2RegisterClassCandidates) +
+            sizeof(kLoomAie2RegisterEncodingBases) +
+            sizeof(kLoomAie2RegisterEncodingOwners) +
+            sizeof(kLoomAie2RegisterEncodingValues) +
+            sizeof(kLoomAie2RegisterAdapters) + sizeof(kLoomAie2Immediates) +
+            sizeof(kLoomAie2OperandLists) + sizeof(kLoomAie2MachineOperands) +
+            sizeof(kLoomAie2RegisterLists) +
+            sizeof(kLoomAie2RegisterListValues) + sizeof(kLoomAie2TieLists) +
+            sizeof(kLoomAie2MachineTies) + sizeof(kLoomAie2MachineForms) <=
+        96 * 1024,
+    "complete AIE2 machine tables must remain within 96 KiB");
+
+static iree_string_view_t loom_aie2_machine_string(uint16_t offset) {
+  return iree_make_cstring_view(kLoomAie2MachineStrings + offset);
+}
+
+static const loom_aie2_physical_register_t* loom_aie2_machine_physical_register(
+    loom_aie2_physical_register_id_t register_id) {
+  if (register_id >= IREE_ARRAYSIZE(kLoomAie2PhysicalRegisters)) {
+    return NULL;
+  }
+  return &kLoomAie2PhysicalRegisters[register_id];
+}
+
+static const loom_aie2_register_class_t* loom_aie2_machine_register_class(
+    loom_aie2_register_class_id_t register_class_id) {
+  if (register_class_id == LOOM_AIE2_REGISTER_CLASS_ID_INVALID ||
+      register_class_id >= IREE_ARRAYSIZE(kLoomAie2RegisterClasses)) {
+    return NULL;
+  }
+  return &kLoomAie2RegisterClasses[register_class_id];
+}
+
+static const loom_aie2_register_adapter_t* loom_aie2_machine_register_adapter(
+    loom_aie2_register_adapter_id_t adapter_id) {
+  if (adapter_id == LOOM_AIE2_REGISTER_ADAPTER_ID_DIRECT ||
+      adapter_id >= IREE_ARRAYSIZE(kLoomAie2RegisterAdapters)) {
+    return NULL;
+  }
+  return &kLoomAie2RegisterAdapters[adapter_id];
+}
+
+static const loom_aie2_immediate_t* loom_aie2_machine_immediate(
+    loom_aie2_immediate_id_t immediate_id) {
+  if (immediate_id == LOOM_AIE2_IMMEDIATE_ID_INVALID ||
+      immediate_id >= IREE_ARRAYSIZE(kLoomAie2Immediates)) {
+    return NULL;
+  }
+  return &kLoomAie2Immediates[immediate_id];
+}
+
+static const loom_aie2_machine_form_t* loom_aie2_machine_form(
+    loom_aie2_machine_form_id_t form_id) {
+  if (form_id == LOOM_AIE2_MACHINE_FORM_ID_INVALID ||
+      form_id >= IREE_ARRAYSIZE(kLoomAie2MachineForms)) {
+    return NULL;
+  }
+  return &kLoomAie2MachineForms[form_id];
+}
+
+static uint64_t loom_aie2_machine_low_bit_mask(uint8_t bit_count) {
+  return UINT64_MAX >> (64u - bit_count);
+}
+
+static int64_t loom_aie2_machine_sign_extend(uint64_t value,
+                                             uint8_t bit_count) {
+  const uint64_t sign_bit = UINT64_C(1) << (bit_count - 1u);
+  return (int64_t)((value ^ sign_bit) - sign_bit);
+}
+
+iree_host_size_t loom_aie2_machine_atomic_unit_count(void) {
+  return IREE_ARRAYSIZE(kLoomAie2AtomicUnitNameOffsets);
+}
+
+iree_host_size_t loom_aie2_machine_physical_register_count(void) {
+  return IREE_ARRAYSIZE(kLoomAie2PhysicalRegisters);
+}
+
+iree_host_size_t loom_aie2_machine_register_class_count(void) {
+  return IREE_ARRAYSIZE(kLoomAie2RegisterClasses) - 1;
+}
+
+iree_host_size_t loom_aie2_machine_register_adapter_count(void) {
+  return IREE_ARRAYSIZE(kLoomAie2RegisterAdapters) - 1;
+}
+
+iree_host_size_t loom_aie2_machine_immediate_count(void) {
+  return IREE_ARRAYSIZE(kLoomAie2Immediates) - 1;
+}
+
+iree_host_size_t loom_aie2_machine_form_count(void) {
+  return IREE_ARRAYSIZE(kLoomAie2MachineForms) - 1;
+}
+
+iree_string_view_t loom_aie2_machine_atomic_unit_name(
+    loom_aie2_atomic_unit_id_t atomic_unit) {
+  if (atomic_unit >= IREE_ARRAYSIZE(kLoomAie2AtomicUnitNameOffsets)) {
+    return iree_string_view_empty();
+  }
+  return loom_aie2_machine_string(kLoomAie2AtomicUnitNameOffsets[atomic_unit]);
+}
+
+loom_aie2_physical_register_id_t loom_aie2_machine_find_physical_register(
+    iree_string_view_t name) {
+  for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(kLoomAie2PhysicalRegisters);
+       ++i) {
+    if (iree_string_view_equal(
+            name, loom_aie2_machine_string(
+                      kLoomAie2PhysicalRegisters[i].name_offset))) {
+      return (loom_aie2_physical_register_id_t)i;
+    }
+  }
+  return LOOM_AIE2_PHYSICAL_REGISTER_ID_INVALID;
+}
+
+loom_aie2_register_class_id_t loom_aie2_machine_find_register_class(
+    iree_string_view_t name) {
+  for (iree_host_size_t i = 1; i < IREE_ARRAYSIZE(kLoomAie2RegisterClasses);
+       ++i) {
+    if (iree_string_view_equal(name,
+                               loom_aie2_machine_string(
+                                   kLoomAie2RegisterClasses[i].name_offset))) {
+      return (loom_aie2_register_class_id_t)i;
+    }
+  }
+  return LOOM_AIE2_REGISTER_CLASS_ID_INVALID;
+}
+
+loom_aie2_register_adapter_id_t loom_aie2_machine_find_register_adapter(
+    iree_string_view_t name) {
+  for (iree_host_size_t i = 1; i < IREE_ARRAYSIZE(kLoomAie2RegisterAdapters);
+       ++i) {
+    if (iree_string_view_equal(name,
+                               loom_aie2_machine_string(
+                                   kLoomAie2RegisterAdapters[i].name_offset))) {
+      return (loom_aie2_register_adapter_id_t)i;
+    }
+  }
+  return LOOM_AIE2_REGISTER_ADAPTER_ID_INVALID;
+}
+
+loom_aie2_immediate_id_t loom_aie2_machine_find_immediate(
+    iree_string_view_t name) {
+  for (iree_host_size_t i = 1; i < IREE_ARRAYSIZE(kLoomAie2Immediates); ++i) {
+    if (iree_string_view_equal(name, loom_aie2_machine_string(
+                                         kLoomAie2Immediates[i].name_offset))) {
+      return (loom_aie2_immediate_id_t)i;
+    }
+  }
+  return LOOM_AIE2_IMMEDIATE_ID_INVALID;
+}
+
+loom_aie2_machine_form_id_t loom_aie2_machine_find_form(
+    iree_string_view_t name) {
+  return (loom_aie2_machine_form_id_t)loom_aie2_encoding_find_instruction(name);
+}
+
+bool loom_aie2_machine_query_physical_register(
+    loom_aie2_physical_register_id_t register_id,
+    loom_aie2_physical_register_info_t* out_info) {
+  const loom_aie2_physical_register_t* register_row =
+      loom_aie2_machine_physical_register(register_id);
+  if (!register_row || !out_info) {
+    return false;
+  }
+  *out_info = (loom_aie2_physical_register_info_t){
+      .name = loom_aie2_machine_string(register_row->name_offset),
+      .assembly_name =
+          loom_aie2_machine_string(register_row->assembly_name_offset),
+      .hardware_encoding = kLoomAie2RegisterEncodingValues[register_id],
+      .atomic_unit_count = register_row->atomic_unit_count,
+      .subregister_count = register_row->subregister_count,
+  };
+  return true;
+}
+
+loom_aie2_atomic_unit_id_t loom_aie2_machine_physical_register_atomic_unit(
+    loom_aie2_physical_register_id_t register_id, uint8_t ordinal) {
+  const loom_aie2_physical_register_t* register_row =
+      loom_aie2_machine_physical_register(register_id);
+  if (!register_row || ordinal >= register_row->atomic_unit_count) {
+    return LOOM_AIE2_ATOMIC_UNIT_ID_INVALID;
+  }
+  return kLoomAie2PhysicalRegisterAtomicUnits[register_row->atomic_unit_start +
+                                              ordinal];
+}
+
+bool loom_aie2_machine_query_subregister(
+    loom_aie2_physical_register_id_t register_id, uint8_t ordinal,
+    loom_aie2_subregister_info_t* out_info) {
+  const loom_aie2_physical_register_t* register_row =
+      loom_aie2_machine_physical_register(register_id);
+  if (!register_row || ordinal >= register_row->subregister_count ||
+      !out_info) {
+    return false;
+  }
+  const loom_aie2_subregister_t* subregister =
+      &kLoomAie2Subregisters[register_row->subregister_start + ordinal];
+  *out_info = (loom_aie2_subregister_info_t){
+      .register_id = subregister->register_id,
+      .index_name = loom_aie2_machine_string(subregister->index_name_offset),
+  };
+  return true;
+}
+
+bool loom_aie2_machine_query_register_class(
+    loom_aie2_register_class_id_t register_class_id,
+    loom_aie2_register_class_info_t* out_info) {
+  const loom_aie2_register_class_t* register_class =
+      loom_aie2_machine_register_class(register_class_id);
+  if (!register_class || !out_info) {
+    return false;
+  }
+  const loom_aie2_register_layout_t* layout =
+      &kLoomAie2RegisterLayouts[register_class->layout_id];
+  const loom_aie2_value_type_group_t* value_types =
+      &kLoomAie2ValueTypeGroups[register_class->value_type_group_id];
+  *out_info = (loom_aie2_register_class_info_t){
+      .name = loom_aie2_machine_string(register_class->name_offset),
+      .register_size_bits = layout->register_size_bits,
+      .alignment_bits = layout->alignment_bits,
+      .spill_size_bits = layout->spill_size_bits,
+      .spill_alignment_bits = layout->spill_alignment_bits,
+      .flags = register_class->flags,
+      .candidate_count = register_class->candidate_count,
+      .value_type_count = value_types->value_type_count,
+  };
+  return true;
+}
+
+loom_aie2_physical_register_id_t loom_aie2_machine_register_class_candidate(
+    loom_aie2_register_class_id_t register_class_id, uint8_t ordinal) {
+  const loom_aie2_register_class_t* register_class =
+      loom_aie2_machine_register_class(register_class_id);
+  if (!register_class || ordinal >= register_class->candidate_count) {
+    return LOOM_AIE2_PHYSICAL_REGISTER_ID_INVALID;
+  }
+  return kLoomAie2RegisterClassCandidates[register_class->candidate_start +
+                                          ordinal];
+}
+
+iree_string_view_t loom_aie2_machine_register_class_value_type(
+    loom_aie2_register_class_id_t register_class_id, uint8_t ordinal) {
+  const loom_aie2_register_class_t* register_class =
+      loom_aie2_machine_register_class(register_class_id);
+  if (!register_class) {
+    return iree_string_view_empty();
+  }
+  const loom_aie2_value_type_group_t* value_types =
+      &kLoomAie2ValueTypeGroups[register_class->value_type_group_id];
+  if (ordinal >= value_types->value_type_count) {
+    return iree_string_view_empty();
+  }
+  return loom_aie2_machine_string(
+      kLoomAie2ValueTypeNameOffsets[value_types->value_type_start + ordinal]);
+}
+
+bool loom_aie2_machine_query_register_adapter(
+    loom_aie2_register_adapter_id_t adapter_id,
+    loom_aie2_register_adapter_info_t* out_info) {
+  const loom_aie2_register_adapter_t* adapter =
+      loom_aie2_machine_register_adapter(adapter_id);
+  if (!adapter || !out_info) {
+    return false;
+  }
+  *out_info = (loom_aie2_register_adapter_info_t){
+      .name = loom_aie2_machine_string(adapter->name_offset),
+      .register_class_id = adapter->register_class_id,
+  };
+  return true;
+}
+
+bool loom_aie2_machine_encode_register(
+    loom_aie2_register_adapter_id_t adapter_id,
+    loom_aie2_physical_register_id_t register_id, uint16_t* out_value) {
+  if (register_id >= IREE_ARRAYSIZE(kLoomAie2PhysicalRegisters) ||
+      adapter_id >= IREE_ARRAYSIZE(kLoomAie2RegisterAdapters) || !out_value) {
+    return false;
+  }
+  // Adapter zero selects the dense direct encodings. Sparse adapters may
+  // share their base if their legal physical register sets are disjoint.
+  const uint8_t map_id = kLoomAie2RegisterAdapters[adapter_id].encoding_map_id;
+  const uint32_t index = kLoomAie2RegisterEncodingBases[map_id] + register_id;
+  if (index >= IREE_ARRAYSIZE(kLoomAie2RegisterEncodingOwners) ||
+      kLoomAie2RegisterEncodingOwners[index] != map_id) {
+    return false;
+  }
+  *out_value = kLoomAie2RegisterEncodingValues[index];
+  return true;
+}
+
+uint16_t loom_aie2_machine_encode_allocated_register(
+    uint16_t encoding_base, loom_aie2_physical_register_id_t register_id) {
+  return kLoomAie2RegisterEncodingValues[encoding_base + register_id];
+}
+
+bool loom_aie2_machine_query_immediate(loom_aie2_immediate_id_t immediate_id,
+                                       loom_aie2_immediate_info_t* out_info) {
+  const loom_aie2_immediate_t* immediate =
+      loom_aie2_machine_immediate(immediate_id);
+  if (!immediate || !out_info) {
+    return false;
+  }
+  *out_info = (loom_aie2_immediate_info_t){
+      .name = loom_aie2_machine_string(immediate->name_offset),
+      .semantic_width_bits = immediate->semantic_width_bits,
+      .encoded_width_bits = immediate->encoded_width_bits,
+      .step = immediate->step,
+      .flags = immediate->flags,
+  };
+  return true;
+}
+
+iree_status_t loom_aie2_machine_encode_immediate(
+    loom_aie2_immediate_id_t immediate_id, int64_t value,
+    uint64_t* out_encoded_value) {
+  const loom_aie2_immediate_t* immediate =
+      loom_aie2_machine_immediate(immediate_id);
+  if (!immediate || !out_encoded_value) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "invalid AIE2 immediate encoding request");
+  }
+  if (value % immediate->step != 0) {
+    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                            "AIE2 immediate is not aligned to its step");
+  }
+  const uint8_t fixed_zero_bits =
+      (uint8_t)iree_math_count_trailing_zeros_u32(immediate->step);
+  int64_t minimum = 0;
+  int64_t maximum = 0;
+  if (iree_any_bit_set(immediate->flags, LOOM_AIE2_IMMEDIATE_FLAG_NEGATIVE)) {
+    minimum =
+        -(INT64_C(1) << (immediate->encoded_width_bits + fixed_zero_bits));
+    maximum = -(int64_t)immediate->step;
+  } else if (iree_any_bit_set(immediate->flags,
+                              LOOM_AIE2_IMMEDIATE_FLAG_SIGNED)) {
+    const uint8_t value_bits = immediate->encoded_width_bits + fixed_zero_bits;
+    minimum = -(INT64_C(1) << (value_bits - 1u));
+    maximum = (INT64_C(1) << (value_bits - 1u)) - immediate->step;
+  } else {
+    minimum = 0;
+    maximum =
+        (INT64_C(1) << (immediate->encoded_width_bits + fixed_zero_bits)) -
+        immediate->step;
+  }
+  if (value < minimum || value > maximum) {
+    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                            "AIE2 immediate is outside its encoded domain");
+  }
+  *out_encoded_value =
+      ((uint64_t)value >> fixed_zero_bits) &
+      loom_aie2_machine_low_bit_mask(immediate->encoded_width_bits);
+  return iree_ok_status();
+}
+
+iree_status_t loom_aie2_machine_decode_immediate(
+    loom_aie2_immediate_id_t immediate_id, uint64_t encoded_value,
+    int64_t* out_value) {
+  const loom_aie2_immediate_t* immediate =
+      loom_aie2_machine_immediate(immediate_id);
+  if (!immediate || !out_value) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "invalid AIE2 immediate decoding request");
+  }
+  const uint64_t encoded_mask =
+      loom_aie2_machine_low_bit_mask(immediate->encoded_width_bits);
+  if (encoded_value > encoded_mask) {
+    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                            "encoded AIE2 immediate exceeds its field width");
+  }
+  int64_t scaled_value = 0;
+  if (iree_any_bit_set(immediate->flags, LOOM_AIE2_IMMEDIATE_FLAG_NEGATIVE)) {
+    scaled_value = loom_aie2_machine_sign_extend(
+        encoded_value | (UINT64_C(1) << immediate->encoded_width_bits),
+        immediate->encoded_width_bits + 1u);
+  } else if (iree_any_bit_set(immediate->flags,
+                              LOOM_AIE2_IMMEDIATE_FLAG_SIGNED)) {
+    scaled_value = loom_aie2_machine_sign_extend(encoded_value,
+                                                 immediate->encoded_width_bits);
+  } else {
+    scaled_value = (int64_t)encoded_value;
+  }
+  *out_value = scaled_value * immediate->step;
+  return iree_ok_status();
+}
+
+bool loom_aie2_machine_query_form(loom_aie2_machine_form_id_t form_id,
+                                  loom_aie2_machine_form_info_t* out_info) {
+  if (!out_info) {
+    return false;
+  }
+  const iree_string_view_t name =
+      loom_aie2_encoding_instruction_name((loom_aie2_instruction_id_t)form_id);
+  if (iree_string_view_is_empty(name)) {
+    return false;
+  }
+  // Generated table validation keeps machine-form and encoding IDs aligned.
+  const loom_aie2_machine_form_t* form = &kLoomAie2MachineForms[form_id];
+  const loom_aie2_operand_list_t* operands =
+      &kLoomAie2OperandLists[form->operand_list_id];
+  const loom_aie2_register_list_t* implicit_defs =
+      &kLoomAie2RegisterLists[form->implicit_def_list_id];
+  const loom_aie2_register_list_t* implicit_uses =
+      &kLoomAie2RegisterLists[form->implicit_use_list_id];
+  const loom_aie2_tie_list_t* ties = &kLoomAie2TieLists[form->tie_list_id];
+  *out_info = (loom_aie2_machine_form_info_t){
+      .name = name,
+      .assembly = loom_aie2_machine_string(form->assembly_offset),
+      .property_flags = form->property_flags,
+      .control_flow_kind =
+          (loom_aie2_control_flow_kind_t)form->control_flow_kind,
+      .output_count = operands->output_count,
+      .input_count = operands->input_count,
+      .implicit_def_count = implicit_defs->register_count,
+      .implicit_use_count = implicit_uses->register_count,
+      .tie_count = ties->tie_count,
+  };
+  return true;
+}
+
+bool loom_aie2_machine_query_form_operand(
+    loom_aie2_machine_form_id_t form_id, uint8_t ordinal,
+    loom_aie2_machine_operand_info_t* out_info) {
+  const loom_aie2_machine_form_t* form = loom_aie2_machine_form(form_id);
+  if (!form || !out_info) {
+    return false;
+  }
+  const loom_aie2_operand_list_t* operand_list =
+      &kLoomAie2OperandLists[form->operand_list_id];
+  if (ordinal >= operand_list->output_count + operand_list->input_count) {
+    return false;
+  }
+  const loom_aie2_machine_operand_t* operand =
+      &kLoomAie2MachineOperands[operand_list->operand_start + ordinal];
+  *out_info = (loom_aie2_machine_operand_info_t){
+      .name = loom_aie2_machine_string(operand->name_offset),
+      .type_id = operand->type_and_kind & 0x3FFFu,
+      .kind = (loom_aie2_machine_operand_kind_t)(operand->type_and_kind >> 14),
+  };
+  return true;
+}
+
+static loom_aie2_physical_register_id_t loom_aie2_machine_form_register(
+    loom_aie2_machine_form_id_t form_id, uint8_t list_id, uint8_t ordinal) {
+  if (!loom_aie2_machine_form(form_id)) {
+    return LOOM_AIE2_PHYSICAL_REGISTER_ID_INVALID;
+  }
+  const loom_aie2_register_list_t* list = &kLoomAie2RegisterLists[list_id];
+  if (ordinal >= list->register_count) {
+    return LOOM_AIE2_PHYSICAL_REGISTER_ID_INVALID;
+  }
+  return kLoomAie2RegisterListValues[list->register_start + ordinal];
+}
+
+loom_aie2_physical_register_id_t loom_aie2_machine_form_implicit_def(
+    loom_aie2_machine_form_id_t form_id, uint8_t ordinal) {
+  const loom_aie2_machine_form_t* form = loom_aie2_machine_form(form_id);
+  if (!form) {
+    return LOOM_AIE2_PHYSICAL_REGISTER_ID_INVALID;
+  }
+  return loom_aie2_machine_form_register(form_id, form->implicit_def_list_id,
+                                         ordinal);
+}
+
+loom_aie2_physical_register_id_t loom_aie2_machine_form_implicit_use(
+    loom_aie2_machine_form_id_t form_id, uint8_t ordinal) {
+  const loom_aie2_machine_form_t* form = loom_aie2_machine_form(form_id);
+  if (!form) {
+    return LOOM_AIE2_PHYSICAL_REGISTER_ID_INVALID;
+  }
+  return loom_aie2_machine_form_register(form_id, form->implicit_use_list_id,
+                                         ordinal);
+}
+
+bool loom_aie2_machine_query_form_tie(loom_aie2_machine_form_id_t form_id,
+                                      uint8_t ordinal,
+                                      loom_aie2_machine_tie_info_t* out_info) {
+  const loom_aie2_machine_form_t* form = loom_aie2_machine_form(form_id);
+  if (!form || !out_info) {
+    return false;
+  }
+  const loom_aie2_tie_list_t* tie_list = &kLoomAie2TieLists[form->tie_list_id];
+  if (ordinal >= tie_list->tie_count) {
+    return false;
+  }
+  const loom_aie2_machine_tie_t* tie =
+      &kLoomAie2MachineTies[tie_list->tie_start + ordinal];
+  *out_info = (loom_aie2_machine_tie_info_t){
+      .definition_ordinal = tie->definition_ordinal,
+      .use_ordinal = tie->use_ordinal,
+  };
+  return true;
+}

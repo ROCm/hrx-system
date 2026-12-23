@@ -63,18 +63,39 @@ class RegisterBanks:
     """Partitions each native operand domain in itinerary selection order."""
 
     def __init__(
-        self, machine: MachineTable, banks: Mapping[str, tuple[str, ...]]
+        self,
+        machine: MachineTable,
+        banks: Mapping[str, tuple[str, ...]],
+        explicit_banks: Mapping[str, tuple[str, ...]] | None = None,
     ) -> None:
         self._candidates = {cl.name: cl.candidates for cl in machine.register_classes}
         self._units = {r.name: r.atomic_units for r in machine.physical_registers}
         self._adapters = {a.name: a for a in machine.register_adapters}
+        explicit = explicit_banks or {}
+        unknown_registers = {
+            name
+            for candidates in explicit.values()
+            for name in candidates
+            if name not in self._units
+        }
+        if unknown_registers:
+            raise ValueError(
+                f"unknown explicit bank registers {sorted(unknown_registers)}"
+            )
         self._groups = {}
         for operand_type, names in banks.items():
             adapter = self._adapters.get(operand_type)
             domain = self._candidates[
                 adapter.register_class if adapter else operand_type
             ]
-            groups = tuple(tuple(sorted(self._candidates[name])) for name in names)
+            groups = tuple(
+                tuple(
+                    sorted(
+                        explicit[name] if name in explicit else self._candidates[name]
+                    )
+                )
+                for name in names
+            )
             members = {name for group in groups for name in group}
             if members != set(domain) or sum(map(len, groups)) != len(domain):
                 raise ValueError(
@@ -97,7 +118,15 @@ class RegisterBanks:
             by_value = {value: banks[name] for name, value in native}
             projected = self._adapters[projection].effective_register_encodings
             banks = {name: by_value[value] for name, value in projected}
-        allowed = self._candidates[storage] if storage else tuple(banks)
+        if storage:
+            if storage in self._candidates:
+                allowed = self._candidates[storage]
+            elif storage in self._units:
+                allowed = (storage,)
+            else:
+                raise ValueError(f"unknown storage domain {storage!r}")
+        else:
+            allowed = tuple(banks)
         if not banks.keys() >= set(allowed):
             # Indexed operands encode a whole bank. Their Low allocation
             # class can cover all the elements of just one eligible bank.

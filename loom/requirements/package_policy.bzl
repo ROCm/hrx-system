@@ -19,6 +19,7 @@ load(
 )
 load(
     "//loom/requirements:defs.bzl",
+    "ARCH_AIE2",
     "ARCH_AIE2P",
     "ARCH_AIE4",
     "ARCH_AMDGPU",
@@ -76,6 +77,10 @@ PACKAGE_POLICIES = [
     package_policy(
         packages = ["loom/src/loom/target/arch/amd/xdna/..."],
         build_requirements = [ARCH_XDNA],
+    ),
+    package_policy(
+        packages = ["loom/src/loom/target/arch/amd/xdna/aie2/..."],
+        build_requirements = [ARCH_AIE2],
     ),
     package_policy(
         packages = ["loom/src/loom/target/arch/amd/xdna/aie2p/..."],

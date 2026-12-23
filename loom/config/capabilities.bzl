@@ -11,6 +11,7 @@
 """Canonical Loom compiler capability values and ordinary defaults."""
 
 LOOM_ARCHITECTURES = [
+    "aie2",
     "aie2p",
     "aie4",
     "amdgpu",
@@ -35,6 +36,7 @@ LOOM_EXECUTION_SUBSTRATES = [
 
 # The ordinary build contains every production target except WebAssembly.
 LOOM_DEFAULT_ARCHITECTURES = [
+    "aie2",
     "aie2p",
     "aie4",
     "amdgpu",

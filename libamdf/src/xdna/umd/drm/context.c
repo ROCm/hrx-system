@@ -7,12 +7,14 @@
 #include "libamdf/src/xdna/umd/context.h"
 
 #include <drm/amdxdna_accel.h>
+#include <stddef.h>
 #include <string.h>
 #include <sys/ioctl.h>
 
 #include "libamdf/src/allocator.h"
 #include "libamdf/src/platform/linux/file.h"
 #include "libamdf/src/platform/linux/host_cache.h"
+#include "libamdf/src/xdna/bootstrap.h"
 #include "libamdf/src/xdna/elf_packet.h"
 #include "libamdf/src/xdna/umd/drm/context.h"
 #include "libamdf/src/xdna/umd/drm/controller_queue.h"
@@ -102,15 +104,25 @@ amdf_status_t amdf_linux_xdna_context_prepare_execution(
   }
   if (amdf_status_is_ok(status)) {
     void* bytes = context->admission.instructions.host_pointer;
-    amdf_xdna_elf_admission_write(profile->transaction.device_generation,
-                                  (uint8_t)profile->info->array.row_count,
-                                  (uint8_t)profile->rows.memory_count, 0, 0,
-                                  bytes);
+    amdf_xdna_elf_admission_write(
+        profile->transaction.device_generation,
+        (uint8_t)profile->info->array.column_count,
+        (uint8_t)profile->info->array.row_count,
+        (uint8_t)profile->rows.memory_count, 0, 0, bytes);
     amdf_linux_host_cache_transfer(bytes, AMDF_XDNA_ELF_ADMISSION_BYTE_LENGTH,
                                    device->cache_line_size);
-    amdf_xdna_elf_packet_build(context->admission.instructions.device_address,
-                               AMDF_XDNA_ELF_ADMISSION_BYTE_LENGTH,
-                               context->admission.packet.host_pointer);
+    if ((profile->execution_capabilities &
+         AMDF_XDNA_EXECUTION_CAPABILITY_ELF_INSTRUCTIONS) != 0) {
+      amdf_xdna_elf_packet_build(
+          context->admission.instructions.device_address,
+          AMDF_XDNA_ELF_ADMISSION_BYTE_LENGTH,
+          context->admission.packet.host_pointer);
+    } else {
+      amdf_xdna_npu_packet_build(
+          context->admission.instructions.device_address,
+          AMDF_XDNA_ELF_ADMISSION_BYTE_LENGTH,
+          context->admission.packet.host_pointer);
+    }
   }
   bool retired = true;
   uint64_t sequence = 0;
@@ -171,6 +183,13 @@ amdf_status_t amdf_xdna_umd_context_destroy(amdf_xdna_umd_context_t* context) {
       return status;
     }
   }
+  if (context->bootstrap_pdi.handle != 0) {
+    const amdf_status_t status = amdf_linux_xdna_buffer_deinitialize(
+        context->device->descriptor, &context->bootstrap_pdi);
+    if (!amdf_status_is_ok(status)) {
+      return status;
+    }
+  }
   if (context->completion_syncobj != 0) {
     struct drm_syncobj_destroy destroy = {
         .handle = context->completion_syncobj,
@@ -183,6 +202,61 @@ amdf_status_t amdf_xdna_umd_context_destroy(amdf_xdna_umd_context_t* context) {
   }
   amdf_free(context->device->host_allocator, context);
   return AMDF_STATUS_OK;
+}
+
+// AIE2 firmware requires a configured CU image before an ERT_START_CU
+// transaction can run. Configure one no-effects PDI and retain its backing for
+// the lifetime of the hardware context. AIE2P ELF transport and controller
+// images do not use this legacy CU configuration path.
+static amdf_status_t amdf_linux_xdna_configure_bootstrap_pdi(
+    amdf_xdna_umd_context_t* context) {
+  const amdf_xdna_device_profile_t* profile = context->device->profile;
+  if ((profile->execution_capabilities &
+       AMDF_XDNA_EXECUTION_CAPABILITY_TRANSACTION_INTERPRETER_V1) == 0 ||
+      (profile->execution_capabilities &
+       AMDF_XDNA_EXECUTION_CAPABILITY_ELF_INSTRUCTIONS) != 0) {
+    return AMDF_STATUS_OK;
+  }
+  const amdf_xdna_umd_device_t* device = context->device;
+  const size_t alignment = profile->info->instruction.address_alignment;
+  amdf_linux_xdna_buffer_t* buffer = &context->bootstrap_pdi;
+  amdf_status_t status = amdf_linux_xdna_buffer_create(
+      device->descriptor, AMDXDNA_BO_DEV, alignment, buffer);
+  if (amdf_status_is_ok(status)) {
+    status = amdf_linux_xdna_buffer_attach(device, alignment, buffer);
+  }
+  if (amdf_status_is_ok(status)) {
+    amdf_xdna_bootstrap_write_pdi(buffer->host_pointer);
+    amdf_linux_host_cache_transfer(buffer->host_pointer,
+                                   AMDF_XDNA_BOOTSTRAP_PDI_BYTE_LENGTH,
+                                   device->cache_line_size);
+    struct {
+      uint16_t num_cus;
+      uint16_t pad[3];
+    } header = {.num_cus = 1};
+    struct amdxdna_cu_config cu = {
+        .cu_bo = buffer->handle,
+        .cu_func = 0,
+    };
+    _Static_assert(sizeof(header) ==
+                       offsetof(struct amdxdna_hwctx_param_config_cu,
+                                cu_configs),
+                   "CU config header layout mismatch");
+    uint8_t storage[sizeof(header) + sizeof(cu)];
+    memcpy(storage, &header, sizeof(header));
+    memcpy(storage + sizeof(header), &cu, sizeof(cu));
+    struct amdxdna_drm_config_hwctx config = {
+        .handle = context->handle,
+        .param_type = DRM_AMDXDNA_HWCTX_CONFIG_CU,
+        .param_val = (uintptr_t)storage,
+        .param_val_size = sizeof(storage),
+    };
+    if (ioctl(device->descriptor, DRM_IOCTL_AMDXDNA_CONFIG_HWCTX, &config) !=
+        0) {
+      status = amdf_linux_error(errno);
+    }
+  }
+  return status;
 }
 
 static amdf_status_t amdf_linux_xdna_allocate_controller_queue(
@@ -281,6 +355,9 @@ amdf_status_t amdf_xdna_umd_context_create(
     } else if (context->completion_syncobj == 0) {
       status = amdf_make_api_status(AMDF_STATUS_CODE_INTERNAL);
     }
+  }
+  if (amdf_status_is_ok(status)) {
+    status = amdf_linux_xdna_configure_bootstrap_pdi(context);
   }
 
   if (amdf_status_is_ok(status)) {

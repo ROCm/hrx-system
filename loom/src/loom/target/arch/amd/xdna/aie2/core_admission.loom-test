@@ -1,0 +1,205 @@
+// Valid AIE2 core Low uses owned instruction descriptors, structural control
+// flow, and native pointer registers.
+// RUN: verify
+
+aie2.target<core> @tile
+
+low.func.def target<amd.xdna.aie2.core>(@tile) @scalar(%lhs: reg<amd.xdna.aie2.er>, %rhs: reg<amd.xdna.aie2.er>) -> (reg<amd.xdna.aie2.er>) asm {
+  %sum = add %lhs, %rhs
+  %biased = add.add.r.ri %sum, -1
+  %generic = low.op<amd.xdna.aie2.add>(%biased, %rhs) : (reg<amd.xdna.aie2.er>, reg<amd.xdna.aie2.er>) -> reg<amd.xdna.aie2.er>
+  return %generic
+}
+
+low.func.def target<amd.xdna.aie2.core>(@tile) @vector(%lhs: reg<amd.xdna.aie2.mxm>, %rhs: reg<amd.xdna.aie2.mxn>) -> (reg<amd.xdna.aie2.mxm>) asm {
+  %sum = vadd.8 %lhs, %rhs
+  return %sum
+}
+
+low.func.def target<amd.xdna.aie2.core>(@tile) @memory(%input: reg<amd.xdna.aie2.ep>, %output: reg<amd.xdna.aie2.ep>, %value: reg<amd.xdna.aie2.mws>) asm {
+  %loaded = vlda.128 %input
+  %next = vst.128.ag.pstm.nrm.imm %value, %output, 0
+  return
+}
+
+low.func.def target<amd.xdna.aie2.core>(@tile) @state_and_locks(%id: reg<amd.xdna.aie2.er>, %flag: reg<amd.xdna.aie2.er26>, %source: reg<amd.xdna.aie2.mbms>) -> (reg<amd.xdna.aie2.mwa>) asm {
+  acq.mlockid.imm %id, 1
+  rel.cond.mlockid.imm %id, %flag, 1
+  %converted = vconv.bf16.fp32 %source
+  return %converted
+}
+
+low.func.def target<amd.xdna.aie2.core>(@tile) @pointers_and_control(%condition: reg<amd.xdna.aie2.er>, %output: reg<amd.xdna.aie2.ep>) -> (reg<amd.xdna.aie2.ep>) asm {
+  %storage = storage {byte_alignment = 4, byte_length = 4} : low.storage<private>
+  %address = storage_address %storage : low.storage<private> -> reg<amd.xdna.aie2.ep>
+  low.cond_br %condition, ^taken, ^fallthrough : reg<amd.xdna.aie2.er>
+^taken:
+  return %output
+^fallthrough:
+  return %address
+}
+
+// ====
+// Descriptor operands, results, and immediates must satisfy their physical
+// register classes and attribute ranges.
+// RUN: verify
+
+aie2.target<core> @tile
+
+low.func.def target<amd.xdna.aie2.core>(@tile) @wrong_operand_class(%lhs: reg<amd.xdna.aie2.er>, %rhs: reg<amd.xdna.aie2.ep>) -> (reg<amd.xdna.aie2.er>) asm {
+  // ERROR@+1: TYPE/003
+  %sum = add %lhs, %rhs
+  return %sum
+}
+
+low.func.def target<amd.xdna.aie2.core>(@tile) @wrong_result_class(%lhs: reg<amd.xdna.aie2.er>, %rhs: reg<amd.xdna.aie2.er>) -> (reg<amd.xdna.aie2.ep>) asm {
+  // ERROR@+1: TYPE/004
+  %sum = low.op<amd.xdna.aie2.add>(%lhs, %rhs) : (reg<amd.xdna.aie2.er>, reg<amd.xdna.aie2.er>) -> reg<amd.xdna.aie2.ep>
+  return %sum
+}
+
+low.func.def target<amd.xdna.aie2.core>(@tile) @wrong_immediate(%value: reg<amd.xdna.aie2.er>) -> (reg<amd.xdna.aie2.er>) asm {
+  // ERROR@+1: STRUCTURE/014
+  %sum = add.add.r.ri %value, 64
+  return %sum
+}
+
+low.func.def target<amd.xdna.aie2.core>(@tile) @wrong_scaled_immediate(%pointer: reg<amd.xdna.aie2.ep>) -> (reg<amd.xdna.aie2.ep>) asm {
+  // ERROR@+1: STRUCTURE/014
+  %next = paddb.ldb.ptr.inc.nrm.imm %pointer, -1025
+  return %next
+}
+
+low.func.def target<amd.xdna.aie2.core>(@tile) @wrong_memory_pointer(%pointer: reg<amd.xdna.aie2.er>) -> (reg<amd.xdna.aie2.mwa>) asm {
+  // ERROR@+1: TYPE/003
+  %loaded = vlda.128 %pointer
+  return %loaded
+}
+
+low.func.def target<amd.xdna.aie2.core>(@tile) @wrong_lock_flag(%id: reg<amd.xdna.aie2.er>) asm {
+  // ERROR@+1: TYPE/003
+  rel.cond.mlockid.imm %id, %id, 1
+  return
+}
+
+low.func.def target<amd.xdna.aie2.core>(@tile) @unexpected_packet_field(%lhs: reg<amd.xdna.aie2.er>, %rhs: reg<amd.xdna.aie2.er>) -> (reg<amd.xdna.aie2.er>) asm {
+  // ERROR@+1: TARGET/048 "junk"
+  %sum = low.op<amd.xdna.aie2.add>(%lhs, %rhs) {junk = 1} : (reg<amd.xdna.aie2.er>, reg<amd.xdna.aie2.er>) -> reg<amd.xdna.aie2.er>
+  return %sum
+}
+
+// ====
+// Native pointers and conditional branches consume the target's scalar
+// register classes.
+// RUN: verify
+
+aie2.target<core> @tile
+
+low.func.def target<amd.xdna.aie2.core>(@tile) @scalar_storage_address() asm {
+  %storage = storage {byte_alignment = 4, byte_length = 4} : low.storage<private>
+  // ERROR@+1: TYPE/004 {actual_type="reg<amd.xdna.aie2.er>", expected_constraint="register class in [amd.xdna.aie2.ep] with 1 unit(s)"}
+  %scalar = storage_address %storage : low.storage<private> -> reg<amd.xdna.aie2.er>
+  %wide_storage = storage {byte_alignment = 4, byte_length = 4} : low.storage<private>
+  // ERROR@+1: TYPE/004 {actual_type="reg<amd.xdna.aie2.ep x2>", expected_constraint="register class in [amd.xdna.aie2.ep] with 1 unit(s)"}
+  %wide = storage_address %wide_storage : low.storage<private> -> reg<amd.xdna.aie2.ep x2>
+  return
+}
+
+low.func.def target<amd.xdna.aie2.core>(@tile) @scalar_native_pointer() asm {
+  // ERROR@+1: TYPE/004 {actual_type="reg<amd.xdna.aie2.er>", expected_constraint="register class in [amd.xdna.aie2.ep] with 1 unit(s)"}
+  %input = resource<native_pointer> {index = 0, source_type = buffer} : reg<amd.xdna.aie2.er>
+  return
+}
+
+low.func.def target<amd.xdna.aie2.core>(@tile) @wide_native_pointer() asm {
+  // ERROR@+1: TYPE/004 {actual_type="reg<amd.xdna.aie2.ep x2>", expected_constraint="register class in [amd.xdna.aie2.ep] with 1 unit(s)"}
+  %input = resource<native_pointer> {index = 0, source_type = buffer} : reg<amd.xdna.aie2.ep x2>
+  return
+}
+
+low.func.def target<amd.xdna.aie2.core>(@tile) @pointer_condition(%condition: reg<amd.xdna.aie2.ep>) asm {
+  // ERROR@+1: TARGET/035 {actual_type="reg<amd.xdna.aie2.ep>", type_constraint="reg<amd.xdna.aie2.er>"}
+  low.cond_br %condition, ^taken, ^fallthrough : reg<amd.xdna.aie2.ep>
+^taken:
+  return
+^fallthrough:
+  return
+}
+
+low.func.def target<amd.xdna.aie2.core>(@tile) @wide_condition(%condition: reg<amd.xdna.aie2.er x2>) asm {
+  // ERROR@+1: TARGET/035 {actual_type="reg<amd.xdna.aie2.er x2>", type_constraint="reg<amd.xdna.aie2.er>"}
+  low.cond_br %condition, ^taken, ^fallthrough : reg<amd.xdna.aie2.er x2>
+^taken:
+  return
+^fallthrough:
+  return
+}
+
+// ====
+// Physical control instructions are compiler-owned realizations of structural
+// Low control flow and cannot be authored as descriptor packets.
+// RUN: verify
+
+aie2.target<core> @tile
+
+low.func.def target<amd.xdna.aie2.core>(@tile) @physical_control(%condition: reg<amd.xdna.aie2.er>) asm {
+  // ERROR@+1: TARGET/032 {op_constraint="structural Low control flow"}
+  j.jump.imm 0
+  // ERROR@+1: TARGET/032 {op_constraint="structural Low control flow"}
+  jl 0
+  // ERROR@+1: TARGET/032 {op_constraint="structural Low control flow"}
+  jnz %condition, 0
+  // ERROR@+1: TARGET/032 {op_constraint="structural Low control flow"}
+  jz %condition, 0
+  // ERROR@+1: TARGET/032 {op_constraint="structural Low control flow"}
+  ret
+  return
+}
+
+// ====
+// Structural operations outside the AIE2 core contract are rejected at the
+// verification boundary rather than deferred to emission.
+// RUN: verify
+
+aie2.target<core> @tile
+
+low.func.def target<amd.xdna.aie2.core>(@tile) @structured_control(%condition: reg<amd.xdna.aie2.er>) asm {
+  // ERROR@+1: TARGET/001 {target_key="tile", export_name="structured_control", config_key="tile", function_name="structured_control", op_name="low.scf.if"}
+  low.scf.if %condition {
+  }
+  return
+}
+
+low.func.def target<amd.xdna.aie2.core>(@tile) @explicit_spill(%value: reg<amd.xdna.aie2.er>) asm {
+  %slot = storage {byte_alignment = 4, byte_length = 4} : low.storage<private>
+  // ERROR@+1: TARGET/001 {target_key="tile", export_name="explicit_spill", config_key="tile", function_name="explicit_spill", op_name="low.spill"}
+  low.spill %value, %slot : reg<amd.xdna.aie2.er>, low.storage<private>
+  // ERROR@+1: TARGET/001 {target_key="tile", export_name="explicit_spill", config_key="tile", function_name="explicit_spill", op_name="low.reload"}
+  %reloaded = low.reload %slot : low.storage<private> -> reg<amd.xdna.aie2.er>
+  return
+}
+
+// ====
+// AIE2P-only descriptors and FIFO forms stay absent from the AIE2 Low
+// representation contract.
+// RUN: verify
+
+aie2.target<core> @tile
+
+low.func.def target<amd.xdna.aie2.core>(@tile) @aie2p_descriptor() asm {
+  // ERROR@+1: PARSE/034 "unknown descriptor in the active Low representation contract"
+  low.op<amd.xdna.aie2p.nop>() : ()
+  return
+}
+
+low.func.def target<amd.xdna.aie2.core>(@tile) @aie2p_bfp_descriptor() asm {
+  // ERROR@+1: PARSE/034 "unknown descriptor in the active Low representation contract"
+  low.op<amd.xdna.aie2.bfp.add>() : ()
+  return
+}
+
+low.func.def target<amd.xdna.aie2.core>(@tile) @aie2p_fifo_form(%value: reg<amd.xdna.aie2.er>) asm {
+  // ERROR@+1: PARSE/034 "unknown low asm mnemonic"
+  load.fifo %value
+  return
+}

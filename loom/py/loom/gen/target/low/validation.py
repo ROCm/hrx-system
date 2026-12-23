@@ -1298,6 +1298,14 @@ def validate_immediate_encoding(descriptor: Descriptor, immediate: Immediate) ->
             )
     if not immediate.encoding_slices:
         return
+    # Scaled immediates are shifted by the step's trailing zero count before
+    # their quotient bits are scattered through the encoding slices.
+    if immediate.value_step <= 0 or immediate.value_step & (immediate.value_step - 1):
+        raise ValueError(f"descriptor '{descriptor.key}' immediate '{immediate.field_name}' value step {immediate.value_step} is not a positive power of two")
+    fixed_zero_bits = (immediate.value_step.bit_length() - 1) if immediate.value_step > 1 else 0
+    encoded_bit_width = immediate.bit_width - fixed_zero_bits
+    if encoded_bit_width <= 0:
+        raise ValueError(f"descriptor '{descriptor.key}' immediate '{immediate.field_name}' has {immediate.bit_width} bits for value step {immediate.value_step}")
     covered_bits = 0
     for slice_index, encoding_slice in enumerate(immediate.encoding_slices):
         slice_description = f"descriptor '{descriptor.key}' immediate '{immediate.field_name}' encoding slice {slice_index}"
@@ -1312,13 +1320,13 @@ def validate_immediate_encoding(descriptor: Descriptor, immediate: Immediate) ->
         if encoding_slice.source_bit_offset < 0 or encoding_slice.source_bit_offset > 255:
             raise ValueError(f"{slice_description} source bit offset does not fit u8")
         source_end = encoding_slice.source_bit_offset + encoding_slice.bit_count
-        if source_end > immediate.bit_width:
-            raise ValueError(f"{slice_description} source range [{encoding_slice.source_bit_offset}, {source_end}) exceeds {immediate.bit_width} bits")
+        if source_end > encoded_bit_width:
+            raise ValueError(f"{slice_description} source range [{encoding_slice.source_bit_offset}, {source_end}) exceeds {encoded_bit_width} encoded bits")
         slice_bits = bit_mask(encoding_slice.bit_count) << encoding_slice.source_bit_offset
         if covered_bits & slice_bits:
             raise ValueError(f"{slice_description} overlaps another slice")
         covered_bits |= slice_bits
-    expected_bits = bit_mask(immediate.bit_width)
+    expected_bits = bit_mask(encoded_bit_width)
     if covered_bits != expected_bits:
         raise ValueError(f"descriptor '{descriptor.key}' immediate '{immediate.field_name}' encoding slices cover 0x{covered_bits:x} instead of 0x{expected_bits:x}")
 

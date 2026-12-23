@@ -168,7 +168,9 @@ iree_status_t loom_xdna_emit_artifact(
                          LOOM_TARGET_EMIT_REQUEST_FLAG_RETAIN_TARGET_BUNDLE)) {
       out_artifact->target_bundle = backend->contracts[0];
     }
-    out_artifact->target_artifact_format = LOOM_TARGET_ARTIFACT_FORMAT_ELF;
+    out_artifact->target_artifact_format =
+        backend->artifact_format ? backend->artifact_format
+                                 : LOOM_TARGET_ARTIFACT_FORMAT_ELF;
   }
   return iree_ok_status();
 }

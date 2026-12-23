@@ -85,20 +85,17 @@ loom_xdna_register_dimension_info_t loom_xdna_register_field_dimension(
 }
 
 loom_xdna_register_field_id_t loom_xdna_shim_dma_mux_field(
-    loom_xdna_dma_direction_t direction, uint8_t south_channel) {
-  static const loom_xdna_register_field_id_t fields[2][8] = {
-      {0, 0, LOOM_XDNA_REGISTER_FIELD_SHIM_NOC_MUX_CONFIG_SOUTH2,
-       LOOM_XDNA_REGISTER_FIELD_SHIM_NOC_MUX_CONFIG_SOUTH3, 0, 0,
-       LOOM_XDNA_REGISTER_FIELD_SHIM_NOC_MUX_CONFIG_SOUTH6,
-       LOOM_XDNA_REGISTER_FIELD_SHIM_NOC_MUX_CONFIG_SOUTH7},
-      {0, 0, LOOM_XDNA_REGISTER_FIELD_SHIM_NOC_DEMUX_CONFIG_SOUTH2,
-       LOOM_XDNA_REGISTER_FIELD_SHIM_NOC_DEMUX_CONFIG_SOUTH3,
-       LOOM_XDNA_REGISTER_FIELD_SHIM_NOC_DEMUX_CONFIG_SOUTH4,
-       LOOM_XDNA_REGISTER_FIELD_SHIM_NOC_DEMUX_CONFIG_SOUTH5, 0, 0},
-  };
-  return south_channel < IREE_ARRAYSIZE(fields[0])
-             ? fields[direction - 1][south_channel]
-             : LOOM_XDNA_REGISTER_FIELD_INVALID;
+    const loom_xdna_array_family_t* family, loom_xdna_dma_direction_t direction,
+    uint8_t south_channel) {
+  if (family == NULL || family->shim_dma_mux_fields == NULL ||
+      family->shim_dma_mux_channel_count == 0 ||
+      (direction != LOOM_XDNA_DMA_DIRECTION_MEMORY_TO_STREAM &&
+       direction != LOOM_XDNA_DMA_DIRECTION_STREAM_TO_MEMORY) ||
+      south_channel >= family->shim_dma_mux_channel_count) {
+    return LOOM_XDNA_REGISTER_FIELD_INVALID;
+  }
+  return (loom_xdna_register_field_id_t)family->shim_dma_mux_fields
+      [(direction - 1) * family->shim_dma_mux_channel_count + south_channel];
 }
 
 uint32_t loom_xdna_register_field_encode(loom_xdna_register_field_id_t field_id,
@@ -108,6 +105,24 @@ uint32_t loom_xdna_register_field_encode(loom_xdna_register_field_id_t field_id,
                                   ? UINT32_MAX
                                   : (UINT32_C(1) << field->bit_width) - 1;
   return ((uint32_t)value & value_mask) << field->least_significant_bit;
+}
+
+int64_t loom_xdna_register_field_decode(loom_xdna_register_field_id_t field_id,
+                                        uint32_t bits) {
+  const loom_xdna_register_field_t* field = &kLoomXdnaRegisterFields[field_id];
+  const uint32_t value_mask = field->bit_width == 32
+                                  ? UINT32_MAX
+                                  : (UINT32_C(1) << field->bit_width) - 1;
+  const uint32_t raw = (bits >> field->least_significant_bit) & value_mask;
+  if ((field->access_and_flags & LOOM_XDNA_REGISTER_FIELD_FLAG_SIGNED) == 0) {
+    return (int64_t)raw;
+  }
+  if (field->bit_width == 32) {
+    return (int64_t)(int32_t)raw;
+  }
+  const uint32_t sign_bit = UINT32_C(1) << (field->bit_width - 1);
+  return (raw & sign_bit) ? (int64_t)(int32_t)(raw | ~value_mask)
+                          : (int64_t)raw;
 }
 
 uint32_t loom_xdna_register_field_offset(loom_xdna_register_field_id_t field_id,

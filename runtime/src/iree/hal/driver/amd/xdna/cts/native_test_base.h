@@ -112,6 +112,15 @@ class XdnaNativeSession {
     iree_hal_driver_registry_free(registry_);
   }
 
+  bool SupportsAie2pExecutables() const {
+    if (!target_) {
+      return false;
+    }
+    const std::string key(target_->target_key.data, target_->target_key.size);
+    return key.find("amd.xdna.strix.") != std::string::npos ||
+           key.find("amd.xdna.krackan.") != std::string::npos;
+  }
+
   iree_status_t LoadElf(const iree_file_toc_t& file,
                         iree_string_view_t function_name,
                         iree_hal_executable_t** out_executable,

@@ -5,6 +5,7 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 load("//runtime/build_tools/bazel:cc.bzl", "iree_runtime_cc_library")
+load("//runtime/build_tools/bazel:cc_test.bzl", "iree_runtime_cc_test")
 
 package(
     default_visibility = ["//visibility:public"],
@@ -38,4 +39,25 @@ iree_runtime_cc_library(
     srcs = ["xdna_executable.c"],
     hdrs = ["xdna_executable.h"],
     deps = ["//runtime/src/iree/base"],
+)
+
+iree_runtime_cc_library(
+    name = "xdna_transaction",
+    srcs = ["xdna_transaction.c"],
+    hdrs = ["xdna_transaction.h"],
+    deps = [
+        ":xdna_executable",
+        "//runtime/src/iree/base",
+    ],
+)
+
+iree_runtime_cc_test(
+    name = "xdna_transaction_test",
+    srcs = ["xdna_transaction_test.cc"],
+    deps = [
+        ":xdna_transaction",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
 )

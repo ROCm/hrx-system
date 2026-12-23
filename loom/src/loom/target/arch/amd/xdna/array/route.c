@@ -65,6 +65,11 @@ iree_status_t loom_xdna_array_route_builder_initialize(
     const loom_xdna_array_family_t* family, iree_host_size_t route_capacity,
     iree_arena_allocator_t* arena,
     loom_xdna_array_route_builder_t* out_builder) {
+  if (family == NULL || family->column_count == 0 || family->row_count == 0 ||
+      arena == NULL || out_builder == NULL) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "array route builder requires an admitted family");
+  }
   *out_builder =
       (loom_xdna_array_route_builder_t){.arena = arena, .family = family};
   if (route_capacity == 0) {
@@ -234,21 +239,49 @@ typedef struct loom_xdna_array_sender_t {
   uint8_t mux_channel;
 } loom_xdna_array_sender_t;
 
-static loom_xdna_array_sender_t loom_xdna_array_route_sender(
+static bool loom_xdna_array_route_port_admitted(
+    const loom_xdna_array_family_t* family,
+    loom_xdna_tile_coordinate_t coordinate,
+    loom_xdna_stream_direction_t direction, loom_xdna_stream_port_t port,
+    uint8_t channel) {
+  const loom_xdna_tile_facts_t* tile =
+      loom_xdna_array_tile_facts(family, coordinate);
+  const loom_xdna_stream_port_range_t* range =
+      loom_xdna_array_stream_port_range_lookup(family, tile->kind, direction,
+                                               port);
+  return range != NULL && channel < range->count;
+}
+
+static bool loom_xdna_array_route_sender(
     const loom_xdna_array_route_builder_t* builder,
     loom_xdna_tile_coordinate_t coordinate, loom_xdna_stream_port_t port,
-    uint8_t channel) {
+    uint8_t channel, loom_xdna_array_sender_t* out_sender) {
+  if (builder == NULL || builder->family == NULL ||
+      !loom_xdna_array_coordinate_admitted(builder->family, coordinate)) {
+    return false;
+  }
+  const loom_xdna_tile_facts_t* tile =
+      loom_xdna_array_tile_facts(builder->family, coordinate);
   uint8_t mux_channel = UINT8_MAX;
   if (port == LOOM_XDNA_STREAM_PORT_DMA) {
-    const loom_xdna_dma_facts_t* dma =
-        &loom_xdna_array_tile_facts(builder->family, coordinate)->dma;
+    const loom_xdna_dma_facts_t* dma = &tile->dma;
+    if (channel >= dma->channel_counts[0]) {
+      return false;
+    }
     if (dma->stream_port == LOOM_XDNA_STREAM_PORT_SOUTH) {
       mux_channel = channel;
     }
     port = dma->stream_port;
     channel = dma->channels[0][channel].stream_channel;
   }
-  return (loom_xdna_array_sender_t){coordinate, port, channel, mux_channel};
+  if (!loom_xdna_array_route_port_admitted(builder->family, coordinate,
+                                           LOOM_XDNA_STREAM_DIRECTION_SLAVE,
+                                           port, channel)) {
+    return false;
+  }
+  *out_sender =
+      (loom_xdna_array_sender_t){coordinate, port, channel, mux_channel};
+  return true;
 }
 
 static iree_host_size_t loom_xdna_array_vertical_link_index(
@@ -556,13 +589,21 @@ bool loom_xdna_array_route_stream(loom_xdna_array_route_builder_t* builder,
                                   loom_xdna_tile_coordinate_t destination,
                                   loom_xdna_stream_port_t destination_port,
                                   uint8_t destination_channel, bool packet) {
+  if (builder == NULL || builder->family == NULL || tree == NULL ||
+      !loom_xdna_array_coordinate_admitted(builder->family, source) ||
+      !loom_xdna_array_coordinate_admitted(builder->family, destination)) {
+    return false;
+  }
+  loom_xdna_array_sender_t sender;
+  if (!loom_xdna_array_route_sender(builder, source, source_port,
+                                    source_channel, &sender)) {
+    return false;
+  }
   const loom_xdna_tile_kind_t source_kind =
       loom_xdna_array_tile_facts(builder->family, source)->kind;
   const loom_xdna_tile_facts_t* sink =
       loom_xdna_array_tile_facts(builder->family, destination);
   const loom_xdna_tile_kind_t destination_kind = sink->kind;
-  const loom_xdna_array_sender_t sender = loom_xdna_array_route_sender(
-      builder, source, source_port, source_channel);
   const bool shim_dma = destination_kind == LOOM_XDNA_TILE_KIND_SHIM_NOC &&
                         destination_port == LOOM_XDNA_STREAM_PORT_DMA;
   // External writes prefer the shim row, preserving compute-row lanes for
@@ -603,8 +644,17 @@ bool loom_xdna_array_route_stream(loom_xdna_array_route_builder_t* builder,
   }
   const uint8_t receiver = destination_channel;
   if (destination_port == LOOM_XDNA_STREAM_PORT_DMA) {
-    destination_port = sink->dma.stream_port;
-    destination_channel = sink->dma.channels[1][receiver].stream_channel;
+    const loom_xdna_dma_facts_t* dma = &sink->dma;
+    if (receiver >= dma->channel_counts[1]) {
+      return false;
+    }
+    destination_port = dma->stream_port;
+    destination_channel = dma->channels[1][receiver].stream_channel;
+  }
+  if (!loom_xdna_array_route_port_admitted(
+          builder->family, destination, LOOM_XDNA_STREAM_DIRECTION_MASTER,
+          destination_port, destination_channel)) {
+    return false;
   }
   if (!loom_xdna_array_plan_route(
           builder, channel_index, tree, sender, destination, destination_port,
@@ -637,6 +687,10 @@ bool loom_xdna_array_route_stream(loom_xdna_array_route_builder_t* builder,
 iree_status_t loom_xdna_array_route_multicast_initialize(
     loom_xdna_array_route_builder_t* builder,
     loom_xdna_array_route_multicast_t* out_multicast) {
+  if (builder == NULL || builder->family == NULL || out_multicast == NULL) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "invalid XDNA multicast domain request");
+  }
   return loom_xdna_array_route_domain_create(builder, &out_multicast->domain);
 }
 
@@ -645,16 +699,34 @@ bool loom_xdna_array_route_multicast(
     loom_xdna_array_route_tree_t* tree, loom_xdna_tile_coordinate_t source,
     uint8_t source_channel, loom_xdna_tile_coordinate_t destination,
     uint8_t destination_channel, loom_xdna_array_route_multicast_t* multicast) {
-  const loom_xdna_array_sender_t sender = loom_xdna_array_route_sender(
-      builder, source, LOOM_XDNA_STREAM_PORT_DMA, source_channel);
+  if (builder == NULL || builder->family == NULL || tree == NULL ||
+      !loom_xdna_array_coordinate_admitted(builder->family, source) ||
+      !loom_xdna_array_coordinate_admitted(builder->family, destination)) {
+    return false;
+  }
+  loom_xdna_array_sender_t sender;
+  if (!loom_xdna_array_route_sender(builder, source, LOOM_XDNA_STREAM_PORT_DMA,
+                                    source_channel, &sender)) {
+    return false;
+  }
   const loom_xdna_dma_facts_t* receiver =
       &loom_xdna_array_tile_facts(builder->family, destination)->dma;
+  if (destination_channel >= receiver->channel_counts[1]) {
+    return false;
+  }
+  const uint8_t receiver_channel =
+      receiver->channels[1][destination_channel].stream_channel;
+  if (!loom_xdna_array_route_port_admitted(
+          builder->family, destination, LOOM_XDNA_STREAM_DIRECTION_MASTER,
+          receiver->stream_port, receiver_channel)) {
+    return false;
+  }
   const loom_xdna_tile_facts_t* compute = loom_xdna_array_tile_kind_facts(
       builder->family, LOOM_XDNA_TILE_KIND_COMPUTE);
   return loom_xdna_array_plan_route(
       builder, channel_index, tree, sender, destination, receiver->stream_port,
-      receiver->channels[1][destination_channel].stream_channel,
-      compute->first_row + compute->row_count - 1, true, NULL, multicast);
+      receiver_channel, compute->first_row + compute->row_count - 1, true, NULL,
+      multicast);
 }
 
 iree_status_t loom_xdna_array_route_sharing_initialize(
@@ -662,6 +734,22 @@ iree_status_t loom_xdna_array_route_sharing_initialize(
     iree_host_size_t count, loom_xdna_tile_coordinate_t destination,
     loom_xdna_array_route_carrier_t carrier,
     loom_xdna_array_route_sharing_t* out_sharing) {
+  if (builder == NULL || builder->family == NULL || out_sharing == NULL ||
+      !loom_xdna_array_coordinate_admitted(builder->family, destination)) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "invalid XDNA route sharing destination");
+  }
+  if (first > builder->route_count || count > builder->route_count - first) {
+    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                            "XDNA route sharing interval [%" PRIhsz ", %" PRIhsz
+                            ") exceeds %" PRIhsz " routes",
+                            first, first + count, builder->route_count);
+  }
+  if (carrier != LOOM_XDNA_ARRAY_ROUTE_CARRIER_GRANTED_PAYLOAD &&
+      carrier != LOOM_XDNA_ARRAY_ROUTE_CARRIER_HARDWARE_COMMAND) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "unknown XDNA route sharing carrier");
+  }
   *out_sharing = (loom_xdna_array_route_sharing_t){.carrier = carrier,
                                                    .destination = destination};
   IREE_RETURN_IF_ERROR(
@@ -711,10 +799,23 @@ bool loom_xdna_array_route_control(loom_xdna_array_route_builder_t* builder,
                                    uint8_t source_channel,
                                    loom_xdna_tile_coordinate_t destination,
                                    loom_xdna_array_route_sharing_t* sharing) {
+  if (builder == NULL || builder->family == NULL || tree == NULL ||
+      !loom_xdna_array_coordinate_admitted(builder->family, source) ||
+      !loom_xdna_array_coordinate_admitted(builder->family, destination)) {
+    return false;
+  }
+  loom_xdna_array_sender_t sender;
+  if (!loom_xdna_array_route_sender(builder, source, source_port,
+                                    source_channel, &sender)) {
+    return false;
+  }
+  if (!loom_xdna_array_route_port_admitted(
+          builder->family, destination, LOOM_XDNA_STREAM_DIRECTION_MASTER,
+          LOOM_XDNA_STREAM_PORT_TILE_CONTROL, 0)) {
+    return false;
+  }
   const loom_xdna_tile_kind_t source_kind =
       loom_xdna_array_tile_facts(builder->family, source)->kind;
-  const loom_xdna_array_sender_t sender = loom_xdna_array_route_sender(
-      builder, source, source_port, source_channel);
   uint16_t horizontal_row = source.row;
   if (source.column != destination.column &&
       source_kind == LOOM_XDNA_TILE_KIND_MEMORY) {

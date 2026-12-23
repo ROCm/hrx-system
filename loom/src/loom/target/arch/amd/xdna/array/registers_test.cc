@@ -494,4 +494,118 @@ TEST(XdnaRegisterFactsTest, EncodesMemoryTileEventsAndStreamObservation) {
             UINT64_C(0x0423F370));
 }
 
+TEST(XdnaRegisterFactsTest, ResolvesNpu1AddressesAtPhysicalColumns) {
+  const auto* family = loom_xdna_npu1_array_family();
+  const uint16_t bd_index = 0;
+  const loom_xdna_register_field_id_t shim_bd =
+      LOOM_XDNA_REGISTER_FIELD_SHIM_NOC_DMA_BD_WORD0_BUFFER_LENGTH;
+  EXPECT_EQ(
+      loom_xdna_register_field_address(family, shim_bd, {0, 0}, &bd_index),
+      UINT64_C(0x0201D000));
+  EXPECT_EQ(
+      loom_xdna_register_field_address(family, shim_bd, {3, 0}, &bd_index),
+      UINT64_C(0x0801D000));
+  const loom_xdna_register_field_id_t core_trace =
+      LOOM_XDNA_REGISTER_FIELD_CORE_TRACE_CONTROL0_STOP_EVENT;
+  EXPECT_EQ(
+      loom_xdna_register_field_address(family, core_trace, {0, 2}, nullptr),
+      UINT64_C(0x022340D0));
+  const loom_xdna_register_field_id_t memory_bd =
+      LOOM_XDNA_REGISTER_FIELD_MEMORY_TILE_DMA_BD_WORD0_BUFFER_LENGTH;
+  EXPECT_EQ(
+      loom_xdna_register_field_address(family, memory_bd, {1, 1}, &bd_index),
+      UINT64_C(0x041A0000));
+  // Family-relative column zero is physical column one; col0/col4 addresses
+  // are not inside the four-column NPU1 partition.
+  EXPECT_EQ(loom_xdna_array_tile_address_extent(family, 4, 0), 0u);
+  EXPECT_EQ(
+      loom_xdna_array_tile_address_extent(family, 4, UINT32_C(0x0A000000)), 0u);
+}
+
+TEST(XdnaRegisterFactsTest, EncodesAndDecodesNpu1RegisterFields) {
+  const struct {
+    loom_xdna_register_field_id_t field;
+    int64_t values[4];
+  } cases[] = {
+      {LOOM_XDNA_REGISTER_FIELD_COMPUTE_MEMORY_DMA_BD_WORD5_LOCK_ACQUIRE_VALUE,
+       {-64, -1, 0, 63}},
+      {LOOM_XDNA_REGISTER_FIELD_MEMORY_TILE_DMA_BD_WORD7_LOCK_ACQUIRE_VALUE,
+       {-64, -1, 1, 63}},
+      {LOOM_XDNA_REGISTER_FIELD_SHIM_NOC_DMA_BD_WORD4_BURST_LENGTH,
+       {0, 1, 2, 3}},
+      {LOOM_XDNA_REGISTER_FIELD_CORE_TIMER_LOW_VALUE,
+       {0, 1, INT64_C(0x7FFFFFFF), UINT32_MAX}},
+      {LOOM_XDNA_REGISTER_FIELD_SHIM_PL_EVENT_GENERATE_EVENT, {0, 1, 126, 127}},
+      {LOOM_XDNA_REGISTER_FIELD_MEMORY_TILE_DMA_BD_WORD0_BUFFER_LENGTH,
+       {0, 1, 0x1FFFF, 0x1FFFF}},
+      {LOOM_XDNA_REGISTER_FIELD_COMPUTE_MEMORY_DMA_BD_WORD0_BASE_ADDRESS,
+       {0, 1, 0x3FFF, 0x3FFF}},
+  };
+  for (const auto& test_case : cases) {
+    SCOPED_TRACE(test_case.field);
+    const loom_xdna_register_field_info_t info =
+        loom_xdna_register_field_info(test_case.field);
+    for (int64_t value : test_case.values) {
+      const uint32_t encoded =
+          loom_xdna_register_field_encode(test_case.field, value);
+      EXPECT_EQ(loom_xdna_register_field_decode(test_case.field, encoded),
+                value);
+      EXPECT_EQ(encoded & ~(((info.bit_width == 32)
+                                 ? UINT32_MAX
+                                 : (UINT32_C(1) << info.bit_width) - 1)
+                            << info.least_significant_bit),
+                0u);
+    }
+  }
+  const loom_xdna_register_field_id_t signed_field =
+      LOOM_XDNA_REGISTER_FIELD_COMPUTE_MEMORY_DMA_BD_WORD5_LOCK_ACQUIRE_VALUE;
+  EXPECT_EQ(loom_xdna_register_field_decode(signed_field, 0xFFFFFFFFu), -1);
+  EXPECT_EQ(loom_xdna_register_field_decode(signed_field, 0x00000000u), 0);
+}
+
+TEST(XdnaRegisterFactsTest, SelectsShimDmaMuxFieldsFromFamilyFacts) {
+  const auto* npu1 = loom_xdna_npu1_array_family();
+  const auto* npu2 = loom_xdna_npu2_array_family();
+  const loom_xdna_dma_direction_t mm2s =
+      LOOM_XDNA_DMA_DIRECTION_MEMORY_TO_STREAM;
+  const loom_xdna_dma_direction_t s2mm =
+      LOOM_XDNA_DMA_DIRECTION_STREAM_TO_MEMORY;
+  for (const auto* family : {npu1, npu2}) {
+    SCOPED_TRACE(family->key);
+    EXPECT_EQ(loom_xdna_shim_dma_mux_field(family, mm2s, 3),
+              LOOM_XDNA_REGISTER_FIELD_SHIM_NOC_MUX_CONFIG_SOUTH3);
+    EXPECT_EQ(loom_xdna_shim_dma_mux_field(family, mm2s, 7),
+              LOOM_XDNA_REGISTER_FIELD_SHIM_NOC_MUX_CONFIG_SOUTH7);
+    EXPECT_EQ(loom_xdna_shim_dma_mux_field(family, mm2s, 0),
+              LOOM_XDNA_REGISTER_FIELD_INVALID);
+    EXPECT_EQ(loom_xdna_shim_dma_mux_field(family, mm2s, 2),
+              LOOM_XDNA_REGISTER_FIELD_INVALID);
+    EXPECT_EQ(loom_xdna_shim_dma_mux_field(family, s2mm, 2),
+              LOOM_XDNA_REGISTER_FIELD_SHIM_NOC_DEMUX_CONFIG_SOUTH2);
+    EXPECT_EQ(loom_xdna_shim_dma_mux_field(family, s2mm, 3),
+              LOOM_XDNA_REGISTER_FIELD_SHIM_NOC_DEMUX_CONFIG_SOUTH3);
+    // The register pattern names south4/south5 demux fields, but no family
+    // DMA channel selects them; family facts reject the unconnected lanes.
+    EXPECT_EQ(loom_xdna_shim_dma_mux_field(family, s2mm, 4),
+              LOOM_XDNA_REGISTER_FIELD_INVALID);
+    EXPECT_EQ(loom_xdna_shim_dma_mux_field(family, s2mm, 5),
+              LOOM_XDNA_REGISTER_FIELD_INVALID);
+    EXPECT_EQ(loom_xdna_shim_dma_mux_field(family, mm2s, 8),
+              LOOM_XDNA_REGISTER_FIELD_INVALID);
+    const loom_xdna_register_field_id_t field =
+        loom_xdna_shim_dma_mux_field(family, mm2s, 3);
+    EXPECT_EQ(loom_xdna_register_field_encode(field, 1), UINT32_C(0x400));
+    EXPECT_EQ(loom_xdna_register_field_decode(field, UINT32_C(0x400)), 1);
+    EXPECT_EQ(
+        loom_xdna_register_field_address(family, field, {0, 0}, nullptr),
+        ((uint64_t)family->physical_column_origin << family->column_shift) +
+            UINT64_C(0x1F000));
+  }
+  EXPECT_EQ(loom_xdna_shim_dma_mux_field(nullptr, mm2s, 3),
+            LOOM_XDNA_REGISTER_FIELD_INVALID);
+  EXPECT_EQ(loom_xdna_shim_dma_mux_field(
+                npu1, static_cast<loom_xdna_dma_direction_t>(3), 3),
+            LOOM_XDNA_REGISTER_FIELD_INVALID);
+}
+
 }  // namespace

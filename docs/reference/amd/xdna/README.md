@@ -9,6 +9,7 @@ command results.
 | Mechanism | Programming contract |
 | --- | --- |
 | [Programs and array configuration](programs.md) | Compute code, controller code, register configuration, ELF identity, and the complete program-preparation flow. |
+| [AIE2 / Phoenix transaction programs](aie2-transaction.md) | Non-ELF transaction product contract, NPU1 geometry, Loom emission mapping, supported/unsupported scope, and verification. |
 | [Integer matrix operands](matrix.md) | AIE2P vector operands, AIE4 panel layout, signedness, staging, activation, and reuse across products. |
 | [Native execution](execution.md) | Device identity, placement, instruction submission, program quiescence, memory lifetime and runtime power. |
 | [Tile DMA and task ownership](dma.md) | Descriptor fields, address generators, local locks, task queues, completion tokens, AIE2 transaction and CERT waits, [AIE4 fabric transfers](dma.md#aie4-fabric-transfers), and buffer reuse. |

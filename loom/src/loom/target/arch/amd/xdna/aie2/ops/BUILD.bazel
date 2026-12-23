@@ -1,0 +1,89 @@
+# Copyright 2026 The IREE Authors
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions.
+# See https://llvm.org/LICENSE.txt for license information.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+load(
+    "//loom/build_tools/bazel:build_defs.bzl",
+    "loom_cc_instance_library",
+    "loom_cc_library",
+    "loom_generated_cc_library",
+)
+
+package(
+    default_visibility = ["//visibility:private"],
+    features = ["layering_check"],
+    licenses = ["notice"],
+)
+
+loom_cc_library(
+    name = "op_defs",
+    hdrs = ["ops.h"],
+    textual_hdrs = ["ops.inc"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//loom/src/loom/ops:headers",
+        "//loom/src/loom/target:types",
+        "//loom/src/loom/target/arch/amd/xdna/aie2/records:record_defs",
+    ],
+)
+
+loom_cc_instance_library(
+    name = "builders",
+    srcs = ["builders.c"],
+    hdrs = ["ops.h"],
+    textual_hdrs = ["ops.inc"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//loom/src/loom/ir:builders",
+        "//loom/src/loom/ops:builders",
+        "//loom/src/loom/target:types",
+        "//loom/src/loom/target/arch/amd/xdna/aie2/records:record_defs",
+    ],
+)
+
+loom_generated_cc_library(
+    name = "ops",
+    srcs = [
+        "registry.c",
+        "target.c",
+    ],
+    hdrs = [
+        "registry.h",
+        "target.h",
+    ],
+    args = ["--dialect=aie2"],
+    extra_output_flags = [
+        "--ops-include",
+        "--builders",
+    ],
+    extra_outputs = [
+        "ops.inc",
+        "builders.c",
+    ],
+    generated_hdr_flags = ["--ops-header"],
+    generated_hdrs = ["ops.h"],
+    generated_src_flags = ["--tables"],
+    generated_srcs = ["tables.c"],
+    generator = "//loom/py/loom/gen/ops:c_tables_aie2_generator",
+    textual_hdrs = ["ops.inc"],
+    visibility = ["//loom/src/loom/target/arch/amd/xdna/aie2:__subpackages__"],
+    deps = [
+        ":builders",
+        "//loom/src/loom/error:error_defs",
+        "//loom/src/loom/error:parameter",
+        "//loom/src/loom/ir",
+        "//loom/src/loom/ops:op_defs",
+        "//loom/src/loom/ops:type_registry",
+        "//loom/src/loom/ops/func",
+        "//loom/src/loom/ops/target",
+        "//loom/src/loom/target:resolved_target",
+        "//loom/src/loom/target:types",
+        "//loom/src/loom/target/arch/amd/xdna:error_defs",
+        "//loom/src/loom/target/arch/amd/xdna/aie2:facts",
+        "//loom/src/loom/target/arch/amd/xdna/aie2:profile",
+        "//loom/src/loom/target/arch/amd/xdna/aie2/records:target_records",
+        "//runtime/src/iree/base",
+    ],
+)

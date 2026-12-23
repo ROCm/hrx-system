@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 ARCH_DEFINES = {
+    "LOOM_ARCH_AIE2": "aie2",
     "LOOM_ARCH_AIE2P": "aie2p",
     "LOOM_ARCH_AIE4": "aie4",
     "LOOM_ARCH_AMDGPU": "amdgpu",
@@ -82,7 +83,9 @@ TARGET_PRESETS = (
         option="LOOM_TARGET_ALL_AMD_NPU",
         description="Build Loom AMD NPU and supporting VM capabilities.",
         includes=("vm",),
-        capabilities=TargetCapabilities(("aie2p", "aie4"), ("elf",), ("iree_hal",)),
+        capabilities=TargetCapabilities(
+            ("aie2", "aie2p", "aie4"), ("elf",), ("iree_hal",)
+        ),
     ),
     TargetPreset(
         key="amd",

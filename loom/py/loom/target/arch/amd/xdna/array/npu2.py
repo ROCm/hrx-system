@@ -881,6 +881,7 @@ NPU2_ARRAY_FAMILY = ArrayFamily(
     architecture=Architecture.AIE2P,
     column_count=8,
     row_count=6,
+    physical_column_origin=0,
     column_shift=25,
     row_shift=20,
     core_data_address_bits=20,

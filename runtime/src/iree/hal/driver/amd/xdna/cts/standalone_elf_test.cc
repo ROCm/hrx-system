@@ -17,6 +17,9 @@ namespace iree::hal::amd::xdna::cts {
 namespace {
 
 TEST_F(XdnaNativeTest, RunsStandaloneHelloWorld) {
+  if (!SupportsAie2pExecutables()) {
+    GTEST_SKIP() << "requires an AIE2P executable target";
+  }
   const auto* file = iree_hal_amd_xdna_test_full_elf_42_create();
   iree::Status status(
       LoadElf(*file, IREE_SV("main:sequence"), &executable_, &function_));
@@ -50,6 +53,9 @@ TEST_F(XdnaNativeTest, RunsStandaloneHelloWorld) {
 }
 
 TEST_F(XdnaNativeTest, RunsStandaloneVectorScalarAddAcrossNativeDispatch) {
+  if (!SupportsAie2pExecutables()) {
+    GTEST_SKIP() << "requires an AIE2P executable target";
+  }
   const auto* file = iree_hal_amd_xdna_test_vector_scalar_add_create();
   iree::Status status(LoadElf(*file, IREE_SV("main:sequence"),
                               &alternate_executable_, &alternate_function_));
@@ -108,6 +114,9 @@ TEST_F(XdnaNativeTest, RunsStandaloneVectorScalarAddAcrossNativeDispatch) {
 }
 
 TEST_F(XdnaNativeTest, ReplaysPendingStandaloneBatchesAcrossExecutableReload) {
+  if (!SupportsAie2pExecutables()) {
+    GTEST_SKIP() << "requires an AIE2P executable target";
+  }
   ASSERT_NO_FATAL_FAILURE(LoadMultiply());
   const auto& image = *iree_hal_amd_xdna_test_vector_scalar_add_create();
   constexpr size_t kWordCount = 1024;

@@ -1,0 +1,135 @@
+// AIE2 source-to-Low lowering for scalar/integer and scalar local memory.
+// RUN: emit source-low output=low
+
+aie2.target<core> @core
+
+func.def target(@core) @scalar_arith(%a: i32, %b: i32) -> (i32) {
+  %c = scalar.constant 7 : i32
+  %sum = scalar.addi %a, %b : i32
+  %masked = scalar.andi %sum, %c : i32
+  %toggled = scalar.xori %masked, %a : i32
+  %product = scalar.muli %toggled, %b : i32
+  func.return %product : i32
+}
+
+func.def target(@core) @predicate_arith(%a: i1, %b: i1) -> (i1) {
+  %sum = scalar.addi %a, %b : i1
+  %both = scalar.muli %sum, %a : i1
+  func.return %both : i1
+}
+
+func.def target(@core) @index_bits(%a: index, %b: index) -> (index) {
+  %either = index.ori %a, %b : index
+  %both = index.andi %either, %a : index
+  func.return %both : index
+}
+
+func.def target(@core) @compare(%a: i32, %b: i32) -> (i1, i1) {
+  %equal = scalar.cmpi eq, %a, %b : i32
+  %less = scalar.cmpi slt, %a, %b : i32
+  func.return %equal, %less : i1, i1
+}
+
+func.def target(@core) @load_i32(%storage: buffer) -> (i32) {
+  %zero = index.constant 0 : offset
+  %values = buffer.view %storage[%zero] : buffer -> view<4xi32>
+  %value = view.load %values[0] : view<4xi32> -> i32
+  func.return %value : i32
+}
+
+func.def target(@core) @store_i32(%storage: buffer, %value: i32) {
+  %zero = index.constant 0 : offset
+  %values = buffer.view %storage[%zero] : buffer -> view<4xi32>
+  view.store %value, %values[0] : i32, view<4xi32>
+  func.return
+}
+
+func.def target(@core) @branch(%condition: i1, %a: i32, %b: i32) -> (i32) {
+  %result = scf.if %condition -> (i32) {
+    %sum = scalar.addi %a, %b : i32
+    scf.yield %sum : i32
+  } else {
+    scf.yield %a : i32
+  }
+  func.return %result : i32
+}
+
+func.def target(@core) @conditional_store(%storage: buffer, %value: i32, %condition: i1) {
+  %zero = index.constant 0 : offset
+  %values = buffer.view %storage[%zero] : buffer -> view<4xi32>
+  scf.if %condition {
+    view.store %value, %values[0] : i32, view<4xi32>
+  }
+  func.return
+}
+
+func.def target(@core) @shift_cast(%value: i32, %amount: i32) -> (i32, i16) {
+  %left = scalar.shli %value, %amount : i32
+  %bits = scalar.trunci %left : i32 to i16
+  func.return %left, %bits : i32, i16
+}
+
+// ----
+low.func.def target<amd.xdna.aie2.core>(@core) abi(object_function) @scalar_arith(%a: reg<amd.xdna.aie2.er>, %b: reg<amd.xdna.aie2.er>) -> (reg<amd.xdna.aie2.er>) asm {
+  %c = movxm.lng.cg.bank.mmvscldstcg.er 7
+  %sum = add %a, %b
+  %masked = and %sum, %c
+  %toggled = xor %masked, %a
+  %product = mul.mul.r.rr %toggled, %b
+  return %product
+}
+
+low.func.def target<amd.xdna.aie2.core>(@core) abi(object_function) @predicate_arith(%a: reg<amd.xdna.aie2.er>, %b: reg<amd.xdna.aie2.er>) -> (reg<amd.xdna.aie2.er>) asm {
+  %sum = xor %a, %b
+  %both = and %sum, %a
+  return %both
+}
+
+low.func.def target<amd.xdna.aie2.core>(@core) abi(object_function) @index_bits(%a: reg<amd.xdna.aie2.er>, %b: reg<amd.xdna.aie2.er>) -> (reg<amd.xdna.aie2.er>) asm {
+  %either = or %a, %b
+  %both = and %either, %a
+  return %both
+}
+
+low.func.def target<amd.xdna.aie2.core>(@core) abi(object_function) @compare(%a: reg<amd.xdna.aie2.er>, %b: reg<amd.xdna.aie2.er>) -> (reg<amd.xdna.aie2.er>, reg<amd.xdna.aie2.er>) asm {
+  %equal = eq %a, %b
+  %less = lt %a, %b
+  return %equal, %less
+}
+
+low.func.def target<amd.xdna.aie2.core>(@core) abi(object_function) @load_i32() -> (reg<amd.xdna.aie2.er>) asm {
+  %storage = resource<native_pointer> {index = 0, source_type = buffer} : reg<amd.xdna.aie2.ep>
+  %value = lda.dms.lda.idx.imm.bank.mldascl.er %storage, 0
+  return %value
+}
+
+low.func.def target<amd.xdna.aie2.core>(@core) abi(object_function) @store_i32(%value: reg<amd.xdna.aie2.er>) asm {
+  %storage = resource<native_pointer> {index = 0, source_type = buffer} : reg<amd.xdna.aie2.ep>
+  st.memory.i32.imm %value, %storage, 0
+  return
+}
+
+low.func.def target<amd.xdna.aie2.core>(@core) abi(object_function) @branch(%condition: reg<amd.xdna.aie2.er>, %a: reg<amd.xdna.aie2.er>, %b: reg<amd.xdna.aie2.er>) -> (reg<amd.xdna.aie2.er>) asm {
+  %sum = add %a, %b
+  %87 = mov.mv.cg.bank.dst.er 1
+  %88 = sub %87, %condition
+  %89 = and %sum, %condition
+  %90 = and %a, %88
+  %result = or %89, %90
+  return %result
+}
+
+low.func.def target<amd.xdna.aie2.core>(@core) abi(object_function) @conditional_store(%value: reg<amd.xdna.aie2.er>, %condition: reg<amd.xdna.aie2.er>) asm {
+  %storage = resource<native_pointer> {index = 0, source_type = buffer} : reg<amd.xdna.aie2.ep>
+  low.cond_br %condition, ^_bb1, ^_bb2 : reg<amd.xdna.aie2.er>
+^_bb1:
+  st.memory.i32.imm %value, %storage, 0
+  low.br ^_bb2
+^_bb2:
+  return
+}
+
+low.func.def target<amd.xdna.aie2.core>(@core) abi(object_function) @shift_cast(%value: reg<amd.xdna.aie2.er>, %amount: reg<amd.xdna.aie2.er>) -> (reg<amd.xdna.aie2.er>, reg<amd.xdna.aie2.er>) asm {
+  %bits = lshl %value, %amount
+  return %bits, %bits
+}

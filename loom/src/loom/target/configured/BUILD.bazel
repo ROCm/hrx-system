@@ -29,6 +29,12 @@ _CONFIGURED_TARGET_COPTS = (
         "//conditions:default": [],
     }) +
     iree_select({
+        "//loom/config/arch:aie2": [
+            "-DLOOM_CONFIG_TARGET_HAVE_AIE2=1",
+        ],
+        "//conditions:default": [],
+    }) +
+    iree_select({
         "//loom/config/arch:aie2p": [
             "-DLOOM_CONFIG_TARGET_HAVE_AIE2P=1",
         ],
@@ -72,6 +78,12 @@ _CONFIGURED_TARGET_DEPS = (
         "//conditions:default": [],
     }) +
     iree_select({
+        "//loom/config/arch:aie2": [
+            "//loom/src/loom/target/arch/amd/xdna/aie2:provider",
+        ],
+        "//conditions:default": [],
+    }) +
+    iree_select({
         "//loom/config/arch:aie2p": [
             "//loom/src/loom/target/arch/amd/xdna/aie2p:provider",
         ],
@@ -111,6 +123,12 @@ _CONFIGURED_IR_DEPS = (
     iree_select({
         "//loom/config/arch:amdgpu": [
             "//loom/src/loom/target/arch/amdgpu:ir_provider",
+        ],
+        "//conditions:default": [],
+    }) +
+    iree_select({
+        "//loom/config/arch:aie2": [
+            "//loom/src/loom/target/arch/amd/xdna/aie2:ir_provider",
         ],
         "//conditions:default": [],
     }) +

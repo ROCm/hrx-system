@@ -8,9 +8,28 @@
 
 #include "loom/target/arch/amd/xdna/array_facts_tables.inl"
 
+const loom_xdna_array_family_t* loom_xdna_npu1_array_family(void) {
+  return &loom_xdna_npu1_partitions[IREE_ARRAYSIZE(loom_xdna_npu1_partitions) -
+                                    1];
+}
+
 const loom_xdna_array_family_t* loom_xdna_npu2_array_family(void) {
   return &loom_xdna_npu2_partitions[IREE_ARRAYSIZE(loom_xdna_npu2_partitions) -
                                     1];
+}
+
+const loom_xdna_array_family_t* loom_xdna_array_family_for_architecture(
+    loom_xdna_architecture_t architecture) {
+  switch (architecture) {
+    case LOOM_XDNA_ARCHITECTURE_AIE2:
+      return loom_xdna_npu1_array_family();
+    case LOOM_XDNA_ARCHITECTURE_AIE2P:
+      return loom_xdna_npu2_array_family();
+    case LOOM_XDNA_ARCHITECTURE_AIE4:
+      return NULL;
+    default:
+      return NULL;
+  }
 }
 
 uint64_t loom_xdna_array_tile_address_extent(
@@ -19,7 +38,9 @@ uint64_t loom_xdna_array_tile_address_extent(
   const uint32_t column_offset =
       address & ((UINT32_C(1) << family->column_shift) - 1);
   const uint32_t row = column_offset >> family->row_shift;
-  if ((address >> family->column_shift) >= column_count ||
+  const uint32_t column = address >> family->column_shift;
+  if (column < family->physical_column_origin ||
+      column - family->physical_column_origin >= column_count ||
       row >= family->address_row_count) {
     return 0;
   }
@@ -59,9 +80,43 @@ loom_xdna_tile_resource_totals_t loom_xdna_array_resource_totals(
   };
 }
 
-const loom_xdna_stream_port_range_t* loom_xdna_array_stream_port_range(
+const loom_xdna_event_id_facts_t* loom_xdna_array_named_event_by_id(
+    const loom_xdna_array_family_t* family, loom_xdna_register_module_t module,
+    uint16_t event_id) {
+  if (family == NULL) {
+    return NULL;
+  }
+  for (uint16_t i = 0; i < family->event_id_count; ++i) {
+    const loom_xdna_event_id_facts_t* event = &family->event_ids[i];
+    if (event->module == module && event->event_id == event_id) {
+      return event;
+    }
+  }
+  return NULL;
+}
+
+const loom_xdna_event_id_facts_t* loom_xdna_array_named_event_by_name(
+    const loom_xdna_array_family_t* family, loom_xdna_register_module_t module,
+    iree_string_view_t name) {
+  if (family == NULL) {
+    return NULL;
+  }
+  for (uint16_t i = 0; i < family->event_id_count; ++i) {
+    const loom_xdna_event_id_facts_t* event = &family->event_ids[i];
+    if (event->module == module &&
+        iree_string_view_equal(iree_make_cstring_view(event->name), name)) {
+      return event;
+    }
+  }
+  return NULL;
+}
+
+const loom_xdna_stream_port_range_t* loom_xdna_array_stream_port_range_lookup(
     const loom_xdna_array_family_t* family, loom_xdna_tile_kind_t tile_kind,
     loom_xdna_stream_direction_t direction, loom_xdna_stream_port_t port) {
+  if (family == NULL) {
+    return NULL;
+  }
   for (uint8_t i = 0; i < family->stream_port_count; ++i) {
     const loom_xdna_stream_port_range_t* range = &family->stream_ports[i];
     if (range->tile_kind == tile_kind && range->direction == direction &&
@@ -69,8 +124,17 @@ const loom_xdna_stream_port_range_t* loom_xdna_array_stream_port_range(
       return range;
     }
   }
-  IREE_ASSERT_UNREACHABLE("generated stream ports cover target routing");
   return NULL;
+}
+
+const loom_xdna_stream_port_range_t* loom_xdna_array_stream_port_range(
+    const loom_xdna_array_family_t* family, loom_xdna_tile_kind_t tile_kind,
+    loom_xdna_stream_direction_t direction, loom_xdna_stream_port_t port) {
+  const loom_xdna_stream_port_range_t* range =
+      loom_xdna_array_stream_port_range_lookup(family, tile_kind, direction,
+                                               port);
+  IREE_ASSERT(range != NULL, "generated stream ports cover target routing");
+  return range;
 }
 
 uint32_t loom_xdna_array_stream_destination_channels(

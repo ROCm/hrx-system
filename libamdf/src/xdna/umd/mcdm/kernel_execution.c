@@ -712,12 +712,13 @@ static amdf_status_t amdf_windows_xdna_kernel_execution_admit_elf(
   const amdf_xdna_device_profile_t* profile = execution->device->profile;
   const uint64_t offset = amdf_windows_xdna_elf_admission_offset(
       profile->info->instruction.address_alignment);
-  amdf_xdna_elf_admission_write(profile->transaction.device_generation,
-                                (uint8_t)profile->info->array.row_count,
-                                (uint8_t)profile->rows.memory_count,
-                                allocation->firmware_address,
-                                AMDF_XDNA_BOOTSTRAP_PDI_BYTE_LENGTH,
-                                (uint8_t*)allocation->host_pointer + offset);
+  amdf_xdna_elf_admission_write(
+      profile->transaction.device_generation,
+      (uint8_t)profile->info->array.column_count,
+      (uint8_t)profile->info->array.row_count,
+      (uint8_t)profile->rows.memory_count, allocation->firmware_address,
+      AMDF_XDNA_BOOTSTRAP_PDI_BYTE_LENGTH,
+      (uint8_t*)allocation->host_pointer + offset);
   amdf_status_t status = amdf_windows_xdna_private_allocation_publish(
       allocation, offset, AMDF_XDNA_ELF_ADMISSION_BYTE_LENGTH);
   if (!amdf_status_is_ok(status)) {

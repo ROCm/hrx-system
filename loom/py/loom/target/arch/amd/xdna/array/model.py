@@ -32,7 +32,10 @@ class Provenance(IntFlag):
 class Architecture(Enum):
     """Independent AIE instruction-set identity."""
 
+    # Existing member spellings/values are part of the Python schema ABI.
+    AIE2 = "aie2"
     AIE2P = "aie2p"
+    AIE4 = "aie4"
 
 
 class TileKind(Enum):
@@ -174,12 +177,22 @@ class TileResourceTotals:
 
 
 @dataclass(frozen=True, slots=True)
+class EventIdFacts:
+    """One semantically named event identifier inside a module domain."""
+
+    event_id: int
+    name: str
+
+
+@dataclass(frozen=True, slots=True)
 class EventModuleFacts:
     """Event identifier domain implemented by one register module."""
 
     module: RegisterModule
     event_count: int
     named_event_count: int
+    # Sorted named identifiers, when the family records the complete mapping.
+    named_events: tuple[EventIdFacts, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -242,6 +255,8 @@ class ArrayFamily:
     architecture: Architecture
     column_count: int
     row_count: int
+    # Physical column represented by family-relative column zero.
+    physical_column_origin: int
     column_shift: int
     row_shift: int
     # Width of a compute core's data pointer, independent of the array bus.
@@ -252,6 +267,50 @@ class ArrayFamily:
     stream_ports: tuple[StreamPortRange, ...]
     registers: tuple[RegisterPattern, ...]
     provenance: Provenance
+
+
+class ArrayFamilyRegistry:
+    """Validated immutable registry of materialized array families.
+
+    Families remain distinct source records keyed by their stable key and
+    instruction-set architecture. The C ABI carries the architecture identity
+    independently, so each architecture maps to at most one complete family.
+    """
+
+    def __init__(self, families: tuple[ArrayFamily, ...] = ()) -> None:
+        validated: list[ArrayFamily] = []
+        keys: set[str] = set()
+        architectures: set[Architecture] = set()
+        for family in families:
+            validate_array_family(family)
+            if family.key in keys:
+                raise ValueError(f"duplicate array family key: {family.key}")
+            if family.architecture in architectures:
+                raise ValueError(
+                    f"duplicate array family architecture: {family.architecture.value}"
+                )
+            keys.add(family.key)
+            architectures.add(family.architecture)
+            validated.append(family)
+        self._families = tuple(validated)
+
+    @property
+    def families(self) -> tuple[ArrayFamily, ...]:
+        return self._families
+
+    def for_architecture(self, architecture: Architecture) -> ArrayFamily | None:
+        """Returns the registered family for |architecture|, or None."""
+        for family in self._families:
+            if family.architecture is architecture:
+                return family
+        return None
+
+    def for_key(self, key: str) -> ArrayFamily | None:
+        """Returns the registered family for |key|, or None."""
+        for family in self._families:
+            if family.key == key:
+                return family
+        return None
 
 
 def tile_resource_totals(family: ArrayFamily, tile: TileFacts) -> TileResourceTotals:
@@ -534,6 +593,126 @@ def dma_loopbacks(
                     sources[sender] |= 1 << receiver
                     destinations[receiver] |= 1 << sender
     return tuple(sources), tuple(destinations)
+
+
+def tile_facts_at(family: ArrayFamily, column: int, row: int) -> TileFacts:
+    """Returns tile facts for an admitted family-relative coordinate."""
+    if column < 0 or column >= family.column_count:
+        raise ValueError(f"{family.key}: column {column} is outside the family")
+    if row < 0 or row >= family.row_count:
+        raise ValueError(f"{family.key}: row {row} is outside the family")
+    for tile in family.tiles:
+        if tile.first_row <= row < tile.first_row + tile.row_count:
+            return tile
+    raise ValueError(f"{family.key}: row {row} has no tile facts")
+
+
+def stream_port_range(
+    family: ArrayFamily,
+    tile_kind: TileKind,
+    direction: StreamDirection,
+    port: StreamPort,
+) -> StreamPortRange:
+    """Returns the unique programmable ordinal range for a stream port."""
+    for row in family.stream_ports:
+        if (
+            row.tile_kind is tile_kind
+            and row.direction is direction
+            and row.port is port
+        ):
+            return row
+    raise ValueError(
+        f"{family.key}: {tile_kind.value}.{direction.value} has no "
+        f"{port.value} stream port"
+    )
+
+
+def stream_port_ordinal(
+    family: ArrayFamily,
+    tile_kind: TileKind,
+    direction: StreamDirection,
+    port: StreamPort,
+    channel: int,
+) -> int:
+    """Maps a port-local channel to its programmable switch ordinal."""
+    row = stream_port_range(family, tile_kind, direction, port)
+    if channel < 0 or channel >= row.count:
+        raise ValueError(
+            f"{family.key}: {tile_kind.value}.{direction.value}.{port.value} "
+            f"channel {channel} is out of range"
+        )
+    return row.ordinal + channel
+
+
+def stream_destination_channels(
+    family: ArrayFamily,
+    tile_kind: TileKind,
+    source_port: StreamPort,
+    source_channel: int,
+    destination_port: StreamPort,
+) -> int:
+    """Returns a bitmask of legal destination-port channels."""
+    source = stream_port_range(family, tile_kind, StreamDirection.SLAVE, source_port)
+    destination = stream_port_range(
+        family, tile_kind, StreamDirection.MASTER, destination_port
+    )
+    if source_channel < 0 or source_channel >= source.count:
+        raise ValueError(
+            f"{family.key}: {tile_kind.value}.{source_port.value} channel "
+            f"{source_channel} is out of range"
+        )
+    mask = source.connections[source_channel] >> destination.ordinal
+    return mask & ((1 << destination.count) - 1)
+
+
+def is_legal_stream_connection(
+    family: ArrayFamily,
+    tile_kind: TileKind,
+    source_port: StreamPort,
+    source_channel: int,
+    destination_port: StreamPort,
+    destination_channel: int,
+) -> bool:
+    """Returns whether one slave-to-master switch connection is physically legal."""
+    source = stream_port_range(family, tile_kind, StreamDirection.SLAVE, source_port)
+    destination = stream_port_range(
+        family, tile_kind, StreamDirection.MASTER, destination_port
+    )
+    if (
+        source_channel < 0
+        or source_channel >= source.count
+        or destination_channel < 0
+        or destination_channel >= destination.count
+    ):
+        return False
+    channels = stream_destination_channels(
+        family, tile_kind, source_port, source_channel, destination_port
+    )
+    return (channels & (1 << destination_channel)) != 0
+
+
+def event_module_facts(family: ArrayFamily, module: RegisterModule) -> EventModuleFacts:
+    """Returns the event-domain facts for one register module."""
+    for event in family.events:
+        if event.module is module:
+            return event
+    raise ValueError(f"{family.key}: {module.value} has no event domain")
+
+
+def event_id(family: ArrayFamily, module: RegisterModule, name: str) -> int:
+    """Resolves one named event identifier for a module."""
+    for event in event_module_facts(family, module).named_events:
+        if event.name == name:
+            return event.event_id
+    raise ValueError(f"{family.key}: unknown {module.value} event {name!r}")
+
+
+def event_name(family: ArrayFamily, module: RegisterModule, event_id_value: int) -> str:
+    """Resolves one event identifier back to its semantic name."""
+    for event in event_module_facts(family, module).named_events:
+        if event.event_id == event_id_value:
+            return event.name
+    raise ValueError(f"{family.key}: unnamed {module.value} event {event_id_value}")
 
 
 def _validate_stream_ports(family: ArrayFamily) -> None:
@@ -830,6 +1009,47 @@ def _validate_dma_register_fields(family: ArrayFamily, tile: TileFacts) -> None:
             raise ValueError(f"{tile.kind.value}: DMA queue token field is not boolean")
 
 
+def _validate_shim_dma_register_fields(family: ArrayFamily, tile: TileFacts) -> None:
+    """Checks that every shim DMA channel has a matching mux/demux field."""
+    dma = tile.dma
+    if tile.kind is not TileKind.SHIM_NOC or dma is None:
+        return
+    mux_pattern = next(
+        (
+            pattern
+            for pattern in family.registers
+            if pattern.module is RegisterModule.SHIM_NOC
+            and pattern.key.endswith(".mux_config")
+        ),
+        None,
+    )
+    demux_pattern = next(
+        (
+            pattern
+            for pattern in family.registers
+            if pattern.module is RegisterModule.SHIM_NOC
+            and pattern.key.endswith(".demux_config")
+        ),
+        None,
+    )
+    if mux_pattern is None or demux_pattern is None:
+        raise ValueError(
+            f"{family.key}: shim DMA requires mux_config and demux_config registers"
+        )
+    mux_fields = {field.name for field in mux_pattern.fields}
+    demux_fields = {field.name for field in demux_pattern.fields}
+    for channel in dma.memory_to_stream_channels:
+        if f"south{channel}" not in mux_fields:
+            raise ValueError(
+                f"{family.key}: shim DMA channel {channel} has no mux register field"
+            )
+    for channel in dma.stream_to_memory_channels:
+        if f"south{channel}" not in demux_fields:
+            raise ValueError(
+                f"{family.key}: shim DMA channel {channel} has no demux register field"
+            )
+
+
 def validate_array_family(family: ArrayFamily) -> None:
     """Validates one complete materialized physical-array fact set."""
     if not family.key or family.revision <= 0:
@@ -841,6 +1061,9 @@ def validate_array_family(family: ArrayFamily) -> None:
     if (
         family.column_count > _UINT16_MAXIMUM
         or family.row_count > _UINT16_MAXIMUM
+        or family.physical_column_origin < 0
+        or family.physical_column_origin > _UINT16_MAXIMUM
+        or family.physical_column_origin + family.column_count > 1 << 16
         or len(family.tiles) > _UINT8_MAXIMUM
         or sum(len(tile.memory.load_windows) for tile in family.tiles) > _UINT16_MAXIMUM
         or len(family.events) > _UINT8_MAXIMUM
@@ -895,6 +1118,14 @@ def validate_array_family(family: ArrayFamily) -> None:
         _validate_dma(tile)
         _validate_tile_memory(tile, family)
         _validate_load_window_resources(family, tile)
+        if family.architecture is Architecture.AIE2:
+            if tile.dma is not None and tile.dma.supports_padding:
+                raise ValueError(f"{family.key}: AIE2 DMA does not support padding")
+            if (
+                tile.memory.vector_alignment > 32
+                or tile.memory.accumulator_alignment > 32
+            ):
+                raise ValueError(f"{family.key}: AIE2 tile alignment exceeds 256 bits")
     if covered_rows != set(range(family.row_count)):
         raise ValueError(f"{family.key}: tile rows do not cover the array")
     resource_totals = tuple(tile_resource_totals(family, tile) for tile in family.tiles)
@@ -941,7 +1172,8 @@ def validate_array_family(family: ArrayFamily) -> None:
         raise ValueError(f"{family.key}: tile apertures overlap the next column")
     if (
         address_rows - 1 > _UINT8_MAXIMUM
-        or family.column_count << family.column_shift > 1 << 32
+        or (family.physical_column_origin + family.column_count) << family.column_shift
+        > 1 << 32
     ):
         raise ValueError(f"{family.key}: configuration address overflows")
     event_modules = [event.module for event in family.events]
@@ -958,10 +1190,33 @@ def validate_array_family(family: ArrayFamily) -> None:
         for event in family.events
     ):
         raise ValueError(f"{family.key}: invalid event domain")
+    for event in family.events:
+        if not event.named_events:
+            continue
+        if len(event.named_events) != event.named_event_count:
+            raise ValueError(
+                f"{family.key}: {event.module.value} named event count disagrees"
+            )
+        previous_id = -1
+        names: set[str] = set()
+        for named in event.named_events:
+            if (
+                named.event_id < 0
+                or named.event_id >= event.event_count
+                or named.event_id <= previous_id
+                or not named.name
+                or named.name in names
+            ):
+                raise ValueError(
+                    f"{family.key}: invalid named event for {event.module.value}"
+                )
+            previous_id = named.event_id
+            names.add(named.name)
     _validate_stream_ports(family)
     _validate_registers(family)
     for tile in family.tiles:
         _validate_dma_register_fields(family, tile)
+        _validate_shim_dma_register_fields(family, tile)
 
 
 def maximum_encoded_dma_transfer_length(tile: TileFacts) -> int:

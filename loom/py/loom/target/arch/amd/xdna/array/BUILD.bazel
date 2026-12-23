@@ -34,6 +34,16 @@ iree_py_library(
     deps = [":model"],
 )
 
+iree_py_library(
+    name = "npu1",
+    srcs = ["npu1.py"],
+    visibility = [
+        "//loom/py/loom/gen/target/arch/amd/xdna:__subpackages__",
+        "//loom/py/loom/target/arch/amd/xdna:__subpackages__",
+    ],
+    deps = [":model"],
+)
+
 iree_py_test(
     name = "npu2_test",
     srcs = [
@@ -45,5 +55,19 @@ iree_py_test(
     deps = [
         ":model",
         ":npu2",
+    ],
+)
+
+iree_py_test(
+    name = "npu1_test",
+    srcs = [
+        "npu1_test.py",
+        "//loom/py/loom/tools:pytest_style_runner.py",
+    ],
+    args = ["loom.target.arch.amd.xdna.array.npu1_test"],
+    main = "pytest_style_runner.py",
+    deps = [
+        ":model",
+        ":npu1",
     ],
 )

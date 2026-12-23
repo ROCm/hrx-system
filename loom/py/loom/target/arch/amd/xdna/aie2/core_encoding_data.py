@@ -1,0 +1,1575 @@
+# Copyright 2026 The IREE Authors
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions.
+# See https://llvm.org/LICENSE.txt for license information.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+"""Owned AIE2 (Phoenix/NPU1) instruction and bundle encoding facts.
+
+Normalized from the pinned LLVM-AIE AIE2 backend sources and BinaryOutput
+fixtures below. This is AIE2-specific data kept separate from AIE2P: AIE2 has
+distinct slot widths (21-bit lda/st, 16-bit ldb), MV/ALU encodings, and
+composite packet formats. LLVM-AIE is an extraction and differential-testing
+oracle only; normal Loom builds have no dependency on LLVM or its TableGen
+runtime.
+
+Excluded AIE2P-only or unproven forms: BFP/MX/BFP16/EBS8/EBS16, FP8,
+FIFO/load_fifo/store_fifo, 2048-bit DM accumulators, ELF/preempt, and
+AIE2P-specific encoding tables. Unknown instructions remain absent rather than
+being aliased to AIE2P records. LLVM's codegen-only MOV_OR selector alias is
+not a separate physical form.
+"""
+
+from loom.target.arch.amd.xdna.aie.encoding import (
+    BundleInstance,
+    EncodingWitness,
+    InstructionInstance,
+    encoding_table_from_records,
+)
+
+# Exact LLVM-AIE revision used as the extraction oracle (approved AIE2 pin).
+LLVM_AIE_SOURCE_COMMIT = "a4c2bbf4fdaff89a184e392cc5132ce492a3235c"
+
+# Largest encoded AIE2 bundle, in bytes (128-bit packet).
+MAX_PACKET_BYTES = 16
+
+# AIE2Slots.td slot widths.
+SLOT_BIT_COUNTS = {
+    "alu": 20,
+    "lda": 21,
+    "ldb": 16,
+    "lng": 42,
+    "mv": 22,
+    "nop": 1,
+    "st": 21,
+    "vec": 26,
+}
+
+# Complete instruction encodings extracted from the pinned LLVM-AIE AIE2
+# TableGen sources (AIE2GenInstrFormats.td, AIE2InstrInfo.td,
+# AIE2GenInstrInfo.td, AIE2GenFixupInstrInfo.td). All forms use LLVM's
+# explicitly declared operand field names. Delay-slot branches/return use 5
+# slots (AIEBaseInstrInfo NumDelaySlots).
+#
+# name|slot|fixed value|delay slots|field@target:value:count,...;...
+_INSTRUCTION_ENCODING_RECORDS = """\
+ABS|alu|238|0|mRx@10:0:5;mRx0@15:0:5
+ACQ_COND_mLockId_imm|alu|c04|0|id@14:0:6;mRy@5:0:5
+ACQ_COND_mLockId_reg|alu|2c04|0|mRx@15:0:5;mRy@5:0:5
+ACQ_mLockId_imm|alu|404|0|id@14:0:6;mRy@5:0:5
+ACQ_mLockId_reg|alu|2404|0|mRx@15:0:5;mRy@5:0:5
+ADC|alu|5|0|mRx@10:0:5;mRx0@15:0:5;mRy@5:0:5
+ADD|alu|1|0|mRx@10:0:5;mRx0@15:0:5;mRy@5:0:5
+ADD_NC|mv|33|0|dst@15:0:7;imm@2:0:2,6:2:4;s0@10:0:5
+ADD_add_r_ri|alu|6|0|mRx@10:0:5;mRx0@15:0:5;c7s@3:0:7
+AND|alu|9|0|mRx@10:0:5;mRx0@15:0:5;mRy@5:0:5
+ASHL|alu|1d|0|mRx@10:0:5;mRx0@15:0:5;mRy@5:0:5
+CLB|alu|38|0|mRx@10:0:5;mRx0@15:0:5
+CLZ|alu|78|0|mRx@10:0:5;mRx0@15:0:5
+DIVS|alu|14|0|d0@10:0:5;s0@15:0:5;s1@5:0:5
+DONE|alu|10|0|-
+EQ|alu|f|0|mRx@10:0:5;mRx0@15:0:5;mRy@5:0:5
+EQZ|alu|1b8|0|mRx@10:0:5;mRx0@15:0:5
+EVENT|alu|20|0|val@18:0:2
+EXTENDs16|alu|f8|0|mRx@10:0:5;mRx0@15:0:5
+EXTENDs8|alu|b8|0|mRx@10:0:5;mRx0@15:0:5
+EXTENDu16|alu|178|0|mRx@10:0:5;mRx0@15:0:5
+EXTENDu8|alu|138|0|mRx@10:0:5;mRx0@15:0:5
+GE|alu|13|0|mRx@10:0:5;mRx0@15:0:5;mRy@5:0:5
+GEU|alu|17|0|mRx@10:0:5;mRx0@15:0:5;mRy@5:0:5
+JL|lng|4|5|cpmaddr@17:0:20
+JL_IND|alu|28|5|mPm@7:0:3
+JNZ|lng|10006|5|mRx@37:0:5;cpmaddr@17:0:20
+JNZD|alu|18|5|mPm@7:0:3;mRx@10:0:5;mRx0@15:0:5
+JZ|lng|6|5|mRx@37:0:5;cpmaddr@17:0:20
+J_jump_imm|lng|2|5|cpmaddr@17:0:20
+J_jump_ind|alu|8|5|mPm@7:0:3
+LDA_2D_S16_dmhb_lda|lda|6807|0|mRa@3:0:5;mod@15:0:3;ptr@18:0:3
+LDA_2D_S8_dmhb_lda|lda|6007|0|mRa@3:0:5;mod@15:0:3;ptr@18:0:3
+LDA_2D_U16_dmhb_lda|lda|6c07|0|mRa@3:0:5;mod@15:0:3;ptr@18:0:3
+LDA_2D_U8_dmhb_lda|lda|6407|0|mRa@3:0:5;mod@15:0:3;ptr@18:0:3
+LDA_2D_dms_lda|lda|6201|0|mLdaScl@1:0:7;mod@15:0:3;ptr@18:0:3
+LDA_2D_dmv_lda_q|lda|6203|0|dst@6:0:2;mod@15:0:3;ptr@18:0:3
+LDA_3D_S16_dmhb_lda|lda|807|0|mRa@3:0:5;mod@15:0:2;ptr@18:0:3
+LDA_3D_S8_dmhb_lda|lda|7|0|mRa@3:0:5;mod@15:0:2;ptr@18:0:3
+LDA_3D_U16_dmhb_lda|lda|c07|0|mRa@3:0:5;mod@15:0:2;ptr@18:0:3
+LDA_3D_U8_dmhb_lda|lda|407|0|mRa@3:0:5;mod@15:0:2;ptr@18:0:3
+LDA_3D_dms_lda|lda|201|0|mLdaScl@1:0:7;mod@15:0:2;ptr@18:0:3
+LDA_3D_dmv_lda_q|lda|203|0|dst@6:0:2;mod@15:0:2;ptr@18:0:3
+LDA_S16_ag_idx|lda|4807|0|dj@15:0:3;mRa@3:0:5;ptr@18:0:3
+LDA_S16_ag_idx_imm|lda|3807|0|mRa@3:0:5;imm@15:0:3;ptr@18:0:3
+LDA_S16_ag_pstm_nrm|lda|2807|0|mRa@3:0:5;mod@15:0:3;ptr@18:0:3
+LDA_S16_ag_pstm_nrm_imm|lda|1807|0|imm@14:0:4;mRa@3:0:5;ptr@18:0:3
+LDA_S8_ag_idx|lda|4007|0|dj@15:0:3;mRa@3:0:5;ptr@18:0:3
+LDA_S8_ag_idx_imm|lda|3007|0|mRa@3:0:5;imm@15:0:3;ptr@18:0:3
+LDA_S8_ag_pstm_nrm|lda|2007|0|mRa@3:0:5;mod@15:0:3;ptr@18:0:3
+LDA_S8_ag_pstm_nrm_imm|lda|1007|0|imm@14:0:4;mRa@3:0:5;ptr@18:0:3
+LDA_TM|lda|e00|0|dst@3:0:5;ptr@18:0:3
+LDA_U16_ag_idx|lda|4c07|0|dj@15:0:3;mRa@3:0:5;ptr@18:0:3
+LDA_U16_ag_idx_imm|lda|3c07|0|imm@15:0:3;mRa@3:0:5;ptr@18:0:3
+LDA_U16_ag_pstm_nrm|lda|2c07|0|mRa@3:0:5;mod@15:0:3;ptr@18:0:3
+LDA_U16_ag_pstm_nrm_imm|lda|1c07|0|imm@14:0:4;mRa@3:0:5;ptr@18:0:3
+LDA_U8_ag_idx|lda|4407|0|dj@15:0:3;mRa@3:0:5;ptr@18:0:3
+LDA_U8_ag_idx_imm|lda|3407|0|imm@15:0:3;mRa@3:0:5;ptr@18:0:3
+LDA_U8_ag_pstm_nrm|lda|2407|0|mRa@3:0:5;mod@15:0:3;ptr@18:0:3
+LDA_U8_ag_pstm_nrm_imm|lda|1407|0|imm@14:0:4;mRa@3:0:5;ptr@18:0:3
+LDA_dms_lda_idx|lda|4201|0|dj@15:0:3;mLdaScl@1:0:7;ptr@18:0:3
+LDA_dms_lda_idx_imm|lda|a01|0|imm@12:0:6;mLdaScl@1:0:7;ptr@18:0:3
+LDA_dms_lda_pstm_nrm|lda|2201|0|mLdaScl@1:0:7;mod@15:0:3;ptr@18:0:3
+LDA_dms_lda_pstm_nrm_imm|lda|601|0|imm@11:0:7;mLdaScl@1:0:7;ptr@18:0:3
+LDA_dms_spill|lda|101|0|imm@9:0:12;mLdaScl@1:0:7
+LDA_dmv_lda_q_ag_idx|lda|4203|0|dj@15:0:3;dst@6:0:2;ptr@18:0:3
+LDA_dmv_lda_q_ag_idx_imm|lda|a03|0|dst@6:0:2;imm@12:0:6;ptr@18:0:3
+LDA_dmv_lda_q_ag_pstm_nrm|lda|2203|0|dst@6:0:2;mod@15:0:3;ptr@18:0:3
+LDA_dmv_lda_q_ag_pstm_nrm_imm|lda|603|0|dst@6:0:2;imm@11:0:7;ptr@18:0:3
+LDA_dmv_lda_q_ag_spill|lda|103|0|dst@6:0:2;imm@9:0:12
+LSHL|alu|1b|0|mRx@10:0:5;mRx0@15:0:5;mRy@5:0:5
+LT|alu|15|0|mRx@10:0:5;mRx0@15:0:5;mRy@5:0:5
+LTU|alu|19|0|mRx@10:0:5;mRx0@15:0:5;mRy@5:0:5
+MOVA_lda_cg|lda|1|0|c11s@10:0:11;mLdaCg@1:0:7
+MOVXM_lng_cg|lng|1|0|mMvSclDstCg@15:0:7;i@3:0:12,22:12:20
+MOVX_alu_cg|alu|2|0|dst@9:0:6;i@3:0:6,15:6:5
+MOVX_mvx_scl|alu|40|0|mCRm@11:0:4;mRx@15:0:5
+MOV_CNTR|mv|132|0|dst@15:0:3
+MOV_D1|mv|72|0|dst@17:0:5;src@8:0:7
+MOV_D2|mv|f2|0|dst@17:0:5;src@8:0:7
+MOV_D3|mv|8072|0|dst@17:0:5;src@8:0:7
+MOV_D4|mv|80f2|0|dst@17:0:5;src@8:0:7
+MOV_D5|mv|10072|0|dst@17:0:5;src@8:0:7
+MOV_D6|mv|100f2|0|dst@17:0:5;src@8:0:7
+MOV_NB_TLAST_mv_cph2ms|st|140400|0|addr@15:0:3;id@3:0:5;nw@11:0:2;op@13:0:2
+MOV_NB_TLAST_mv_ph2ms|st|140404|0|id@3:0:5;pcktType@12:0:3
+MOV_NB_TLAST_mv_scl2ms|st|147800|0|src@1:0:7
+MOV_NB_mv_cph2ms|st|100400|0|addr@15:0:3;id@3:0:5;nw@11:0:2;op@13:0:2
+MOV_NB_mv_cph2ms_doTlast_reg|st|180400|0|addr@15:0:3;id@3:0:5;nw@11:0:2;op@13:0:2
+MOV_NB_mv_ph2ms|st|100404|0|id@3:0:5;pcktType@12:0:3
+MOV_NB_mv_ph2ms_doTlast_reg|st|180404|0|id@3:0:5;pcktType@12:0:3
+MOV_NB_mv_scl2ms|st|107800|0|src@1:0:7
+MOV_NB_mv_scl2ms_doTlast_reg|st|187800|0|src@1:0:7
+MOV_NB_mv_ss2scl|lda|100600|0|mRa@3:0:5
+MOV_TLAST_mv_cph2ms|st|40400|0|addr@15:0:3;id@3:0:5;nw@11:0:2;op@13:0:2
+MOV_TLAST_mv_ph2ms|st|40404|0|id@3:0:5;pcktType@12:0:3
+MOV_TLAST_mv_scl2ms|st|47800|0|src@1:0:7
+MOV_mv_cg|mv|34|0|dst@15:0:7;i@3:0:1,6:1:9
+MOV_mv_cph2ms|st|400|0|addr@15:0:3;id@3:0:5;nw@11:0:2;op@13:0:2
+MOV_mv_cph2ms_doTlast_reg|st|80400|0|addr@15:0:3;id@3:0:5;nw@11:0:2;op@13:0:2
+MOV_mv_ph2ms|st|404|0|id@3:0:5;pcktType@12:0:3
+MOV_mv_ph2ms_doTlast_reg|st|80404|0|id@3:0:5;pcktType@12:0:3
+MOV_mv_scl|mv|b2|0|mMvSclDst@15:0:7;mMvSclSrc@8:0:7
+MOV_mv_scl2ms|st|7800|0|src@1:0:7
+MOV_mv_scl2ms_doTlast_reg|st|87800|0|src@1:0:7
+MOV_mv_ss2scl|lda|600|0|mRa@3:0:5
+MUL_mul_r_rr|alu|1f|0|mRx@10:0:5;mRx0@15:0:5;mRy@5:0:5
+NE|alu|11|0|mRx@10:0:5;mRx0@15:0:5;mRy@5:0:5
+NEZ|alu|1f8|0|mRx@10:0:5;mRx0@15:0:5
+NOP|nop|0|0|-
+NOPA|lda|0|0|-
+NOPB|ldb|0|0|-
+NOPM|mv|38|0|-
+NOPS|st|0|0|-
+NOPV|vec|1e0|0|-
+NOPX|alu|0|0|-
+NOPXM|lng|0|0|-
+OR|alu|b|0|mRx@10:0:5;mRx0@15:0:5;mRy@5:0:5
+PADDA_2D|lda|60c6|0|mod@15:0:3;ptr@18:0:3
+PADDA_3D|lda|c6|0|mod@15:0:2;ptr@18:0:3
+PADDA_lda_ptr_inc_idx|lda|20c6|0|mod@15:0:3;ptr@18:0:3
+PADDA_lda_ptr_inc_idx_imm|lda|ce|0|imm@8:0:10;ptr@18:0:3
+PADDA_sp_imm|lda|ca|0|imm@8:0:13
+PADDB_2D|ldb|261|0|mod@10:0:3;ptr@13:0:3
+PADDB_3D|ldb|361|0|mod@10:0:2;ptr@13:0:3
+PADDB_ldb_ptr_inc_nospill_nrm|ldb|161|0|mod@10:0:3;ptr@13:0:3
+PADDB_ldb_ptr_inc_nrm_imm|ldb|62|0|imm@2:0:3,7:3:6;ptr@13:0:3
+PADDB_sp_imm|ldb|60|0|imm@2:0:3,7:3:9
+PADDS_2D|st|60c5|0|mod@15:0:3;ptr@18:0:3
+PADDS_3D|st|c5|0|mod@15:0:2;ptr@18:0:3
+PADDS_sp_imm|st|c9|0|imm@8:0:13
+PADDS_st_ptr_inc_idx|st|20c5|0|mod@15:0:3;ptr@18:0:3
+PADDS_st_ptr_inc_idx_imm|st|cd|0|imm@8:0:10;ptr@18:0:3
+REL_COND_mLockId_imm|alu|804|0|id@14:0:6;mRy@5:0:5
+REL_COND_mLockId_reg|alu|2804|0|mRx@15:0:5;mRy@5:0:5
+REL_mLockId_imm|alu|4|0|id@14:0:6;mRy@5:0:5
+REL_mLockId_reg|alu|2004|0|mRx@15:0:5;mRy@5:0:5
+RET|alu|30|5|-
+SBC|alu|7|0|mRx@10:0:5;mRx0@15:0:5;mRy@5:0:5
+SELEQZ|alu|c|0|mRx@10:0:5;mRx0@15:0:5;mRy@5:0:5
+SELNEZ|alu|1c|0|mRx@10:0:5;mRx0@15:0:5;mRy@5:0:5
+ST_2D_S16|lda|6c00|0|mRv@3:0:5;mod@15:0:3;ptr@18:0:3
+ST_2D_S8|lda|6400|0|mRv@3:0:5;mod@15:0:3;ptr@18:0:3
+ST_2D_dms_sts|st|6200|0|mSclSt@1:0:7;mod@15:0:3;ptr@18:0:3
+ST_2D_dmv_sts_q|st|622a|0|mod@15:0:3;ptr@18:0:3;src@6:0:2
+ST_3D_S16|lda|c00|0|mRv@3:0:5;mod@15:0:2;ptr@18:0:3
+ST_3D_S8|lda|400|0|mRv@3:0:5;mod@15:0:2;ptr@18:0:3
+ST_3D_dms_sts|st|200|0|mSclSt@1:0:7;mod@15:0:2;ptr@18:0:3
+ST_3D_dmv_sts_q|st|22a|0|mod@15:0:2;ptr@18:0:3;src@6:0:2
+ST_S16_ag_idx|lda|4c00|0|dj@15:0:3;mRv@3:0:5;ptr@18:0:3
+ST_S16_ag_idx_imm|lda|3c00|0|imm@15:0:3;mRv@3:0:5;ptr@18:0:3
+ST_S16_ag_pstm_nrm|lda|2c00|0|mRv@3:0:5;mod@15:0:3;ptr@18:0:3
+ST_S16_ag_pstm_nrm_imm|lda|1c00|0|imm@14:0:4;mRv@3:0:5;ptr@18:0:3
+ST_S8_ag_idx|lda|4400|0|dj@15:0:3;mRv@3:0:5;ptr@18:0:3
+ST_S8_ag_idx_imm|lda|3400|0|imm@15:0:3;mRv@3:0:5;ptr@18:0:3
+ST_S8_ag_pstm_nrm|lda|2400|0|mRv@3:0:5;mod@15:0:3;ptr@18:0:3
+ST_S8_ag_pstm_nrm_imm|lda|1400|0|imm@14:0:4;mRv@3:0:5;ptr@18:0:3
+ST_TM|st|27800|0|mSclSt@1:0:7;ptr@18:0:3
+ST_dms_spill|st|100|0|imm@9:0:12;mSclSt@1:0:7
+ST_dms_sts_idx|st|4200|0|dj@15:0:3;mSclSt@1:0:7;ptr@18:0:3
+ST_dms_sts_idx_imm|st|a00|0|mSclSt@1:0:7;imm@12:0:6;ptr@18:0:3
+ST_dms_sts_pstm_nrm|st|2200|0|mSclSt@1:0:7;mod@15:0:3;ptr@18:0:3
+ST_dms_sts_pstm_nrm_imm|st|600|0|mSclSt@1:0:7;imm@11:0:7;ptr@18:0:3
+ST_dmv_sts_q_ag_idx|st|422a|0|dj@15:0:3;ptr@18:0:3;src@6:0:2
+ST_dmv_sts_q_ag_idx_imm|st|a2a|0|imm@12:0:6;ptr@18:0:3;src@6:0:2
+ST_dmv_sts_q_ag_pstm_nrm|st|222a|0|mod@15:0:3;ptr@18:0:3;src@6:0:2
+ST_dmv_sts_q_ag_pstm_nrm_imm|st|62a|0|imm@11:0:7;ptr@18:0:3;src@6:0:2
+ST_dmv_sts_q_ag_spill|st|12a|0|imm@9:0:12;src@6:0:2
+SUB|alu|3|0|mRx@10:0:5;mRx0@15:0:5;mRy@5:0:5
+VABS_GTZ_D16|mv|1801|0|cmp@15:0:3;d@18:0:4;s1@2:0:4
+VABS_GTZ_D32|mv|1802|0|cmp@15:0:3;d@18:0:4;s1@2:0:4
+VABS_GTZ_D8|mv|1800|0|cmp@15:0:3;d@18:0:4;s1@2:0:4
+VABS_GTZ_S16|mv|1c01|0|cmp@15:0:3;d@18:0:4;s1@2:0:4
+VABS_GTZ_S32|mv|1c02|0|cmp@15:0:3;d@18:0:4;s1@2:0:4
+VABS_GTZ_S8|mv|1c00|0|cmp@15:0:3;d@18:0:4;s1@2:0:4
+VADD|vec|e000|0|acc1@17:0:4;acc2@8:0:4;c@21:0:5;dst@4:0:4
+VADDMAC_F_vmac_bm_core_dense|vec|3|0|acc1@16:0:5;acc2@3:0:5;c@21:0:5;s1@12:0:4;s2@8:0:4
+VADDMAC_F_vmac_bm_core_sparse_narrow|vec|c03|0|acc1@16:0:5;acc2@3:0:5;c@21:0:5;qxs2@8:0:2;xs1@12:0:4
+VADDMAC_F_vmac_bm_core_sparse_wide|vec|cc03|0|acc1@16:0:5;acc2@3:0:5;c@21:0:5;qxs2@8:0:2;ys1@12:0:2
+VADDMAC_vmac_bm_core_dense|vec|10000|0|acc1@17:0:4;acc2@4:0:4;c@21:0:5;s1@12:0:4;s2@8:0:4
+VADDMAC_vmac_cm_core_sparse_narrow|vec|10c00|0|acc1@17:0:4;acc2@4:0:4;c@21:0:5;qxs2@8:0:2;xs1@12:0:4
+VADDMAC_vmac_cm_core_sparse_wide|vec|1cc00|0|acc1@17:0:4;acc2@4:0:4;c@21:0:5;qxs2@8:0:2;ys1@12:0:2
+VADDMSC_F_vmac_bm_core_dense|vec|7|0|acc1@16:0:5;acc2@3:0:5;c@21:0:5;s1@12:0:4;s2@8:0:4
+VADDMSC_F_vmac_bm_core_sparse_narrow|vec|c07|0|acc1@16:0:5;acc2@3:0:5;c@21:0:5;qxs2@8:0:2;xs1@12:0:4
+VADDMSC_F_vmac_bm_core_sparse_wide|vec|cc07|0|acc1@16:0:5;acc2@3:0:5;c@21:0:5;qxs2@8:0:2;ys1@12:0:2
+VADDMSC_vmac_bm_core_dense|vec|10004|0|acc1@17:0:4;acc2@4:0:4;c@21:0:5;s1@12:0:4;s2@8:0:4
+VADDMSC_vmac_cm_core_sparse_narrow|vec|10c04|0|acc1@17:0:4;acc2@4:0:4;c@21:0:5;qxs2@8:0:2;xs1@12:0:4
+VADDMSC_vmac_cm_core_sparse_wide|vec|1cc04|0|acc1@17:0:4;acc2@4:0:4;c@21:0:5;qxs2@8:0:2;ys1@12:0:2
+VADDSUB_16|mv|1401|0|d@18:0:4;s1@6:0:4;s2@2:0:4;sel@15:0:3
+VADDSUB_32|mv|1402|0|d@18:0:4;s1@6:0:4;s2@2:0:4;sel@15:0:3
+VADDSUB_8|mv|1400|0|d@18:0:4;s1@6:0:4;s2@2:0:4;sel@15:0:3
+VADD_16|mv|1|0|d@18:0:4;s1@6:0:4;s2@2:0:4
+VADD_32|mv|2|0|d@18:0:4;s1@6:0:4;s2@2:0:4
+VADD_8|mv|0|0|d@18:0:4;s1@6:0:4;s2@2:0:4
+VADD_F|vec|2|0|acc1@16:0:5;acc2@8:0:5;c@21:0:5;dst@3:0:5
+VBAND|mv|4c02|0|d@18:0:4;s1@6:0:4;s2@2:0:4
+VBCSTSHFL_16|mv|1013d|0|dst@9:0:1,18:1:4;s0@10:0:5
+VBCSTSHFL_32|mv|2013d|0|dst@9:0:1,18:1:4;s0@10:0:5
+VBCSTSHFL_64|mv|3013d|0|dst@9:0:1,18:1:4;s0@12:0:3
+VBCSTSHFL_8|mv|13d|0|dst@9:0:1,18:1:4;s0@10:0:5
+VBCST_16|mv|1003d|0|dst@18:0:4;s0@10:0:5
+VBCST_32|mv|2003d|0|dst@18:0:4;s0@10:0:5
+VBCST_64|mv|3003d|0|dst@18:0:4;s0@12:0:3
+VBCST_8|mv|3d|0|dst@18:0:4;s0@10:0:5
+VBNEG_LTZ_S16|mv|3801|0|cmp@15:0:3;d@18:0:4;s1@2:0:4
+VBNEG_LTZ_S32|mv|3802|0|cmp@15:0:3;d@18:0:4;s1@2:0:4
+VBNEG_LTZ_S8|mv|3800|0|cmp@15:0:3;d@18:0:4;s1@2:0:4
+VBOR|mv|5c02|0|d@18:0:4;s1@6:0:4;s2@2:0:4
+VCLR_vclr|vec|f008|0|dst@4:0:4
+VCLR_vclr_BF|vec|1ff001|0|dst@3:0:5
+VCONV_BF16_FP32|st|7|0|dst@16:0:5;src@3:0:5
+VCONV_FP32_BF16|mv|3e|0|dst@17:0:5;src@6:0:5
+VEQZ_16|mv|3c01|0|cmp@15:0:3;s2@2:0:4
+VEQZ_32|mv|3c02|0|cmp@15:0:3;s2@2:0:4
+VEQZ_8|mv|3c00|0|cmp@15:0:3;s2@2:0:4
+VEXTBCST_16_mExtractIdxImm|mv|18039|0|dst@18:0:4;idx@10:0:5;src@6:0:4
+VEXTBCST_16_mRm|mv|10039|0|dst@18:0:4;idx@10:0:5;src@6:0:4
+VEXTBCST_32_mExtractIdxImm|mv|28039|0|dst@18:0:4;idx@10:0:5;src@6:0:4
+VEXTBCST_32_mRm|mv|20039|0|dst@18:0:4;idx@10:0:5;src@6:0:4
+VEXTBCST_64_mExtractIdxImm|mv|38039|0|dst@18:0:4;idx@10:0:5;src@6:0:4
+VEXTBCST_64_mRm|mv|30039|0|dst@18:0:4;idx@10:0:5;src@6:0:4
+VEXTBCST_8_mExtractIdxImm|mv|8039|0|dst@18:0:4;idx@10:0:5;src@6:0:4
+VEXTBCST_8_mRm|mv|39|0|dst@18:0:4;idx@10:0:5;src@6:0:4
+VEXTRACT_D16|mv|2035|0|dst@15:0:7;idx@10:0:2;s1@6:0:4
+VEXTRACT_D32|mv|4035|0|dst@15:0:7;idx@10:0:2;s1@6:0:4
+VEXTRACT_D64|mv|6035|0|dst@19:0:3;idx@10:0:2;s1@6:0:4
+VEXTRACT_D8|mv|35|0|dst@15:0:7;idx@10:0:2;s1@6:0:4
+VEXTRACT_S16|mv|3035|0|dst@15:0:7;idx@10:0:2;s1@6:0:4
+VEXTRACT_S32|mv|5035|0|dst@15:0:7;idx@10:0:2;s1@6:0:4
+VEXTRACT_S64|mv|7035|0|dst@19:0:3;idx@10:0:2;s1@6:0:4
+VEXTRACT_S8|mv|1035|0|dst@15:0:7;idx@10:0:2;s1@6:0:4
+VFLOOR_S32_BF16_mFl2FxSrc_AM|st|10001|0|dst@17:0:4;shft@10:0:2;src@2:0:6
+VFLOOR_S32_BF16_mFl2FxSrc_W|st|1|0|dst@17:0:4;shft@10:0:2;src@3:0:5
+VGE_BF16|mv|7801|0|cmp@15:0:3;s1@6:0:4;s2@2:0:4
+VGE_D16|mv|7001|0|cmp@15:0:3;s1@6:0:4;s2@2:0:4
+VGE_D32|mv|7002|0|cmp@15:0:3;s1@6:0:4;s2@2:0:4
+VGE_D8|mv|7000|0|cmp@15:0:3;s1@6:0:4;s2@2:0:4
+VGE_S16|mv|7401|0|cmp@15:0:3;s1@6:0:4;s2@2:0:4
+VGE_S32|mv|7402|0|cmp@15:0:3;s1@6:0:4;s2@2:0:4
+VGE_S8|mv|7400|0|cmp@15:0:3;s1@6:0:4;s2@2:0:4
+VINSERT_16|mv|10031|0|dst@18:0:4;s0@10:0:5;s1@6:0:4
+VINSERT_32|mv|20031|0|dst@18:0:4;s0@10:0:5;s1@6:0:4
+VINSERT_64|mv|30031|0|dst@18:0:4;s0@12:0:3;s1@6:0:4
+VINSERT_8|mv|31|0|dst@18:0:4;s0@10:0:5;s1@6:0:4
+VLDA_128|lda|20007|0|dst@3:0:5;ptr@18:0:3
+VLDA_2D_CONV_FP32_BF16|lda|6200|0|dst@3:0:5;mod@15:0:3;ptr@18:0:3
+VLDA_2D_UPS_S32_D16|lda|6004|0|dst@3:0:5;mod@15:0:3;ptr@18:0:3;shft@10:0:2
+VLDA_2D_UPS_S32_D8|lda|6100|0|dst@4:0:4;mod@15:0:3;ptr@18:0:3;shft@10:0:2
+VLDA_2D_UPS_S32_S16|lda|6104|0|dst@3:0:5;mod@15:0:3;ptr@18:0:3;shft@10:0:2
+VLDA_2D_UPS_S32_S8|lda|6108|0|dst@4:0:4;mod@15:0:3;ptr@18:0:3;shft@10:0:2
+VLDA_2D_UPS_S64_D16|lda|6300|0|dst@4:0:4;mod@15:0:3;ptr@18:0:3;shft@10:0:2
+VLDA_2D_UPS_S64_D32|lda|6204|0|dst@3:0:5;mod@15:0:3;ptr@18:0:3;shft@10:0:2
+VLDA_2D_UPS_S64_S16|lda|6308|0|dst@4:0:4;mod@15:0:3;ptr@18:0:3;shft@10:0:2
+VLDA_2D_UPS_S64_S32|lda|6304|0|dst@3:0:5;mod@15:0:3;ptr@18:0:3;shft@10:0:2
+VLDA_2D_dmw_lda_am|lda|6202|0|dst@2:0:6;mod@15:0:3;ptr@18:0:3
+VLDA_2D_dmw_lda_w|lda|6207|0|dst@3:0:5;mod@15:0:3;ptr@18:0:3
+VLDA_3D_CONV_FP32_BF16|lda|200|0|dst@3:0:5;mod@15:0:2;ptr@18:0:3
+VLDA_3D_UPS_S32_D16|lda|4|0|dst@3:0:5;mod@15:0:2;ptr@18:0:3;shft@10:0:2
+VLDA_3D_UPS_S32_D8|lda|100|0|dst@4:0:4;mod@15:0:2;ptr@18:0:3;shft@10:0:2
+VLDA_3D_UPS_S32_S16|lda|104|0|dst@3:0:5;mod@15:0:2;ptr@18:0:3;shft@10:0:2
+VLDA_3D_UPS_S32_S8|lda|108|0|dst@4:0:4;mod@15:0:2;ptr@18:0:3;shft@10:0:2
+VLDA_3D_UPS_S64_D16|lda|300|0|dst@4:0:4;mod@15:0:2;ptr@18:0:3;shft@10:0:2
+VLDA_3D_UPS_S64_D32|lda|204|0|dst@3:0:5;mod@15:0:2;ptr@18:0:3;shft@10:0:2
+VLDA_3D_UPS_S64_S16|lda|308|0|dst@4:0:4;mod@15:0:2;ptr@18:0:3;shft@10:0:2
+VLDA_3D_UPS_S64_S32|lda|304|0|dst@3:0:5;mod@15:0:2;ptr@18:0:3;shft@10:0:2
+VLDA_3D_dmw_lda_am|lda|202|0|dst@2:0:6;mod@15:0:2;ptr@18:0:3
+VLDA_3D_dmw_lda_w|lda|207|0|dst@3:0:5;mod@15:0:2;ptr@18:0:3
+VLDA_CONV_FP32_BF16_ag_idx|lda|4200|0|dj@15:0:3;dst@3:0:5;ptr@18:0:3
+VLDA_CONV_FP32_BF16_ag_idx_imm|lda|3200|0|dst@3:0:5;imm@15:0:3;ptr@18:0:3
+VLDA_CONV_FP32_BF16_pstm_nrm|lda|2200|0|dst@3:0:5;mod@15:0:3;ptr@18:0:3
+VLDA_CONV_FP32_BF16_pstm_nrm_imm|lda|1200|0|dst@3:0:5;imm@14:0:4;ptr@18:0:3
+VLDA_UPS_S32_D16_ag_idx|lda|4004|0|dj@15:0:3;dst@3:0:5;ptr@18:0:3;shft@10:0:2
+VLDA_UPS_S32_D16_ag_idx_imm|lda|3004|0|dst@3:0:5;imm@15:0:3;ptr@18:0:3;shft@10:0:2
+VLDA_UPS_S32_D16_ag_pstm_nrm|lda|2004|0|dst@3:0:5;mod@15:0:3;ptr@18:0:3;shft@10:0:2
+VLDA_UPS_S32_D16_ag_pstm_nrm_imm|lda|1004|0|dst@3:0:5;imm@14:0:4;ptr@18:0:3;shft@10:0:2
+VLDA_UPS_S32_D8_ag_idx|lda|4100|0|dj@15:0:3;dst@4:0:4;ptr@18:0:3;shft@10:0:2
+VLDA_UPS_S32_D8_ag_idx_imm|lda|3100|0|dst@4:0:4;imm@15:0:3;ptr@18:0:3;shft@10:0:2
+VLDA_UPS_S32_D8_ag_pstm_nrm|lda|2100|0|dst@4:0:4;mod@15:0:3;ptr@18:0:3;shft@10:0:2
+VLDA_UPS_S32_D8_ag_pstm_nrm_imm|lda|1100|0|dst@4:0:4;imm@14:0:4;ptr@18:0:3;shft@10:0:2
+VLDA_UPS_S32_S16_ag_idx|lda|4104|0|dj@15:0:3;dst@3:0:5;ptr@18:0:3;shft@10:0:2
+VLDA_UPS_S32_S16_ag_idx_imm|lda|3104|0|dst@3:0:5;imm@15:0:3;ptr@18:0:3;shft@10:0:2
+VLDA_UPS_S32_S16_ag_pstm_nrm|lda|2104|0|dst@3:0:5;mod@15:0:3;ptr@18:0:3;shft@10:0:2
+VLDA_UPS_S32_S16_ag_pstm_nrm_imm|lda|1104|0|dst@3:0:5;imm@14:0:4;ptr@18:0:3;shft@10:0:2
+VLDA_UPS_S32_S8_ag_idx|lda|4108|0|dj@15:0:3;dst@4:0:4;ptr@18:0:3;shft@10:0:2
+VLDA_UPS_S32_S8_ag_idx_imm|lda|3108|0|dst@4:0:4;imm@15:0:3;ptr@18:0:3;shft@10:0:2
+VLDA_UPS_S32_S8_ag_pstm_nrm|lda|2108|0|dst@4:0:4;mod@15:0:3;ptr@18:0:3;shft@10:0:2
+VLDA_UPS_S32_S8_ag_pstm_nrm_imm|lda|1108|0|dst@4:0:4;imm@14:0:4;ptr@18:0:3;shft@10:0:2
+VLDA_UPS_S64_D16_ag_idx|lda|4300|0|dj@15:0:3;dst@4:0:4;ptr@18:0:3;shft@10:0:2
+VLDA_UPS_S64_D16_ag_idx_imm|lda|3300|0|dst@4:0:4;imm@15:0:3;ptr@18:0:3;shft@10:0:2
+VLDA_UPS_S64_D16_ag_pstm_nrm|lda|2300|0|dst@4:0:4;mod@15:0:3;ptr@18:0:3;shft@10:0:2
+VLDA_UPS_S64_D16_ag_pstm_nrm_imm|lda|1300|0|dst@4:0:4;imm@14:0:4;ptr@18:0:3;shft@10:0:2
+VLDA_UPS_S64_D32_ag_idx|lda|4204|0|dj@15:0:3;dst@3:0:5;ptr@18:0:3;shft@10:0:2
+VLDA_UPS_S64_D32_ag_idx_imm|lda|3204|0|dst@3:0:5;imm@15:0:3;ptr@18:0:3;shft@10:0:2
+VLDA_UPS_S64_D32_ag_pstm_nrm|lda|2204|0|dst@3:0:5;mod@15:0:3;ptr@18:0:3;shft@10:0:2
+VLDA_UPS_S64_D32_ag_pstm_nrm_imm|lda|1204|0|dst@3:0:5;imm@14:0:4;ptr@18:0:3;shft@10:0:2
+VLDA_UPS_S64_S16_ag_idx|lda|4308|0|dj@15:0:3;dst@4:0:4;ptr@18:0:3;shft@10:0:2
+VLDA_UPS_S64_S16_ag_idx_imm|lda|3308|0|dst@4:0:4;imm@15:0:3;ptr@18:0:3;shft@10:0:2
+VLDA_UPS_S64_S16_ag_pstm_nrm|lda|2308|0|dst@4:0:4;mod@15:0:3;ptr@18:0:3;shft@10:0:2
+VLDA_UPS_S64_S16_ag_pstm_nrm_imm|lda|1308|0|dst@4:0:4;imm@14:0:4;ptr@18:0:3;shft@10:0:2
+VLDA_UPS_S64_S32_ag_idx|lda|4304|0|dj@15:0:3;dst@3:0:5;ptr@18:0:3;shft@10:0:2
+VLDA_UPS_S64_S32_ag_idx_imm|lda|3304|0|dst@3:0:5;imm@15:0:3;ptr@18:0:3;shft@10:0:2
+VLDA_UPS_S64_S32_ag_pstm_nrm|lda|2304|0|dst@3:0:5;mod@15:0:3;ptr@18:0:3;shft@10:0:2
+VLDA_UPS_S64_S32_ag_pstm_nrm_imm|lda|1304|0|dst@3:0:5;imm@14:0:4;ptr@18:0:3;shft@10:0:2
+VLDA_dmw_lda_am_ag_idx|lda|4202|0|dj@15:0:3;dst@2:0:6;ptr@18:0:3
+VLDA_dmw_lda_am_ag_idx_imm|lda|a02|0|dst@2:0:6;imm@12:0:6;ptr@18:0:3
+VLDA_dmw_lda_am_ag_pstm_nrm|lda|2202|0|dst@2:0:6;mod@15:0:3;ptr@18:0:3
+VLDA_dmw_lda_am_ag_pstm_nrm_imm|lda|602|0|dst@2:0:6;imm@11:0:7;ptr@18:0:3
+VLDA_dmw_lda_am_ag_spill|lda|102|0|dst@2:0:6;imm@9:0:12
+VLDA_dmw_lda_w_ag_idx|lda|4207|0|dj@15:0:3;dst@3:0:5;ptr@18:0:3
+VLDA_dmw_lda_w_ag_idx_imm|lda|a07|0|dst@3:0:5;imm@12:0:6;ptr@18:0:3
+VLDA_dmw_lda_w_ag_pstm_nrm|lda|2207|0|dst@3:0:5;mod@15:0:3;ptr@18:0:3
+VLDA_dmw_lda_w_ag_pstm_nrm_imm|lda|607|0|dst@3:0:5;imm@11:0:7;ptr@18:0:3
+VLDA_dmw_lda_w_ag_spill|lda|107|0|dst@3:0:5;imm@9:0:12
+VLDB_128_ag_idx|ldb|3|0|dst@2:0:5;dj@10:0:3;ptr@13:0:3
+VLDB_128_ag_pstm_nrm|ldb|103|0|dst@2:0:5;mod@10:0:3;ptr@13:0:3
+VLDB_2D|ldb|301|0|dst@2:0:5;mod@10:0:3;ptr@13:0:3
+VLDB_2D_128|ldb|203|0|dst@2:0:5;mod@10:0:3;ptr@13:0:3
+VLDB_2D_UNPACK_D16_D8|ldb|282|0|dst@3:0:4;mod@10:0:3;ptr@13:0:3
+VLDB_2D_UNPACK_D8_D4|ldb|280|0|dst@3:0:4;mod@10:0:3;ptr@13:0:3
+VLDB_2D_UNPACK_S16_S8|ldb|286|0|dst@3:0:4;mod@10:0:3;ptr@13:0:3
+VLDB_2D_UNPACK_S8_S4|ldb|284|0|dst@3:0:4;mod@10:0:3;ptr@13:0:3
+VLDB_3D|ldb|1|0|dst@2:0:5;mod@10:0:2;ptr@13:0:3
+VLDB_3D_128|ldb|303|0|dst@2:0:5;mod@10:0:2;ptr@13:0:3
+VLDB_3D_UNPACK_D16_D8|ldb|382|0|dst@3:0:4;mod@10:0:2;ptr@13:0:3
+VLDB_3D_UNPACK_D8_D4|ldb|380|0|dst@3:0:4;mod@10:0:2;ptr@13:0:3
+VLDB_3D_UNPACK_S16_S8|ldb|386|0|dst@3:0:4;mod@10:0:2;ptr@13:0:3
+VLDB_3D_UNPACK_S8_S4|ldb|384|0|dst@3:0:4;mod@10:0:2;ptr@13:0:3
+VLDB_4x16_HI|ldb|483|0|dst@2:0:5;src@11:0:5
+VLDB_4x16_LO|ldb|83|0|dst@2:0:5;src@11:0:5
+VLDB_4x32_HI|ldb|583|0|dst@2:0:5;src@11:0:5
+VLDB_4x32_LO|ldb|183|0|dst@2:0:5;src@11:0:5
+VLDB_4x64_HI|ldb|683|0|dst@2:0:5;src@11:0:5
+VLDB_4x64_LO|ldb|283|0|dst@2:0:5;src@11:0:5
+VLDB_COMPR_FILL|ldb|100|0|ptr@13:0:3
+VLDB_COMPR_PEEK|ldb|1900|0|dst@2:0:5;ptr@13:0:3
+VLDB_COMPR_POP|ldb|900|0|dst@2:0:5;ptr@13:0:3
+VLDB_COMPR_RESET|ldb|1100|0|ptr@13:0:3
+VLDB_SPARSE_FILL_16|ldb|700|0|ptr@13:0:3
+VLDB_SPARSE_FILL_4|ldb|300|0|ptr@13:0:3
+VLDB_SPARSE_FILL_8|ldb|500|0|ptr@13:0:3
+VLDB_SPARSE_PEEK_16|ldb|1f00|0|dst@2:0:3;ptr@13:0:3
+VLDB_SPARSE_PEEK_4|ldb|1b00|0|dst@2:0:3;ptr@13:0:3
+VLDB_SPARSE_PEEK_8|ldb|1d00|0|dst@2:0:3;ptr@13:0:3
+VLDB_SPARSE_POP_16|ldb|f00|0|dst@2:0:3;ptr@13:0:3
+VLDB_SPARSE_POP_4|ldb|b00|0|dst@2:0:3;ptr@13:0:3
+VLDB_SPARSE_POP_8|ldb|d00|0|dst@2:0:3;ptr@13:0:3
+VLDB_SPARSE_RESET_16|ldb|1700|0|ptr@13:0:3
+VLDB_SPARSE_RESET_4|ldb|1300|0|ptr@13:0:3
+VLDB_SPARSE_RESET_8|ldb|1500|0|ptr@13:0:3
+VLDB_UNPACK_D16_D8_ag_idx|ldb|82|0|dj@10:0:3;dst@3:0:4;ptr@13:0:3
+VLDB_UNPACK_D16_D8_ag_pstm_nrm|ldb|182|0|dst@3:0:4;mod@10:0:3;ptr@13:0:3
+VLDB_UNPACK_D8_D4_ag_idx|ldb|80|0|dj@10:0:3;dst@3:0:4;ptr@13:0:3
+VLDB_UNPACK_D8_D4_pstm_nrm|ldb|180|0|dst@3:0:4;mod@10:0:3;ptr@13:0:3
+VLDB_UNPACK_S16_S8_ag_idx|ldb|86|0|dj@10:0:3;dst@3:0:4;ptr@13:0:3
+VLDB_UNPACK_S16_S8_ag_pstm_nrm|ldb|186|0|dst@3:0:4;mod@10:0:3;ptr@13:0:3
+VLDB_UNPACK_S8_S4_ag_idx|ldb|84|0|dj@10:0:3;dst@3:0:4;ptr@13:0:3
+VLDB_UNPACK_S8_S4_ag_pstm_nrm|ldb|184|0|dst@3:0:4;mod@10:0:3;ptr@13:0:3
+VLDB_dmw_ldb_ag_idx|ldb|201|0|dj@10:0:3;dst@2:0:5;ptr@13:0:3
+VLDB_dmw_ldb_ag_idx_imm|ldb|181|0|dst@2:0:5;imm@10:0:3;ptr@13:0:3
+VLDB_dmw_ldb_ag_pstm_nrm|ldb|101|0|dst@2:0:5;mod@10:0:3;ptr@13:0:3
+VLDB_dmw_ldb_ag_pstm_nrm_imm|ldb|81|0|dst@2:0:5;imm@9:0:4;ptr@13:0:3
+VLT_BF16|mv|6801|0|cmp@15:0:3;s1@6:0:4;s2@2:0:4
+VLT_D16|mv|6001|0|cmp@15:0:3;s1@6:0:4;s2@2:0:4
+VLT_D32|mv|6002|0|cmp@15:0:3;s1@6:0:4;s2@2:0:4
+VLT_D8|mv|6000|0|cmp@15:0:3;s1@6:0:4;s2@2:0:4
+VLT_S16|mv|6401|0|cmp@15:0:3;s1@6:0:4;s2@2:0:4
+VLT_S32|mv|6402|0|cmp@15:0:3;s1@6:0:4;s2@2:0:4
+VLT_S8|mv|6400|0|cmp@15:0:3;s1@6:0:4;s2@2:0:4
+VMAC_F_vmac_bm_core_dense|vec|1|0|acc1@16:0:5;c@21:0:5;dst@3:0:5;s1@12:0:4;s2@8:0:4
+VMAC_F_vmac_bm_core_sparse_narrow|vec|c01|0|acc1@16:0:5;c@21:0:5;dst@3:0:5;qxs2@8:0:2;xs1@12:0:4
+VMAC_F_vmac_bm_core_sparse_wide|vec|cc01|0|acc1@16:0:5;c@21:0:5;dst@3:0:5;qxs2@8:0:2;ys1@12:0:2
+VMAC_vmac_cm_core_dense|vec|0|0|acc1@17:0:4;c@21:0:5;dst@4:0:4;s1@12:0:4;s2@8:0:4
+VMAC_vmac_cm_core_sparse_narrow|vec|c00|0|acc1@17:0:4;c@21:0:5;dst@4:0:4;qxs2@8:0:2;xs1@12:0:4
+VMAC_vmac_cm_core_sparse_wide|vec|cc00|0|acc1@17:0:4;c@21:0:5;dst@4:0:4;qxs2@8:0:2;ys1@12:0:2
+VMAXDIFF_LT_D16|mv|2001|0|cmp@15:0:3;d@18:0:4;s1@6:0:4;s2@2:0:4
+VMAXDIFF_LT_D32|mv|2002|0|cmp@15:0:3;d@18:0:4;s1@6:0:4;s2@2:0:4
+VMAXDIFF_LT_D8|mv|2000|0|cmp@15:0:3;d@18:0:4;s1@6:0:4;s2@2:0:4
+VMAXDIFF_LT_S16|mv|2401|0|cmp@15:0:3;d@18:0:4;s1@6:0:4;s2@2:0:4
+VMAXDIFF_LT_S32|mv|2402|0|cmp@15:0:3;d@18:0:4;s1@6:0:4;s2@2:0:4
+VMAXDIFF_LT_S8|mv|2400|0|cmp@15:0:3;d@18:0:4;s1@6:0:4;s2@2:0:4
+VMAX_LT_BF16|mv|5801|0|cmp@15:0:3;d@18:0:4;s1@6:0:4;s2@2:0:4
+VMAX_LT_D16|mv|5001|0|cmp@15:0:3;d@18:0:4;s1@6:0:4;s2@2:0:4
+VMAX_LT_D32|mv|5002|0|cmp@15:0:3;d@18:0:4;s1@6:0:4;s2@2:0:4
+VMAX_LT_D8|mv|5000|0|cmp@15:0:3;d@18:0:4;s1@6:0:4;s2@2:0:4
+VMAX_LT_S16|mv|5401|0|cmp@15:0:3;d@18:0:4;s1@6:0:4;s2@2:0:4
+VMAX_LT_S32|mv|5402|0|cmp@15:0:3;d@18:0:4;s1@6:0:4;s2@2:0:4
+VMAX_LT_S8|mv|5400|0|cmp@15:0:3;d@18:0:4;s1@6:0:4;s2@2:0:4
+VMIN_GE_BF16|mv|4801|0|cmp@15:0:3;d@18:0:4;s1@6:0:4;s2@2:0:4
+VMIN_GE_D16|mv|4001|0|cmp@15:0:3;d@18:0:4;s1@6:0:4;s2@2:0:4
+VMIN_GE_D32|mv|4002|0|cmp@15:0:3;d@18:0:4;s1@6:0:4;s2@2:0:4
+VMIN_GE_D8|mv|4000|0|cmp@15:0:3;d@18:0:4;s1@6:0:4;s2@2:0:4
+VMIN_GE_S16|mv|4401|0|cmp@15:0:3;d@18:0:4;s1@6:0:4;s2@2:0:4
+VMIN_GE_S32|mv|4402|0|cmp@15:0:3;d@18:0:4;s1@6:0:4;s2@2:0:4
+VMIN_GE_S8|mv|4400|0|cmp@15:0:3;d@18:0:4;s1@6:0:4;s2@2:0:4
+VMOV_D|vec|f000|0|cdst@4:0:4;csrc@17:0:4
+VMOV_HI|lda|700c|0|dst@4:0:4
+VMOV_LO|lda|7004|0|dst@4:0:4
+VMOV_mv_cm|mv|8036|0|dst@18:0:4;src@11:0:4
+VMOV_mv_mcd|st|1f002|0|src@2:0:6
+VMOV_mv_scd|lda|2|0|dst@2:0:6
+VMOV_mv_w|mv|3a|0|dst@15:0:7;src@6:0:9
+VMOV_mv_x|mv|36|0|dst@16:0:6;src@6:0:9
+VMSC_F_vmac_bm_core_dense|vec|5|0|acc1@16:0:5;c@21:0:5;dst@3:0:5;s1@12:0:4;s2@8:0:4
+VMSC_F_vmac_bm_core_sparse_narrow|vec|c05|0|acc1@16:0:5;c@21:0:5;dst@3:0:5;qxs2@8:0:2;xs1@12:0:4
+VMSC_F_vmac_bm_core_sparse_wide|vec|cc05|0|acc1@16:0:5;c@21:0:5;dst@3:0:5;qxs2@8:0:2;ys1@12:0:2
+VMSC_vmac_cm_core_dense|vec|8|0|acc1@17:0:4;c@21:0:5;dst@4:0:4;s1@12:0:4;s2@8:0:4
+VMSC_vmac_cm_core_sparse_narrow|vec|c08|0|acc1@17:0:4;c@21:0:5;dst@4:0:4;qxs2@8:0:2;xs1@12:0:4
+VMSC_vmac_cm_core_sparse_wide|vec|cc08|0|acc1@17:0:4;c@21:0:5;dst@4:0:4;qxs2@8:0:2;ys1@12:0:2
+VMUL_F_vmac_bm_core_dense|vec|1f0001|0|c@21:0:5;dst@3:0:5;s1@12:0:4;s2@8:0:4
+VMUL_F_vmac_bm_core_sparse_narrow|vec|1f0c01|0|c@21:0:5;dst@3:0:5;qxs2@8:0:2;xs1@12:0:4
+VMUL_F_vmac_bm_core_sparse_wide|vec|1fcc01|0|c@21:0:5;dst@3:0:5;qxs2@8:0:2;ys1@12:0:2
+VMUL_vmac_cm_core_dense|vec|1e0000|0|c@21:0:5;dst@4:0:4;s1@12:0:4;s2@8:0:4
+VMUL_vmac_cm_core_sparse_narrow|vec|1e0c00|0|c@21:0:5;dst@4:0:4;qxs2@8:0:2;xs1@12:0:4
+VMUL_vmac_cm_core_sparse_wide|vec|1ecc00|0|c@21:0:5;dst@4:0:4;qxs2@8:0:2;ys1@12:0:2
+VNEG|vec|1f004|0|acc1@17:0:4;c@21:0:5;dst@4:0:4
+VNEGADD|vec|e00c|0|acc1@17:0:4;acc2@8:0:4;c@21:0:5;dst@4:0:4
+VNEGADD_F|vec|8006|0|acc1@16:0:5;acc2@8:0:5;c@21:0:5;dst@3:0:5
+VNEGMAC_vmac_cm_core_dense|vec|c|0|acc1@17:0:4;c@21:0:5;dst@4:0:4;s1@12:0:4;s2@8:0:4
+VNEGMAC_vmac_cm_core_sparse_narrow|vec|c0c|0|acc1@17:0:4;c@21:0:5;dst@4:0:4;qxs2@8:0:2;xs1@12:0:4
+VNEGMAC_vmac_cm_core_sparse_wide|vec|cc0c|0|acc1@17:0:4;c@21:0:5;dst@4:0:4;qxs2@8:0:2;ys1@12:0:2
+VNEGMSC_vmac_cm_core_dense|vec|4|0|acc1@17:0:4;c@21:0:5;dst@4:0:4;s1@12:0:4;s2@8:0:4
+VNEGMSC_vmac_cm_core_sparse_narrow|vec|c04|0|acc1@17:0:4;c@21:0:5;dst@4:0:4;qxs2@8:0:2;xs1@12:0:4
+VNEGMSC_vmac_cm_core_sparse_wide|vec|cc04|0|acc1@17:0:4;c@21:0:5;dst@4:0:4;qxs2@8:0:2;ys1@12:0:2
+VNEGMUL_F_vmac_bm_core_dense|vec|1f0005|0|c@21:0:5;dst@3:0:5;s1@12:0:4;s2@8:0:4
+VNEGMUL_F_vmac_bm_core_sparse_narrow|vec|1f0c05|0|c@21:0:5;dst@3:0:5;qxs2@8:0:2;xs1@12:0:4
+VNEGMUL_F_vmac_bm_core_sparse_wide|vec|1fcc05|0|c@21:0:5;dst@3:0:5;qxs2@8:0:2;ys1@12:0:2
+VNEGMUL_vmac_cm_core_dense|vec|1e0008|0|c@21:0:5;dst@4:0:4;s1@12:0:4;s2@8:0:4
+VNEGMUL_vmac_cm_core_sparse_narrow|vec|1e0c08|0|c@21:0:5;dst@4:0:4;qxs2@8:0:2;xs1@12:0:4
+VNEGMUL_vmac_cm_core_sparse_wide|vec|1ecc08|0|c@21:0:5;dst@4:0:4;qxs2@8:0:2;ys1@12:0:2
+VNEGSUB|vec|e004|0|acc1@17:0:4;acc2@8:0:4;c@21:0:5;dst@4:0:4
+VNEGSUB_F|vec|8002|0|acc1@16:0:5;acc2@8:0:5;c@21:0:5;dst@3:0:5
+VNEG_F|vec|f001|0|acc1@16:0:5;c@21:0:5;dst@3:0:5
+VNEG_GTZ16|mv|6c01|0|cmp@15:0:3;d@18:0:4;s1@2:0:4
+VNEG_GTZ32|mv|6c02|0|cmp@15:0:3;d@18:0:4;s1@2:0:4
+VNEG_GTZ8|mv|6c00|0|cmp@15:0:3;d@18:0:4;s1@2:0:4
+VPACK_D4_D8|st|f00a|0|dst@16:0:5;src@4:0:4
+VPACK_D8_D16|st|f40a|0|dst@16:0:5;src@4:0:4
+VPACK_S4_S8|st|f80a|0|dst@16:0:5;src@4:0:4
+VPACK_S8_S16|st|fc0a|0|dst@16:0:5;src@4:0:4
+VPUSH_HI_16|mv|1803d|0|d@18:0:4;s1@6:0:4;s2@10:0:5
+VPUSH_HI_32|mv|2803d|0|d@18:0:4;s1@6:0:4;s2@10:0:5
+VPUSH_HI_64|mv|3803d|0|d@18:0:4;s1@6:0:4;s2@12:0:3
+VPUSH_HI_8|mv|803d|0|d@18:0:4;s1@6:0:4;s2@10:0:5
+VPUSH_LO_16|mv|10303|0|d@18:0:4;s1@10:0:5;s2@2:0:4
+VPUSH_LO_32|mv|20303|0|d@18:0:4;s1@10:0:5;s2@2:0:4
+VPUSH_LO_64|mv|30303|0|d@18:0:4;s1@12:0:3;s2@2:0:4
+VPUSH_LO_8|mv|303|0|d@18:0:4;s1@10:0:5;s2@2:0:4
+VSEL_16|mv|1001|0|d@18:0:4;s1@6:0:4;s2@2:0:4;sel@15:0:3
+VSEL_32|mv|1002|0|d@18:0:4;s1@6:0:4;s2@2:0:4;sel@15:0:3
+VSEL_8|mv|1000|0|d@18:0:4;s1@6:0:4;s2@2:0:4;sel@15:0:3
+VSHIFT|mv|10003|0|d@18:0:4;s1@6:0:4;s2@2:0:4;shift@10:0:5
+VSHIFT_ALIGN|mv|8003|0|d@18:0:4;pre@16:0:2;s1@6:0:4;s2@2:0:4;shift@10:0:5
+VSHUFFLE|mv|3|0|dst@17:0:5;mod@10:0:5;s1@6:0:4;s2@2:0:4
+VSRSM_D16_S32|mv|3a|0|dst@17:0:5;shft@15:0:2;src@10:0:5
+VSRSM_D32_S64|mv|23a|0|dst@17:0:5;shft@15:0:2;src@10:0:5
+VSRSM_S16_S32|mv|13a|0|dst@17:0:5;shft@15:0:2;src@10:0:5
+VSRSM_S32_S64|mv|33a|0|dst@17:0:5;shft@15:0:2;src@10:0:5
+VSRS_D16_S32_mv_w_srs|st|7006|0|dst@16:0:5;shft@10:0:2;src@3:0:5
+VSRS_D16_S32_mv_x_srs|st|f002|0|dst@17:0:4;shft@10:0:2;src@4:0:4
+VSRS_D16_S64_mv_w_srs|st|7202|0|dst@16:0:5;shft@10:0:2;src@4:0:4
+VSRS_D32_S64_mv_w_srs|st|7206|0|dst@16:0:5;shft@10:0:2;src@3:0:5
+VSRS_D32_S64_mv_x_srs|st|f202|0|dst@17:0:4;shft@10:0:2;src@4:0:4
+VSRS_D8_S32_mv_w_srs|st|7002|0|dst@16:0:5;shft@10:0:2;src@4:0:4
+VSRS_S16_S32_mv_w_srs|st|7106|0|dst@16:0:5;shft@10:0:2;src@3:0:5
+VSRS_S16_S32_mv_x_srs|st|f102|0|dst@17:0:4;shft@10:0:2;src@4:0:4
+VSRS_S16_S64_mv_w_srs|st|7302|0|dst@16:0:5;shft@10:0:2;src@4:0:4
+VSRS_S32_S64_mv_w_srs|st|7306|0|dst@16:0:5;shft@10:0:2;src@3:0:5
+VSRS_S32_S64_mv_x_srs|st|f302|0|dst@17:0:4;shft@10:0:2;src@4:0:4
+VSRS_S8_S32_mv_w_srs|st|7102|0|dst@16:0:5;shft@10:0:2;src@4:0:4
+VST_128_ag_idx|st|4203|0|dj@15:0:3;ptr@18:0:3;src@3:0:5
+VST_128_ag_idx_imm|st|a03|0|imm@12:0:6;ptr@18:0:3;src@3:0:5
+VST_128_ag_pstm_nrm|st|2203|0|mod@15:0:3;ptr@18:0:3;src@3:0:5
+VST_128_ag_pstm_nrm_imm|st|603|0|imm@11:0:7;ptr@18:0:3;src@3:0:5
+VST_128_ag_spill|st|103|0|imm@9:0:12;src@3:0:5
+VST_2D_128|st|6203|0|mod@15:0:3;ptr@18:0:3;src@3:0:5
+VST_2D_PACK_D4_D8|st|600a|0|mod@15:0:3;ptr@18:0:3;src@4:0:4
+VST_2D_PACK_D8_D16|st|640a|0|mod@15:0:3;ptr@18:0:3;src@4:0:4
+VST_2D_PACK_S4_S8|st|680a|0|mod@15:0:3;ptr@18:0:3;src@4:0:4
+VST_2D_PACK_S8_S16|st|6c0a|0|mod@15:0:3;ptr@18:0:3;src@4:0:4
+VST_2D_SRS_D16_S32|st|6006|0|mod@15:0:3;ptr@18:0:3;shft@10:0:2;src@3:0:5
+VST_2D_SRS_D16_S64|st|6202|0|mod@15:0:3;ptr@18:0:3;shft@10:0:2;src@4:0:4
+VST_2D_SRS_D32_S64|st|6206|0|mod@15:0:3;ptr@18:0:3;shft@10:0:2;src@3:0:5
+VST_2D_SRS_D8_S32|st|6002|0|mod@15:0:3;ptr@18:0:3;shft@10:0:2;src@4:0:4
+VST_2D_SRS_S16_S32|st|6106|0|mod@15:0:3;ptr@18:0:3;shft@10:0:2;src@3:0:5
+VST_2D_SRS_S16_S64|st|6302|0|mod@15:0:3;ptr@18:0:3;shft@10:0:2;src@4:0:4
+VST_2D_SRS_S32_S64|st|6306|0|mod@15:0:3;ptr@18:0:3;shft@10:0:2;src@3:0:5
+VST_2D_SRS_S8_S32|st|6102|0|mod@15:0:3;ptr@18:0:3;shft@10:0:2;src@4:0:4
+VST_2D_dmw_sts_am|st|6201|0|mod@15:0:3;ptr@18:0:3;src@2:0:6
+VST_2D_dmw_sts_w|st|6207|0|mod@15:0:3;ptr@18:0:3;src@3:0:5
+VST_3D_128|st|203|0|mod@15:0:2;ptr@18:0:3;src@3:0:5
+VST_3D_PACK_D4_D8|st|a|0|mod@15:0:2;ptr@18:0:3;src@4:0:4
+VST_3D_PACK_D8_D16|st|40a|0|mod@15:0:2;ptr@18:0:3;src@4:0:4
+VST_3D_PACK_S4_S8|st|80a|0|mod@15:0:2;ptr@18:0:3;src@4:0:4
+VST_3D_PACK_S8_S16|st|c0a|0|mod@15:0:2;ptr@18:0:3;src@4:0:4
+VST_3D_SRS_D16_S32|st|6|0|mod@15:0:2;ptr@18:0:3;shft@10:0:2;src@3:0:5
+VST_3D_SRS_D16_S64|st|202|0|mod@15:0:2;ptr@18:0:3;shft@10:0:2;src@4:0:4
+VST_3D_SRS_D32_S64|st|206|0|mod@15:0:2;ptr@18:0:3;shft@10:0:2;src@3:0:5
+VST_3D_SRS_D8_S32|st|2|0|mod@15:0:2;ptr@18:0:3;shft@10:0:2;src@4:0:4
+VST_3D_SRS_S16_S32|st|106|0|mod@15:0:2;ptr@18:0:3;shft@10:0:2;src@3:0:5
+VST_3D_SRS_S16_S64|st|302|0|mod@15:0:2;ptr@18:0:3;shft@10:0:2;src@4:0:4
+VST_3D_SRS_S32_S64|st|306|0|mod@15:0:2;ptr@18:0:3;shft@10:0:2;src@3:0:5
+VST_3D_SRS_S8_S32|st|102|0|mod@15:0:2;ptr@18:0:3;shft@10:0:2;src@4:0:4
+VST_3D_dmw_sts_am|st|201|0|mod@15:0:2;ptr@18:0:3;src@2:0:6
+VST_3D_dmw_sts_w|st|207|0|mod@15:0:2;ptr@18:0:3;src@3:0:5
+VST_CONV_2D_BF16_FP32|st|6407|0|mod@15:0:3;ptr@18:0:3;src@3:0:5
+VST_CONV_3D_BF16_FP32|st|407|0|mod@15:0:2;ptr@18:0:3;src@3:0:5
+VST_CONV_BF16_FP32_ag_idx|st|4407|0|dj@15:0:3;ptr@18:0:3;src@3:0:5
+VST_CONV_BF16_FP32_ag_idx_imm|st|3407|0|imm@15:0:3;ptr@18:0:3;src@3:0:5
+VST_CONV_BF16_FP32_ag_pstm_nrm|st|2407|0|mod@15:0:3;ptr@18:0:3;src@3:0:5
+VST_CONV_BF16_FP32_ag_pstm_nrm_imm|st|1407|0|imm@14:0:4;ptr@18:0:3;src@3:0:5
+VST_PACK_D4_D8_ag_idx|st|400a|0|dj@15:0:3;ptr@18:0:3;src@4:0:4
+VST_PACK_D4_D8_ag_idx_imm|st|300a|0|imm@15:0:3;ptr@18:0:3;src@4:0:4
+VST_PACK_D4_D8_ag_pstm_nrm|st|200a|0|mod@15:0:3;ptr@18:0:3;src@4:0:4
+VST_PACK_D4_D8_ag_pstm_nrm_imm|st|100a|0|imm@14:0:4;ptr@18:0:3;src@4:0:4
+VST_PACK_D8_D16_ag_idx|st|440a|0|dj@15:0:3;ptr@18:0:3;src@4:0:4
+VST_PACK_D8_D16_ag_idx_imm|st|340a|0|imm@15:0:3;ptr@18:0:3;src@4:0:4
+VST_PACK_D8_D16_ag_pstm_nrm|st|240a|0|mod@15:0:3;ptr@18:0:3;src@4:0:4
+VST_PACK_D8_D16_ag_pstm_nrm_imm|st|140a|0|imm@14:0:4;ptr@18:0:3;src@4:0:4
+VST_PACK_S4_S8_ag_idx|st|480a|0|dj@15:0:3;ptr@18:0:3;src@4:0:4
+VST_PACK_S4_S8_ag_idx_imm|st|380a|0|imm@15:0:3;ptr@18:0:3;src@4:0:4
+VST_PACK_S4_S8_ag_pstm_nrm|st|280a|0|mod@15:0:3;ptr@18:0:3;src@4:0:4
+VST_PACK_S4_S8_ag_pstm_nrm_imm|st|180a|0|imm@14:0:4;ptr@18:0:3;src@4:0:4
+VST_PACK_S8_S16_ag_idx|st|4c0a|0|dj@15:0:3;ptr@18:0:3;src@4:0:4
+VST_PACK_S8_S16_ag_idx_imm|st|3c0a|0|imm@15:0:3;ptr@18:0:3;src@4:0:4
+VST_PACK_S8_S16_ag_pstm_nrm|st|2c0a|0|mod@15:0:3;ptr@18:0:3;src@4:0:4
+VST_PACK_S8_S16_ag_pstm_nrm_imm|st|1c0a|0|imm@14:0:4;ptr@18:0:3;src@4:0:4
+VST_SRS_D16_S32_ag_idx|st|4006|0|dj@15:0:3;ptr@18:0:3;shft@10:0:2;src@3:0:5
+VST_SRS_D16_S32_ag_idx_imm|st|3006|0|imm@15:0:3;ptr@18:0:3;shft@10:0:2;src@3:0:5
+VST_SRS_D16_S32_ag_pstm_nrm|st|2006|0|mod@15:0:3;ptr@18:0:3;shft@10:0:2;src@3:0:5
+VST_SRS_D16_S32_ag_pstm_nrm_imm|st|1006|0|imm@14:0:4;ptr@18:0:3;shft@10:0:2;src@3:0:5
+VST_SRS_D16_S64_ag_idx|st|4202|0|dj@15:0:3;ptr@18:0:3;shft@10:0:2;src@4:0:4
+VST_SRS_D16_S64_ag_idx_imm|st|3202|0|imm@15:0:3;ptr@18:0:3;shft@10:0:2;src@4:0:4
+VST_SRS_D16_S64_ag_pstm_nrm|st|2202|0|mod@15:0:3;ptr@18:0:3;shft@10:0:2;src@4:0:4
+VST_SRS_D16_S64_ag_pstm_nrm_imm|st|1202|0|imm@14:0:4;ptr@18:0:3;shft@10:0:2;src@4:0:4
+VST_SRS_D32_S64_ag_idx|st|4206|0|dj@15:0:3;ptr@18:0:3;shft@10:0:2;src@3:0:5
+VST_SRS_D32_S64_ag_idx_imm|st|3206|0|imm@15:0:3;ptr@18:0:3;shft@10:0:2;src@3:0:5
+VST_SRS_D32_S64_ag_pstm_nrm|st|2206|0|mod@15:0:3;ptr@18:0:3;shft@10:0:2;src@3:0:5
+VST_SRS_D32_S64_ag_pstm_nrm_imm|st|1206|0|imm@14:0:4;ptr@18:0:3;shft@10:0:2;src@3:0:5
+VST_SRS_D8_S32_ag_idx|st|4002|0|dj@15:0:3;ptr@18:0:3;shft@10:0:2;src@4:0:4
+VST_SRS_D8_S32_ag_idx_imm|st|3002|0|imm@15:0:3;ptr@18:0:3;shft@10:0:2;src@4:0:4
+VST_SRS_D8_S32_ag_pstm_nrm|st|2002|0|mod@15:0:3;ptr@18:0:3;shft@10:0:2;src@4:0:4
+VST_SRS_D8_S32_ag_pstm_nrm_imm|st|1002|0|imm@14:0:4;ptr@18:0:3;shft@10:0:2;src@4:0:4
+VST_SRS_S16_S32_ag_idx|st|4106|0|dj@15:0:3;ptr@18:0:3;shft@10:0:2;src@3:0:5
+VST_SRS_S16_S32_ag_idx_imm|st|3106|0|imm@15:0:3;ptr@18:0:3;shft@10:0:2;src@3:0:5
+VST_SRS_S16_S32_ag_pstm_nrm|st|2106|0|mod@15:0:3;ptr@18:0:3;shft@10:0:2;src@3:0:5
+VST_SRS_S16_S32_ag_pstm_nrm_imm|st|1106|0|imm@14:0:4;ptr@18:0:3;shft@10:0:2;src@3:0:5
+VST_SRS_S16_S64_ag_idx|st|4302|0|dj@15:0:3;ptr@18:0:3;shft@10:0:2;src@4:0:4
+VST_SRS_S16_S64_ag_idx_imm|st|3302|0|imm@15:0:3;ptr@18:0:3;shft@10:0:2;src@4:0:4
+VST_SRS_S16_S64_ag_pstm_nrm|st|2302|0|mod@15:0:3;ptr@18:0:3;shft@10:0:2;src@4:0:4
+VST_SRS_S16_S64_ag_pstm_nrm_imm|st|1302|0|imm@14:0:4;ptr@18:0:3;shft@10:0:2;src@4:0:4
+VST_SRS_S32_S64_ag_idx|st|4306|0|dj@15:0:3;ptr@18:0:3;shft@10:0:2;src@3:0:5
+VST_SRS_S32_S64_ag_idx_imm|st|3306|0|imm@15:0:3;ptr@18:0:3;shft@10:0:2;src@3:0:5
+VST_SRS_S32_S64_ag_pstm_nrm|st|2306|0|mod@15:0:3;ptr@18:0:3;shft@10:0:2;src@3:0:5
+VST_SRS_S32_S64_ag_pstm_nrm_imm|st|1306|0|imm@14:0:4;ptr@18:0:3;shft@10:0:2;src@3:0:5
+VST_SRS_S8_S32_ag_idx|st|4102|0|dj@15:0:3;ptr@18:0:3;shft@10:0:2;src@4:0:4
+VST_SRS_S8_S32_ag_idx_imm|st|3102|0|imm@15:0:3;ptr@18:0:3;shft@10:0:2;src@4:0:4
+VST_SRS_S8_S32_ag_pstm_nrm|st|2102|0|mod@15:0:3;ptr@18:0:3;shft@10:0:2;src@4:0:4
+VST_SRS_S8_S32_ag_pstm_nrm_imm|st|1102|0|imm@14:0:4;ptr@18:0:3;shft@10:0:2;src@4:0:4
+VST_dmw_sts_am_ag_idx|st|4201|0|dj@15:0:3;ptr@18:0:3;src@2:0:6
+VST_dmw_sts_am_ag_idx_imm|st|a01|0|imm@12:0:6;ptr@18:0:3;src@2:0:6
+VST_dmw_sts_am_ag_pstm_nrm|st|2201|0|mod@15:0:3;ptr@18:0:3;src@2:0:6
+VST_dmw_sts_am_ag_pstm_nrm_imm|st|601|0|imm@11:0:7;ptr@18:0:3;src@2:0:6
+VST_dmw_sts_am_ag_spill|st|101|0|imm@9:0:12;src@2:0:6
+VST_dmw_sts_w_ag_idx|st|4207|0|dj@15:0:3;ptr@18:0:3;src@3:0:5
+VST_dmw_sts_w_ag_idx_imm|st|a07|0|imm@12:0:6;ptr@18:0:3;src@3:0:5
+VST_dmw_sts_w_ag_pstm_nrm|st|2207|0|mod@15:0:3;ptr@18:0:3;src@3:0:5
+VST_dmw_sts_w_ag_pstm_nrm_imm|st|607|0|imm@11:0:7;ptr@18:0:3;src@3:0:5
+VST_dmw_sts_w_ag_spill|st|107|0|imm@9:0:12;src@3:0:5
+VSUB|vec|e008|0|acc1@17:0:4;acc2@8:0:4;c@21:0:5;dst@4:0:4
+VSUBMAC_vmac_bm_core_dense|vec|10008|0|acc1@17:0:4;acc2@4:0:4;c@21:0:5;s1@12:0:4;s2@8:0:4
+VSUBMAC_vmac_cm_core_sparse_narrow|vec|10c08|0|acc1@17:0:4;acc2@4:0:4;c@21:0:5;qxs2@8:0:2;xs1@12:0:4
+VSUBMAC_vmac_cm_core_sparse_wide|vec|1cc08|0|acc1@17:0:4;acc2@4:0:4;c@21:0:5;qxs2@8:0:2;ys1@12:0:2
+VSUBMSC_vmac_bm_core_dense|vec|1000c|0|acc1@17:0:4;acc2@4:0:4;c@21:0:5;s1@12:0:4;s2@8:0:4
+VSUBMSC_vmac_cm_core_sparse_narrow|vec|10c0c|0|acc1@17:0:4;acc2@4:0:4;c@21:0:5;qxs2@8:0:2;xs1@12:0:4
+VSUBMSC_vmac_cm_core_sparse_wide|vec|1cc0c|0|acc1@17:0:4;acc2@4:0:4;c@21:0:5;qxs2@8:0:2;ys1@12:0:2
+VSUB_16|mv|801|0|d@18:0:4;s1@6:0:4;s2@2:0:4
+VSUB_32|mv|802|0|d@18:0:4;s1@6:0:4;s2@2:0:4
+VSUB_8|mv|800|0|d@18:0:4;s1@6:0:4;s2@2:0:4
+VSUB_F|vec|6|0|acc1@16:0:5;acc2@8:0:5;c@21:0:5;dst@3:0:5
+VSUB_GE_D16|mv|3001|0|cmp@15:0:3;d@18:0:4;s1@6:0:4;s2@2:0:4
+VSUB_GE_D32|mv|3002|0|cmp@15:0:3;d@18:0:4;s1@6:0:4;s2@2:0:4
+VSUB_GE_D8|mv|3000|0|cmp@15:0:3;d@18:0:4;s1@6:0:4;s2@2:0:4
+VSUB_GE_S16|mv|3401|0|cmp@15:0:3;d@18:0:4;s1@6:0:4;s2@2:0:4
+VSUB_GE_S32|mv|3402|0|cmp@15:0:3;d@18:0:4;s1@6:0:4;s2@2:0:4
+VSUB_GE_S8|mv|3400|0|cmp@15:0:3;d@18:0:4;s1@6:0:4;s2@2:0:4
+VSUB_LT_D16|mv|2801|0|cmp@15:0:3;d@18:0:4;s1@6:0:4;s2@2:0:4
+VSUB_LT_D32|mv|2802|0|cmp@15:0:3;d@18:0:4;s1@6:0:4;s2@2:0:4
+VSUB_LT_D8|mv|2800|0|cmp@15:0:3;d@18:0:4;s1@6:0:4;s2@2:0:4
+VSUB_LT_S16|mv|2c01|0|cmp@15:0:3;d@18:0:4;s1@6:0:4;s2@2:0:4
+VSUB_LT_S32|mv|2c02|0|cmp@15:0:3;d@18:0:4;s1@6:0:4;s2@2:0:4
+VSUB_LT_S8|mv|2c00|0|cmp@15:0:3;d@18:0:4;s1@6:0:4;s2@2:0:4
+VUNPACK_D16_D8|ldb|202|0|dst@3:0:4;src@11:0:5
+VUNPACK_D8_D4|ldb|200|0|dst@3:0:4;src@11:0:5
+VUNPACK_S16_S8|ldb|206|0|dst@3:0:4;src@11:0:5
+VUNPACK_S8_S4|ldb|204|0|dst@3:0:4;src@11:0:5
+VUPS_S32_D16_mv_ups_w2b|mv|83e|0|dst@17:0:5;shft@15:0:2;src@6:0:5
+VUPS_S32_D16_mv_ups_x2c|mv|103e|0|dst@18:0:4;shft@15:0:2;src@6:0:4
+VUPS_S32_D8_mv_ups_w2c|mv|183e|0|dst@18:0:4;shft@15:0:2;src@6:0:5
+VUPS_S32_S16_mv_ups_w2b|mv|283e|0|dst@17:0:5;shft@15:0:2;src@6:0:5
+VUPS_S32_S16_mv_ups_x2c|mv|303e|0|dst@18:0:4;shft@15:0:2;src@6:0:4
+VUPS_S32_S8_mv_ups_w2c|mv|383e|0|dst@18:0:4;shft@15:0:2;src@6:0:5
+VUPS_S64_D16_mv_ups_w2c|mv|583e|0|dst@18:0:4;shft@15:0:2;src@6:0:5
+VUPS_S64_D32_mv_ups_w2b|mv|483e|0|dst@17:0:5;shft@15:0:2;src@6:0:5
+VUPS_S64_D32_mv_ups_x2c|mv|503e|0|dst@18:0:4;shft@15:0:2;src@6:0:4
+VUPS_S64_S16_mv_ups_w2c|mv|783e|0|dst@18:0:4;shft@15:0:2;src@6:0:5
+VUPS_S64_S32_mv_ups_w2b|mv|683e|0|dst@17:0:5;shft@15:0:2;src@6:0:5
+VUPS_S64_S32_mv_ups_x2c|mv|703e|0|dst@18:0:4;shft@15:0:2;src@6:0:4
+XOR|alu|d|0|mRx@10:0:5;mRx0@15:0:5;mRy@5:0:5
+"""
+
+_BUNDLE_ENCODING_RECORDS = """\
+I112_LDA_LDB_ALU_MV_ST|112|10000007f|lda@91:0:21;ldb@75:0:16;alu@55:0:20;mv@33:0:22;st@11:0:21
+I112_LDA_LDB_ALU_MV_VEC|112|10000000f|lda@91:0:21;ldb@75:0:16;alu@55:0:20;mv@33:0:22;vec@6:0:26
+I112_LDA_LDB_ALU_ST_VEC|112|2f|lda@91:0:21;ldb@75:0:16;alu@55:0:20;st@32:0:21;vec@6:0:26
+I112_LDA_LDB_LNG_ST|112|7f|lda@91:0:21;ldb@75:0:16;lng@33:0:42;st@11:0:21
+I112_LDA_LDB_LNG_VEC|112|f|lda@91:0:21;ldb@75:0:16;lng@33:0:42;vec@6:0:26
+I112_LDA_ST_MV_VEC|112|4000000000002f|lda@91:0:21;st@70:0:21;mv@32:0:22;vec@6:0:26
+I112_ST_LDB_ALU_MV_VEC|112|10000001f|st@91:0:21;ldb@75:0:16;alu@55:0:20;mv@33:0:22;vec@6:0:26
+I112_ST_LDB_LNG_VEC|112|1f|st@91:0:21;ldb@75:0:16;lng@33:0:42;vec@6:0:26
+I128_LDB_LDA_ST_ALU_MV_VEC|128|8000000|ldb@112:0:16;lda@91:0:21;st@70:0:21;alu@50:0:20;mv@28:0:22;vec@1:0:26
+I128_LDB_LDA_ST_LNG_VEC|128|0|ldb@112:0:16;lda@91:0:21;st@70:0:21;lng@28:0:42;vec@1:0:26
+I16_NOP|16|1|nop@15:0:1
+I32_ALU|32|10000019|alu@7:0:20
+I32_LDA|32|19|lda@6:0:21
+I32_LDB|32|38000019|ldb@11:0:16
+I32_MV|32|18000019|mv@5:0:22
+I32_ST|32|8000019|st@6:0:21
+I32_VEC|32|9|vec@6:0:26
+I48_LDA_ALU|48|1d|lda@27:0:21;alu@7:0:20
+I48_LDA_LDB|48|7d|lda@27:0:21;ldb@11:0:16
+I48_LDA_MV|48|d|lda@27:0:21;mv@5:0:22
+I48_LDA_ST|48|35|lda@27:0:21;st@6:0:21
+I48_LDB_ALU|48|100000000005|ldb@27:0:16;alu@7:0:20
+I48_LDB_MV|48|5|ldb@27:0:16;mv@5:0:22
+I48_LDB_ST|48|80000000005|ldb@27:0:16;st@6:0:21
+I48_LNG|48|15|lng@6:0:42
+I48_ST_ALU|48|3d|st@27:0:21;alu@7:0:20
+I64_ALU_MV|64|843|alu@34:0:20;mv@12:0:22
+I64_ALU_VEC|64|100000023|alu@34:0:20;vec@6:0:26
+I64_LDA_LDB_ALU|64|13|lda@43:0:21;ldb@27:0:16;alu@7:0:20
+I64_LDA_LDB_ST|64|33|lda@43:0:21;ldb@27:0:16;st@6:0:21
+I64_LDA_VEC|64|400000023|lda@43:0:21;vec@6:0:26
+I64_LDB_VEC|64|23|ldb@43:0:16;vec@6:0:26
+I64_MV_VEC|64|600000023|mv@37:0:22;vec@6:0:26
+I64_NOP_LNG|64|43|nop@63:0:1;lng@12:0:42
+I64_ST_LDB_ALU|64|53|st@43:0:21;ldb@27:0:16;alu@7:0:20
+I64_ST_MV|64|3|st@43:0:21;mv@12:0:22
+I64_ST_VEC|64|200000023|st@43:0:21;vec@6:0:26
+I80_ALU_MV_VEC|80|10000001b|alu@55:0:20;mv@33:0:22;vec@6:0:26
+I80_LDA_ALU_MV|80|8bb|lda@59:0:21;alu@34:0:20;mv@12:0:22
+I80_LDA_ALU_VEC|80|2b|lda@59:0:21;alu@34:0:20;vec@6:0:26
+I80_LDA_LDB_MV|80|ebb|lda@59:0:21;ldb@43:0:16;mv@12:0:22
+I80_LDA_LDB_VEC|80|1d0000000b|lda@59:0:21;ldb@43:0:16;vec@6:0:26
+I80_LDA_LNG|80|bb|lda@59:0:21;lng@12:0:42
+I80_LDA_MV_VEC|80|20000000b|lda@59:0:21;mv@37:0:22;vec@6:0:26
+I80_LDA_ST_ALU|80|7b|lda@59:0:21;st@38:0:21;alu@7:0:20
+I80_LDA_ST_MV|80|2bb|lda@59:0:21;st@38:0:21;mv@12:0:22
+I80_LDA_ST_VEC|80|90000000b|lda@59:0:21;st@38:0:21;vec@6:0:26
+I80_LDB_ALU_MV|80|83b|ldb@59:0:16;alu@34:0:20;mv@12:0:22
+I80_LDB_ALU_VEC|80|20000002b|ldb@59:0:16;alu@34:0:20;vec@6:0:26
+I80_LDB_LNG|80|3b|ldb@59:0:16;lng@12:0:42
+I80_LDB_MV_VEC|80|60000000b|ldb@59:0:16;mv@37:0:22;vec@6:0:26
+I80_LNG_VEC|80|1b|lng@33:0:42;vec@6:0:26
+I80_ST_ALU_MV|80|93b|st@59:0:21;alu@34:0:20;mv@12:0:22
+I80_ST_ALU_VEC|80|10000002b|st@59:0:21;alu@34:0:20;vec@6:0:26
+I80_ST_LDB_MV|80|6bb|st@59:0:21;ldb@43:0:16;mv@12:0:22
+I80_ST_LDB_VEC|80|10000000b|st@59:0:21;ldb@43:0:16;vec@6:0:26
+I80_ST_LNG|80|13b|st@59:0:21;lng@12:0:42
+I80_ST_MV_VEC|80|40000000b|st@59:0:21;mv@37:0:22;vec@6:0:26
+I96_LDA_ALU_MV_VEC|96|100000007|lda@75:0:21;alu@55:0:20;mv@33:0:22;vec@6:0:26
+I96_LDA_LDB_ALU_MV|96|8b7|lda@75:0:21;ldb@59:0:16;alu@34:0:20;mv@12:0:22
+I96_LDA_LDB_ALU_ST|96|137|lda@75:0:21;ldb@59:0:16;alu@34:0:20;st@13:0:21
+I96_LDA_LDB_ALU_VEC|96|300000027|lda@75:0:21;ldb@59:0:16;alu@34:0:20;vec@6:0:26
+I96_LDA_LDB_LNG|96|b7|lda@75:0:21;ldb@59:0:16;lng@12:0:42
+I96_LDA_LDB_MV_VEC|96|200000027|lda@75:0:21;ldb@59:0:16;mv@37:0:22;vec@6:0:26
+I96_LDA_LDB_ST_MV|96|f7|lda@75:0:21;ldb@59:0:16;st@38:0:21;mv@12:0:22
+I96_LDA_LDB_ST_VEC|96|e00000027|lda@75:0:21;ldb@59:0:16;st@38:0:21;vec@6:0:26
+I96_LDA_LNG_VEC|96|7|lda@75:0:21;lng@33:0:42;vec@6:0:26
+I96_LDA_ST_ALU_MV|96|877|lda@75:0:21;st@54:0:21;alu@34:0:20;mv@12:0:22
+I96_LDA_ST_ALU_VEC|96|27|lda@75:0:21;st@54:0:21;alu@34:0:20;vec@6:0:26
+I96_LDA_ST_LNG|96|77|lda@75:0:21;st@54:0:21;lng@12:0:42
+I96_LDB_ALU_MV_VEC|96|1a00000027|ldb@80:0:16;alu@59:0:20;mv@37:0:22;vec@6:0:26
+I96_LDB_LNG_VEC|96|a00000027|ldb@80:0:16;lng@37:0:42;vec@6:0:26
+I96_ST_ALU_MV_VEC|96|100000017|st@75:0:21;alu@55:0:20;mv@33:0:22;vec@6:0:26
+I96_ST_LDB_ALU_MV|96|837|st@75:0:21;ldb@59:0:16;alu@34:0:20;mv@12:0:22
+I96_ST_LDB_ALU_VEC|96|100000027|st@75:0:21;ldb@59:0:16;alu@34:0:20;vec@6:0:26
+I96_ST_LDB_LNG|96|37|st@75:0:21;ldb@59:0:16;lng@12:0:42
+I96_ST_LDB_MV_VEC|96|600000027|st@75:0:21;ldb@59:0:16;mv@37:0:22;vec@6:0:26
+I96_ST_LNG_VEC|96|17|st@75:0:21;lng@33:0:42;vec@6:0:26
+"""
+
+
+CORE_ENCODING_TABLE = encoding_table_from_records(
+    SLOT_BIT_COUNTS, _INSTRUCTION_ENCODING_RECORDS, _BUNDLE_ENCODING_RECORDS
+)
+
+
+def _witness(
+    symbol: str, expected_hex: str, *bundles: BundleInstance
+) -> EncodingWitness:
+    return EncodingWitness(
+        symbol=symbol, expected_bytes=bytes.fromhex(expected_hex), bundles=bundles
+    )
+
+
+def _block_instruction(name: str, **fields: int) -> InstructionInstance:
+    return InstructionInstance(name, tuple(sorted(fields.items())))
+
+
+_INITIAL_WITNESSES = (
+    _witness("nop", "01 00", BundleInstance("I16_NOP", (InstructionInstance("NOP"),))),
+    _witness(
+        "nopa", "19 00 00 00", BundleInstance("I32_LDA", (InstructionInstance("NOPA"),))
+    ),
+    _witness(
+        "nopb", "19 00 00 38", BundleInstance("I32_LDB", (InstructionInstance("NOPB"),))
+    ),
+    _witness(
+        "nopx", "19 00 00 10", BundleInstance("I32_ALU", (InstructionInstance("NOPX"),))
+    ),
+    _witness(
+        "nopm", "19 07 00 18", BundleInstance("I32_MV", (InstructionInstance("NOPM"),))
+    ),
+    _witness(
+        "nops", "19 00 00 08", BundleInstance("I32_ST", (InstructionInstance("NOPS"),))
+    ),
+    _witness(
+        "nopv", "09 78 00 00", BundleInstance("I32_VEC", (InstructionInstance("NOPV"),))
+    ),
+    _witness(
+        "nopxm",
+        "15 00 00 00 00 00",
+        BundleInstance("I48_LNG", (InstructionInstance("NOPXM"),)),
+    ),
+    _witness(
+        "nops_nopm",
+        "03 80 03 00 00 00 00 00",
+        BundleInstance(
+            "I64_ST_MV", (InstructionInstance("NOPS"), InstructionInstance("NOPM"))
+        ),
+    ),
+    _witness(
+        "add",
+        "99 20 ca 10",
+        BundleInstance(
+            "I32_ALU",
+            (_block_instruction("ADD", mRx=5, mRx0=3, mRy=2),),
+        ),
+    ),
+    _witness(
+        "sub",
+        "99 f1 ca 13",
+        BundleInstance(
+            "I32_ALU",
+            (_block_instruction("SUB", mRx=5, mRx0=15, mRy=15),),
+        ),
+    ),
+    _witness(
+        "and",
+        "99 34 8a 10",
+        BundleInstance(
+            "I32_ALU",
+            (_block_instruction("AND", mRx=5, mRx0=2, mRy=3),),
+        ),
+    ),
+    _witness(
+        "or",
+        "99 f5 8a 13",
+        BundleInstance(
+            "I32_ALU",
+            (_block_instruction("OR", mRx=5, mRx0=14, mRy=15),),
+        ),
+    ),
+    _witness(
+        "xor",
+        "99 56 0a 11",
+        BundleInstance(
+            "I32_ALU",
+            (_block_instruction("XOR", mRx=5, mRx0=4, mRy=5),),
+        ),
+    ),
+    _witness(
+        "mul",
+        "99 ff 8e 13",
+        BundleInstance(
+            "I32_ALU",
+            (_block_instruction("MUL_mul_r_rr", mRx=7, mRx0=14, mRy=15),),
+        ),
+    ),
+    _witness(
+        "add_imm",
+        "19 ff 0a 12",
+        BundleInstance(
+            "I32_ALU",
+            (_block_instruction("ADD_add_r_ri", mRx=5, mRx0=8, c7s=63),),
+        ),
+    ),
+    _witness(
+        "mov_mv_cg",
+        "99 ff 07 18",
+        BundleInstance(
+            "I32_MV",
+            (_block_instruction("MOV_mv_cg", dst=0, i=511),),
+        ),
+    ),
+    _witness(
+        "movxm_lng_cg",
+        "55 fe 1f f0 ff 7f",
+        BundleInstance(
+            "I48_LNG",
+            (_block_instruction("MOVXM_lng_cg", mMvSclDstCg=0, i=2147483647),),
+        ),
+    ),
+    _witness(
+        "jump_imm",
+        "95 00 80 ff ff 07",
+        BundleInstance(
+            "I48_LNG",
+            (_block_instruction("J_jump_imm", cpmaddr=1048575),),
+        ),
+    ),
+    _witness(
+        "jl_imm",
+        "15 01 80 ff 03 00",
+        BundleInstance(
+            "I48_LNG",
+            (_block_instruction("JL", cpmaddr=2047),),
+        ),
+    ),
+    _witness(
+        "jnz_imm",
+        "95 01 40 00 00 30",
+        BundleInstance(
+            "I48_LNG",
+            (_block_instruction("JNZ", mRx=6, cpmaddr=0),),
+        ),
+    ),
+    _witness(
+        "jz_imm",
+        "95 01 00 00 00 38",
+        BundleInstance(
+            "I48_LNG",
+            (_block_instruction("JZ", mRx=7, cpmaddr=0),),
+        ),
+    ),
+    _witness(
+        "lda_s8_idx_imm",
+        "d9 01 8c 05",
+        BundleInstance(
+            "I32_LDA",
+            (_block_instruction("LDA_S8_ag_idx_imm", mRa=0, imm=4, ptr=5),),
+        ),
+    ),
+    _witness(
+        "lda_s16_idx_imm",
+        "d9 01 8e 06",
+        BundleInstance(
+            "I32_LDA",
+            (_block_instruction("LDA_S16_ag_idx_imm", mRa=0, imm=4, ptr=6),),
+        ),
+    ),
+    _witness(
+        "st_idx_imm",
+        "99 96 16 0a",
+        BundleInstance(
+            "I32_ST",
+            (_block_instruction("ST_dms_sts_idx_imm", mSclSt=45, imm=5, ptr=2),),
+        ),
+    ),
+    _witness(
+        "st_pstm_nrm_imm",
+        "99 96 0b 0a",
+        BundleInstance(
+            "I32_ST",
+            (_block_instruction("ST_dms_sts_pstm_nrm_imm", mSclSt=45, imm=5, ptr=2),),
+        ),
+    ),
+    _witness(
+        "vlda_128",
+        "d9 0d 80 02",
+        BundleInstance(
+            "I32_LDA",
+            (_block_instruction("VLDA_128", dst=6, ptr=2),),
+        ),
+    ),
+    _witness(
+        "vldb_128_ag_idx",
+        "19 d8 80 3a",
+        BundleInstance(
+            "I32_LDB",
+            (_block_instruction("VLDB_128_ag_idx", dst=6, dj=4, ptr=2),),
+        ),
+    ),
+    _witness(
+        "vadd_8",
+        "19 2b 00 1a",
+        BundleInstance(
+            "I32_MV",
+            (_block_instruction("VADD_8", d=4, s1=5, s2=6),),
+        ),
+    ),
+    _witness(
+        "vadd_16",
+        "39 2b 00 1a",
+        BundleInstance(
+            "I32_MV",
+            (_block_instruction("VADD_16", d=4, s1=5, s2=6),),
+        ),
+    ),
+    _witness(
+        "vadd_32",
+        "59 2b 00 1a",
+        BundleInstance(
+            "I32_MV",
+            (_block_instruction("VADD_32", d=4, s1=5, s2=6),),
+        ),
+    ),
+)
+
+
+# Differential fixture and canonical no-op bundle witnesses. Every line names
+# the exact bundle format and instruction field values from the pinned LLVM-AIE
+# BinaryOutput fixtures (fixture_*) or the TableGen NOP/fixed constants
+# (bundle_noop_*) used to pin every composite bundle layout.
+_WITNESS_RECORDS = """\
+fixture_acq-rel_0|19b25310|I32_ALU|ACQ_mLockId_reg,mRx=1,mRy=27
+fixture_acq-rel_4|19a28310|I32_ALU|ACQ_mLockId_imm,id=4,mRy=26
+fixture_acq-rel_8|19329010|I32_ALU|REL_mLockId_reg,mRx=2,mRy=3
+fixture_acq-rel_c|19a2e117|I32_ALU|REL_mLockId_imm,id=63,mRy=26
+fixture_acq-rel_10|19b29710|I32_ALU|ACQ_COND_mLockId_reg,mRx=2,mRy=27
+fixture_acq-rel_14|19220610|I32_ALU|ACQ_COND_mLockId_imm,id=0,mRy=2
+fixture_acq-rel_18|19629410|I32_ALU|REL_COND_mLockId_reg,mRx=2,mRy=6
+fixture_acq-rel_1c|19528411|I32_ALU|REL_COND_mLockId_imm,id=12,mRy=5
+fixture_done_0|19080010|I32_ALU|DONE
+fixture_mov_cntr_0|59260018|I32_MV|MOV_CNTR,dst=0
+fixture_mov_cntr_4|59261018|I32_MV|MOV_CNTR,dst=1
+fixture_mov_cntr_8|59262018|I32_MV|MOV_CNTR,dst=2
+fixture_mov_cntr_c|59263018|I32_MV|MOV_CNTR,dst=3
+fixture_mov_cntr_10|59264018|I32_MV|MOV_CNTR,dst=4
+fixture_mov_cntr_14|59265018|I32_MV|MOV_CNTR,dst=5
+fixture_mov_cntr_18|59266018|I32_MV|MOV_CNTR,dst=6
+fixture_mov_cntr_1c|59267018|I32_MV|MOV_CNTR,dst=7
+fixture_mova_0|5904ff03|I32_LDA|MOVA_lda_cg,c11s=1023,mLdaCg=8
+fixture_mova_4|59060004|I32_LDA|MOVA_lda_cg,c11s=1024,mLdaCg=12
+fixture_mova_8|d9060000|I32_LDA|MOVA_lda_cg,c11s=0,mLdaCg=13
+fixture_mova_c|d93e2000|I32_LDA|MOVA_lda_cg,c11s=32,mLdaCg=125
+fixture_mova_10|d90a2900|I32_LDA|MOVA_lda_cg,c11s=41,mLdaCg=21
+fixture_mova_14|59032a00|I32_LDA|MOVA_lda_cg,c11s=42,mLdaCg=6
+fixture_mova_18|59252b00|I32_LDA|MOVA_lda_cg,c11s=43,mLdaCg=74
+fixture_mova_1c|59172c00|I32_LDA|MOVA_lda_cg,c11s=44,mLdaCg=46
+fixture_mova_20|59392d00|I32_LDA|MOVA_lda_cg,c11s=45,mLdaCg=114
+fixture_mv_delayed_d1_0|596e0018|I32_MV|MOV_D1,dst=0,src=3
+fixture_mv_delayed_d1_4|590e4018|I32_MV|MOV_D1,dst=1,src=0
+fixture_mv_delayed_d1_8|59ee8c18|I32_MV|MOV_D1,dst=2,src=103
+fixture_mv_delayed_d1_c|596ec618|I32_MV|MOV_D1,dst=3,src=51
+fixture_mv_delayed_d1_10|596e0819|I32_MV|MOV_D1,dst=4,src=67
+fixture_mv_delayed_d1_14|59ee4c19|I32_MV|MOV_D1,dst=5,src=103
+fixture_mv_delayed_d1_18|590e8719|I32_MV|MOV_D1,dst=6,src=56
+fixture_mv_delayed_d1_1c|598ec719|I32_MV|MOV_D1,dst=7,src=60
+fixture_mv_delayed_d1_20|598e071a|I32_MV|MOV_D1,dst=8,src=60
+fixture_mv_delayed_d1_24|598e481a|I32_MV|MOV_D1,dst=9,src=68
+fixture_mv_delayed_d1_28|598e891a|I32_MV|MOV_D1,dst=10,src=76
+fixture_mv_delayed_d1_2c|598eca1a|I32_MV|MOV_D1,dst=11,src=84
+fixture_mv_delayed_d1_30|59ce031b|I32_MV|MOV_D1,dst=12,src=30
+fixture_mv_delayed_d1_34|594e4b1b|I32_MV|MOV_D1,dst=13,src=90
+fixture_mv_delayed_d1_38|59ce861b|I32_MV|MOV_D1,dst=14,src=54
+fixture_mv_delayed_d1_3c|594ece1b|I32_MV|MOV_D1,dst=15,src=114
+fixture_mv_delayed_d1_40|596e091c|I32_MV|MOV_D1,dst=16,src=75
+fixture_mv_delayed_d1_44|592e441c|I32_MV|MOV_D1,dst=17,src=33
+fixture_mv_delayed_d1_48|592e891c|I32_MV|MOV_D1,dst=18,src=73
+fixture_mv_delayed_d1_4c|592ec61c|I32_MV|MOV_D1,dst=19,src=49
+fixture_mv_delayed_d1_50|592e031d|I32_MV|MOV_D1,dst=20,src=25
+fixture_mv_delayed_d1_54|592e421d|I32_MV|MOV_D1,dst=21,src=17
+fixture_mv_delayed_d1_58|592e811d|I32_MV|MOV_D1,dst=22,src=9
+fixture_mv_delayed_d1_5c|592ec81d|I32_MV|MOV_D1,dst=23,src=65
+fixture_mv_delayed_d1_60|592e0a1e|I32_MV|MOV_D1,dst=24,src=81
+fixture_mv_delayed_d1_64|592e451e|I32_MV|MOV_D1,dst=25,src=41
+fixture_mv_delayed_d1_68|592e8b1e|I32_MV|MOV_D1,dst=26,src=89
+fixture_mv_delayed_d1_6c|592ec01e|I32_MV|MOV_D1,dst=27,src=1
+fixture_mv_delayed_d1_70|592e071f|I32_MV|MOV_D1,dst=28,src=57
+fixture_mv_delayed_d1_74|59ae401f|I32_MV|MOV_D1,dst=29,src=5
+fixture_mv_delayed_d1_78|59ae871f|I32_MV|MOV_D1,dst=30,src=61
+fixture_mv_delayed_d1_7c|59aec51f|I32_MV|MOV_D1,dst=31,src=45
+fixture_mv_delayed_d1_80|59ae4618|I32_MV|MOV_D1,dst=1,src=53
+fixture_mv_delayed_d1_84|59ae8918|I32_MV|MOV_D1,dst=2,src=77
+fixture_mv_delayed_d1_88|59aec118|I32_MV|MOV_D1,dst=3,src=13
+fixture_mv_delayed_d1_8c|59ae0819|I32_MV|MOV_D1,dst=4,src=69
+fixture_mv_delayed_d1_90|59ae4419|I32_MV|MOV_D1,dst=5,src=37
+fixture_mv_delayed_d1_94|59ae8319|I32_MV|MOV_D1,dst=6,src=29
+fixture_mv_delayed_d1_98|59aec219|I32_MV|MOV_D1,dst=7,src=21
+fixture_mv_delayed_d1_9c|59ee061a|I32_MV|MOV_D1,dst=8,src=55
+fixture_mvx_imm_0|19010014|I32_ALU|MOVX_alu_cg,dst=0,i=1024
+fixture_mvx_imm_4|19290210|I32_ALU|MOVX_alu_cg,dst=2,i=10
+fixture_mvx_imm_8|19590410|I32_ALU|MOVX_alu_cg,dst=4,i=22
+fixture_mvx_imm_c|197d0610|I32_ALU|MOVX_alu_cg,dst=6,i=31
+fixture_mvx_imm_10|19a50810|I32_ALU|MOVX_alu_cg,dst=8,i=41
+fixture_mvx_imm_14|19850a10|I32_ALU|MOVX_alu_cg,dst=10,i=33
+fixture_mvx_imm_18|19350c10|I32_ALU|MOVX_alu_cg,dst=12,i=13
+fixture_mvx_imm_1c|194d0e10|I32_ALU|MOVX_alu_cg,dst=14,i=19
+fixture_mvx_imm_20|19e95010|I32_ALU|MOVX_alu_cg,dst=16,i=122
+fixture_mvx_imm_24|19011212|I32_ALU|MOVX_alu_cg,dst=18,i=512
+fixture_mvx_imm_28|19c9d413|I32_ALU|MOVX_alu_cg,dst=20,i=1010
+fixture_mvx_imm_2c|19fdd613|I32_ALU|MOVX_alu_cg,dst=22,i=1023
+fixture_mvx_imm_30|19914110|I32_ALU|MOVX_alu_cg,dst=1,i=100
+fixture_mvx_scl_0|19202410|I32_ALU|MOVX_mvx_scl,mCRm=9,mRx=0
+fixture_mvx_scl_4|19205810|I32_ALU|MOVX_mvx_scl,mCRm=6,mRx=1
+fixture_mvx_scl_8|19208c10|I32_ALU|MOVX_mvx_scl,mCRm=3,mRx=2
+fixture_mvx_scl_c|1920c810|I32_ALU|MOVX_mvx_scl,mCRm=2,mRx=3
+fixture_mvx_scl_10|19200411|I32_ALU|MOVX_mvx_scl,mCRm=1,mRx=4
+fixture_mvx_scl_14|19206011|I32_ALU|MOVX_mvx_scl,mCRm=8,mRx=5
+fixture_mvx_scl_18|1920a811|I32_ALU|MOVX_mvx_scl,mCRm=10,mRx=6
+fixture_mvx_scl_1c|1920d411|I32_ALU|MOVX_mvx_scl,mCRm=5,mRx=7
+fixture_mvx_scl_20|19202c12|I32_ALU|MOVX_mvx_scl,mCRm=11,mRx=8
+fixture_mvx_scl_24|19204012|I32_ALU|MOVX_mvx_scl,mCRm=0,mRx=9
+fixture_mvx_scl_28|19209c12|I32_ALU|MOVX_mvx_scl,mCRm=7,mRx=10
+fixture_mvx_scl_2c|1920d012|I32_ALU|MOVX_mvx_scl,mCRm=4,mRx=11
+fixture_ptrinc_0|99f2ff03|I32_LDA|PADDA_sp_imm,imm=4095
+fixture_ptrinc_4|99320004|I32_LDA|PADDA_sp_imm,imm=4096
+fixture_ptrinc_8|19e0ff3b|I32_LDB|PADDB_sp_imm,imm=2047
+fixture_ptrinc_c|1900033c|I32_LDB|PADDB_sp_imm,imm=2048
+fixture_ptrinc_10|99310800|I32_LDA|PADDA_lda_ptr_inc_idx,mod=0,ptr=0
+fixture_ptrinc_14|99316803|I32_LDA|PADDA_lda_ptr_inc_idx,mod=3,ptr=3
+fixture_ptrinc_18|59310808|I32_ST|PADDS_st_ptr_inc_idx,mod=0,ptr=0
+fixture_ptrinc_1c|5931680b|I32_ST|PADDS_st_ptr_inc_idx,mod=3,ptr=3
+fixture_ptrinc_20|99730000|I32_LDA|PADDA_lda_ptr_inc_idx_imm,imm=1,ptr=0
+fixture_ptrinc_24|99f3ff01|I32_LDA|PADDA_lda_ptr_inc_idx_imm,imm=1023,ptr=1
+fixture_ptrinc_28|99f37f02|I32_LDA|PADDA_lda_ptr_inc_idx_imm,imm=511,ptr=2
+fixture_ptrinc_2c|99338003|I32_LDA|PADDA_lda_ptr_inc_idx_imm,imm=512,ptr=3
+fixture_ptrinc_30|59730008|I32_ST|PADDS_st_ptr_inc_idx_imm,imm=1,ptr=0
+fixture_ptrinc_34|59f3ff09|I32_ST|PADDS_st_ptr_inc_idx_imm,imm=1023,ptr=1
+fixture_ptrinc_38|59f37f0a|I32_ST|PADDS_st_ptr_inc_idx_imm,imm=511,ptr=2
+fixture_ptrinc_3c|5933800b|I32_ST|PADDS_st_ptr_inc_idx_imm,imm=512,ptr=3
+fixture_ptrinc_40|19088b3c|I32_LDB|PADDB_ldb_ptr_inc_nospill_nrm,mod=4,ptr=4
+fixture_ptrinc_44|1930033d|I32_LDB|PADDB_ldb_ptr_inc_nrm_imm,imm=1,ptr=5
+fixture_ptrinc_48|19f0ff3e|I32_LDB|PADDB_ldb_ptr_inc_nrm_imm,imm=511,ptr=6
+fixture_ptrinc_4c|19f07f3f|I32_LDB|PADDB_ldb_ptr_inc_nrm_imm,imm=255,ptr=7
+fixture_ptrinc_50|19108338|I32_LDB|PADDB_ldb_ptr_inc_nrm_imm,imm=256,ptr=0
+fixture_spill_0|59c2ff07|I32_LDA|LDA_dms_spill,imm=4095,mLdaScl=4
+fixture_spill_4|d976ff07|I32_LDA|LDA_dms_spill,imm=4094,mLdaScl=109
+fixture_spill_8|59c5fe07|I32_LDA|LDA_dms_spill,imm=4093,mLdaScl=10
+fixture_spill_c|59e7fd07|I32_LDA|LDA_dms_spill,imm=4091,mLdaScl=78
+fixture_spill_10|59f9fc07|I32_LDA|LDA_dms_spill,imm=4089,mLdaScl=114
+fixture_spill_14|595bfc07|I32_LDA|LDA_dms_spill,imm=4088,mLdaScl=54
+fixture_spill_18|1944fc0f|I32_ST|ST_dms_spill,imm=4088,mSclSt=8
+fixture_spill_1c|9956fd0f|I32_ST|ST_dms_spill,imm=4090,mSclSt=45
+fixture_spill_20|196ffa0f|I32_ST|ST_dms_spill,imm=4084,mSclSt=94
+fixture_spill_24|19f3fe0f|I32_ST|ST_dms_spill,imm=4093,mSclSt=102
+fixture_spill_28|1957f10f|I32_ST|ST_dms_spill,imm=4066,mSclSt=46
+fixture_spill_2c|19cdf30f|I32_ST|ST_dms_spill,imm=4071,mSclSt=26
+fixture_stream-cascade_access_0|99090000|I32_LDA|VMOV_mv_scd,dst=9
+fixture_stream-cascade_access_4|990b0000|I32_LDA|VMOV_mv_scd,dst=11
+fixture_stream-cascade_access_8|99030000|I32_LDA|VMOV_mv_scd,dst=3
+fixture_stream-cascade_access_c|99080000|I32_LDA|VMOV_mv_scd,dst=8
+fixture_stream-cascade_access_10|990c0000|I32_LDA|VMOV_mv_scd,dst=12
+fixture_stream-cascade_access_14|99100000|I32_LDA|VMOV_mv_scd,dst=16
+fixture_stream-cascade_access_18|99017c08|I32_ST|VMOV_mv_mcd,src=1
+fixture_stream-cascade_access_1c|99077c08|I32_ST|VMOV_mv_mcd,src=7
+fixture_stream-cascade_access_20|99247c08|I32_ST|VMOV_mv_mcd,src=36
+fixture_stream-cascade_access_24|99287c08|I32_ST|VMOV_mv_mcd,src=40
+fixture_stream-cascade_access_28|19031c00|I32_LDA|VMOV_HI,dst=0
+fixture_stream-cascade_access_2c|19051c00|I32_LDA|VMOV_LO,dst=1
+fixture_vacc-f_0|89424148|I32_VEC|VADD_F,acc1=1,acc2=5,c=9,dst=1
+fixture_vacc-f_4|89434148|I32_VEC|VSUB_F,acc1=1,acc2=5,c=9,dst=1
+fixture_vacc-f_8|8915a11a|I32_VEC|VNEGADD_F,acc1=10,acc2=4,c=3,dst=10
+fixture_vacc-f_c|8914a11a|I32_VEC|VNEGSUB_F,acc1=10,acc2=4,c=3,dst=10
+fixture_vacc_0|09803828|I32_VEC|VADD,acc1=0,acc2=2,c=5,dst=0
+fixture_vacc_4|09c638a9|I32_VEC|VSUB,acc1=2,acc2=3,c=21,dst=1
+fixture_vacc_8|09833828|I32_VEC|VNEGADD,acc1=0,acc2=2,c=5,dst=0
+fixture_vacc_c|09c538a9|I32_VEC|VNEGSUB,acc1=2,acc2=3,c=21,dst=1
+fixture_vaddmac-f_0|c9080d28|I32_VEC|VADDMAC_F_vmac_bm_core_dense,acc1=0,acc2=4,c=5,s1=3,s2=4
+fixture_vaddmac-f_4|c9090d28|I32_VEC|VADDMSC_F_vmac_bm_core_dense,acc1=0,acc2=4,c=5,s1=3,s2=4
+fixture_vaddmac-f_8|c9148d29|I32_VEC|VADDMAC_F_vmac_bm_core_dense,acc1=6,acc2=10,c=5,s1=3,s2=4
+fixture_vaddmac-f_c|c9158d29|I32_VEC|VADDMSC_F_vmac_bm_core_dense,acc1=6,acc2=10,c=5,s1=3,s2=4
+fixture_vaddmac-f_10|c90ecd2b|I32_VEC|VADDMAC_F_vmac_bm_core_dense,acc1=15,acc2=7,c=5,s1=3,s2=4
+fixture_vaddmac-f_14|c90fcd2b|I32_VEC|VADDMSC_F_vmac_bm_core_dense,acc1=15,acc2=7,c=5,s1=3,s2=4
+fixture_vaddmac-f_18|c9080328|I32_VEC|VADDMAC_F_vmac_bm_core_sparse_narrow,acc1=0,acc2=4,c=5,qxs2=0,xs1=0
+fixture_vaddmac-f_1c|c9090328|I32_VEC|VADDMSC_F_vmac_bm_core_sparse_narrow,acc1=0,acc2=4,c=5,qxs2=0,xs1=0
+fixture_vaddmac-f_20|c9480728|I32_VEC|VADDMAC_F_vmac_bm_core_sparse_narrow,acc1=0,acc2=4,c=5,qxs2=1,xs1=1
+fixture_vaddmac-f_24|c9490728|I32_VEC|VADDMSC_F_vmac_bm_core_sparse_narrow,acc1=0,acc2=4,c=5,qxs2=1,xs1=1
+fixture_vaddmac-f_28|c9948b29|I32_VEC|VADDMAC_F_vmac_bm_core_sparse_narrow,acc1=6,acc2=10,c=5,qxs2=2,xs1=2
+fixture_vaddmac-f_2c|c9958b29|I32_VEC|VADDMSC_F_vmac_bm_core_sparse_narrow,acc1=6,acc2=10,c=5,qxs2=2,xs1=2
+fixture_vaddmac-f_30|c9cecf2b|I32_VEC|VADDMAC_F_vmac_bm_core_sparse_narrow,acc1=15,acc2=7,c=5,qxs2=3,xs1=3
+fixture_vaddmac-f_34|c9cfcf2b|I32_VEC|VADDMSC_F_vmac_bm_core_sparse_narrow,acc1=15,acc2=7,c=5,qxs2=3,xs1=3
+fixture_vaddmac-f_38|c9083328|I32_VEC|VADDMAC_F_vmac_bm_core_sparse_wide,acc1=0,acc2=4,c=5,qxs2=0,ys1=0
+fixture_vaddmac-f_3c|c9093328|I32_VEC|VADDMSC_F_vmac_bm_core_sparse_wide,acc1=0,acc2=4,c=5,qxs2=0,ys1=0
+fixture_vaddmac-f_40|c9483728|I32_VEC|VADDMAC_F_vmac_bm_core_sparse_wide,acc1=0,acc2=4,c=5,qxs2=1,ys1=1
+fixture_vaddmac-f_44|c9493728|I32_VEC|VADDMSC_F_vmac_bm_core_sparse_wide,acc1=0,acc2=4,c=5,qxs2=1,ys1=1
+fixture_vaddmac-f_48|c994bb29|I32_VEC|VADDMAC_F_vmac_bm_core_sparse_wide,acc1=6,acc2=10,c=5,qxs2=2,ys1=2
+fixture_vaddmac-f_4c|c995bb29|I32_VEC|VADDMSC_F_vmac_bm_core_sparse_wide,acc1=6,acc2=10,c=5,qxs2=2,ys1=2
+fixture_vaddmac-f_50|c9ceff2b|I32_VEC|VADDMAC_F_vmac_bm_core_sparse_wide,acc1=15,acc2=7,c=5,qxs2=3,ys1=3
+fixture_vaddmac-f_54|c9cfff2b|I32_VEC|VADDMSC_F_vmac_bm_core_sparse_wide,acc1=15,acc2=7,c=5,qxs2=3,ys1=3
+fixture_vaddmac_0|09084d28|I32_VEC|VADDMAC_vmac_bm_core_dense,acc1=0,acc2=2,c=5,s1=3,s2=4
+fixture_vaddmac_4|09084f28|I32_VEC|VADDMAC_vmac_cm_core_sparse_narrow,acc1=0,acc2=2,c=5,qxs2=0,xs1=3
+fixture_vaddmac_8|0948f720|I32_VEC|VADDMAC_vmac_cm_core_sparse_wide,acc1=1,acc2=2,c=4,qxs2=1,ys1=1
+fixture_vaddmac_c|09904ba9|I32_VEC|VADDMAC_vmac_cm_core_sparse_narrow,acc1=2,acc2=4,c=21,qxs2=2,xs1=2
+fixture_vaddmac_10|09ccfb03|I32_VEC|VADDMAC_vmac_cm_core_sparse_wide,acc1=7,acc2=3,c=0,qxs2=3,ys1=2
+fixture_vaddmac_14|09094d28|I32_VEC|VADDMSC_vmac_bm_core_dense,acc1=0,acc2=2,c=5,s1=3,s2=4
+fixture_vaddmac_18|0909cf03|I32_VEC|VADDMSC_vmac_cm_core_sparse_narrow,acc1=7,acc2=2,c=0,qxs2=0,xs1=3
+fixture_vaddmac_1c|094973f2|I32_VEC|VADDMSC_vmac_cm_core_sparse_wide,acc1=4,acc2=2,c=30,qxs2=1,ys1=0
+fixture_vaddmac_20|0989cf79|I32_VEC|VADDMSC_vmac_cm_core_sparse_narrow,acc1=3,acc2=2,c=15,qxs2=2,xs1=3
+fixture_vaddmac_24|09c97f28|I32_VEC|VADDMSC_vmac_cm_core_sparse_wide,acc1=0,acc2=2,c=5,qxs2=3,ys1=3
+fixture_vaddmac_28|0982c400|I32_VEC|VSUBMAC_vmac_bm_core_dense,acc1=1,acc2=0,c=0,s1=1,s2=2
+fixture_vaddmac_2c|0902c700|I32_VEC|VSUBMAC_vmac_cm_core_sparse_narrow,acc1=1,acc2=0,c=0,qxs2=0,xs1=1
+fixture_vaddmac_30|09467380|I32_VEC|VSUBMAC_vmac_cm_core_sparse_wide,acc1=0,acc2=1,c=16,qxs2=1,ys1=0
+fixture_vaddmac_34|098a5349|I32_VEC|VSUBMAC_vmac_cm_core_sparse_narrow,acc1=2,acc2=2,c=9,qxs2=2,xs1=4
+fixture_vaddmac_38|09ceffda|I32_VEC|VSUBMAC_vmac_cm_core_sparse_wide,acc1=5,acc2=3,c=27,qxs2=3,ys1=3
+fixture_vaddmac_3c|098bc408|I32_VEC|VSUBMSC_vmac_bm_core_dense,acc1=1,acc2=2,c=1,s1=1,s2=2
+fixture_vaddmac_40|0903d798|I32_VEC|VSUBMSC_vmac_cm_core_sparse_narrow,acc1=1,acc2=0,c=19,qxs2=0,xs1=5
+fixture_vaddmac_44|094b73b3|I32_VEC|VSUBMSC_vmac_cm_core_sparse_wide,acc1=6,acc2=2,c=22,qxs2=1,ys1=0
+fixture_vaddmac_48|0997dbfa|I32_VEC|VSUBMSC_vmac_cm_core_sparse_narrow,acc1=5,acc2=5,c=31,qxs2=2,xs1=6
+fixture_vaddmac_4c|09cf7f8a|I32_VEC|VSUBMSC_vmac_cm_core_sparse_wide,acc1=4,acc2=3,c=17,qxs2=3,ys1=3
+fixture_vaddsub_0|19890218|I32_MV|VADDSUB_8,d=0,s1=1,s2=2,sel=0
+fixture_vaddsub_4|19895218|I32_MV|VADDSUB_8,d=0,s1=1,s2=2,sel=5
+fixture_vaddsub_8|b9a00219|I32_MV|VADDSUB_16,d=2,s1=4,s2=1,sel=0
+fixture_vaddsub_c|d9a9f219|I32_MV|VADDSUB_32,d=3,s1=5,s2=3,sel=7
+fixture_vbcstshfl_0|b9a78219|I32_MV|VBCSTSHFL_8,dst=6,s0=5
+fixture_vbcstshfl_4|b9a72f1a|I32_MV|VBCSTSHFL_16,dst=8,s0=31
+fixture_vbcstshfl_8|b9a7c71a|I32_MV|VBCSTSHFL_32,dst=10,s0=15
+fixture_vbcstshfl_c|b927621b|I32_MV|VBCSTSHFL_64,dst=12,s0=1
+fixture_vbcstshfl_10|b9e7021c|I32_MV|VBCSTSHFL_8,dst=17,s0=5
+fixture_vbcstshfl_14|b9e7af1f|I32_MV|VBCSTSHFL_16,dst=31,s0=31
+fixture_vbcstshfl_18|b9e7c71a|I32_MV|VBCSTSHFL_32,dst=11,s0=15
+fixture_vbcstshfl_1c|b967621b|I32_MV|VBCSTSHFL_64,dst=13,s0=1
+fixture_vblog_0|59890918|I32_MV|VBAND,d=0,s1=1,s2=2
+fixture_vblog_4|59ab0b1a|I32_MV|VBOR,d=4,s1=5,s2=6
+fixture_vclr_0|4900fc07|I32_VEC|VCLR_vclr_BF,dst=0
+fixture_vclr_4|490efc07|I32_VEC|VCLR_vclr_BF,dst=7
+fixture_vclr_8|491efc07|I32_VEC|VCLR_vclr_BF,dst=15
+fixture_vclr_c|09023c00|I32_VEC|VCLR_vclr,dst=0
+fixture_vclr_10|090e3c00|I32_VEC|VCLR_vclr,dst=3
+fixture_vclr_14|091e3c00|I32_VEC|VCLR_vclr,dst=7
+fixture_vcmp_0|99000c18|I32_MV|VLT_D8,cmp=0,s1=0,s2=1
+fixture_vcmp_4|b9110c18|I32_MV|VLT_D16,cmp=0,s1=2,s2=3
+fixture_vcmp_8|d9226c18|I32_MV|VLT_D32,cmp=6,s1=4,s2=5
+fixture_vcmp_c|99331e18|I32_MV|VGE_D8,cmp=1,s1=6,s2=7
+fixture_vcmp_10|b9441e18|I32_MV|VGE_D16,cmp=1,s1=8,s2=9
+fixture_vcmp_14|d9557e18|I32_MV|VGE_D32,cmp=7,s1=10,s2=11
+fixture_vcmp_18|99802c18|I32_MV|VLT_S8,cmp=2,s1=0,s2=1
+fixture_vcmp_1c|b9912c18|I32_MV|VLT_S16,cmp=2,s1=2,s2=3
+fixture_vcmp_20|d9a25c18|I32_MV|VLT_S32,cmp=5,s1=4,s2=5
+fixture_vcmp_24|99b33e18|I32_MV|VGE_S8,cmp=3,s1=6,s2=7
+fixture_vcmp_28|b9c43e18|I32_MV|VGE_S16,cmp=3,s1=8,s2=9
+fixture_vcmp_2c|d9d54e18|I32_MV|VGE_S32,cmp=4,s1=10,s2=11
+fixture_vcmp_30|b9220d18|I32_MV|VLT_BF16,cmp=0,s1=4,s2=5
+fixture_vcmp_34|391c7f18|I32_MV|VGE_BF16,cmp=7,s1=3,s2=8
+fixture_vconv-bf_0|d9070018|I32_MV|VCONV_FP32_BF16,dst=0,src=0
+fixture_vconv-bf_4|d98fc019|I32_MV|VCONV_FP32_BF16,dst=7,src=17
+fixture_vconv-bf_8|d9058008|I32_ST|VCONV_BF16_FP32,dst=2,src=2
+fixture_vconv-bf_c|d90f4009|I32_ST|VCONV_BF16_FP32,dst=5,src=7
+fixture_vconv-bf_10|59004008|I32_ST|VFLOOR_S32_BF16_mFl2FxSrc_AM,dst=0,shft=0,src=0
+fixture_vconv-bf_14|5902c209|I32_ST|VFLOOR_S32_BF16_mFl2FxSrc_AM,dst=3,shft=2,src=2
+fixture_vconv-bf_18|59048108|I32_ST|VFLOOR_S32_BF16_mFl2FxSrc_W,dst=1,shft=1,src=2
+fixture_vconv-bf_1c|5912020a|I32_ST|VFLOOR_S32_BF16_mFl2FxSrc_W,dst=4,shft=2,src=9
+fixture_vector-alu-bf_0|79ab281a|I32_MV|VSHIFT,d=4,s1=5,s2=6,shift=17
+fixture_vector-alu-bf_4|79ab181a|I32_MV|VSHIFT_ALIGN,d=4,pre=0,s1=5,s2=6,shift=17
+fixture_vector-alu-bf_8|192b001a|I32_MV|VADD_8,d=4,s1=5,s2=6
+fixture_vector-alu-bf_c|392b001a|I32_MV|VADD_16,d=4,s1=5,s2=6
+fixture_vector-alu-bf_10|592b001a|I32_MV|VADD_32,d=4,s1=5,s2=6
+fixture_vector-alu-bf_14|192b011a|I32_MV|VSUB_8,d=4,s1=5,s2=6
+fixture_vector-alu-bf_18|392b011a|I32_MV|VSUB_16,d=4,s1=5,s2=6
+fixture_vector-alu-bf_1c|d955011a|I32_MV|VSUB_32,d=4,s1=10,s2=11
+fixture_vector-alu-bf_20|4954d14f|I32_VEC|VMUL_F_vmac_bm_core_dense,c=9,dst=10,s1=4,s2=5
+fixture_vector-alu-bf_24|4914d34f|I32_VEC|VMUL_F_vmac_bm_core_sparse_narrow,c=9,dst=10,qxs2=0,xs1=4
+fixture_vector-alu-bf_28|4956fba7|I32_VEC|VMUL_F_vmac_bm_core_sparse_wide,c=20,dst=11,qxs2=1,ys1=2
+fixture_vector-alu-bf_2c|4910cf1f|I32_VEC|VMUL_F_vmac_bm_core_sparse_narrow,c=3,dst=8,qxs2=0,xs1=3
+fixture_vector-alu-bf_30|4952f707|I32_VEC|VMUL_F_vmac_bm_core_sparse_wide,c=0,dst=9,qxs2=1,ys1=1
+fixture_vector-alu-bf_34|499dcd67|I32_VEC|VNEGMUL_F_vmac_bm_core_dense,c=12,dst=14,s1=3,s2=6
+fixture_vector-alu-bf_38|491dcf67|I32_VEC|VNEGMUL_F_vmac_bm_core_sparse_narrow,c=12,dst=14,qxs2=0,xs1=3
+fixture_vector-alu-bf_3c|495ff73f|I32_VEC|VNEGMUL_F_vmac_bm_core_sparse_wide,c=7,dst=15,qxs2=1,ys1=1
+fixture_vector-alu-bf_40|4923cb17|I32_VEC|VNEGMUL_F_vmac_bm_core_sparse_narrow,c=2,dst=17,qxs2=0,xs1=2
+fixture_vector-alu-bf_44|4961fb67|I32_VEC|VNEGMUL_F_vmac_bm_core_sparse_wide,c=12,dst=16,qxs2=1,ys1=2
+fixture_vector-alu-bf_48|4954114b|I32_VEC|VMAC_F_vmac_bm_core_dense,acc1=12,c=9,dst=10,s1=4,s2=5
+fixture_vector-alu-bf_4c|4942139b|I32_VEC|VMAC_F_vmac_bm_core_sparse_narrow,acc1=12,c=19,dst=1,qxs2=1,xs1=4
+fixture_vector-alu-bf_50|49e03b4b|I32_VEC|VMAC_F_vmac_bm_core_sparse_wide,acc1=12,c=9,dst=16,qxs2=3,ys1=2
+fixture_vector-alu-bf_54|49dd0814|I32_VEC|VMSC_F_vmac_bm_core_dense,acc1=16,c=2,dst=14,s1=2,s2=3
+fixture_vector-alu-bf_58|49874b29|I32_VEC|VMSC_F_vmac_bm_core_sparse_narrow,acc1=5,c=5,dst=3,qxs2=2,xs1=2
+fixture_vector-alu-bf_5c|4905b300|I32_VEC|VMSC_F_vmac_bm_core_sparse_wide,acc1=2,c=0,dst=2,qxs2=0,ys1=0
+fixture_vector-alu_0|79ab281a|I32_MV|VSHIFT,d=4,s1=5,s2=6,shift=17
+fixture_vector-alu_4|79ab181a|I32_MV|VSHIFT_ALIGN,d=4,pre=0,s1=5,s2=6,shift=17
+fixture_vector-alu_8|192b001a|I32_MV|VADD_8,d=4,s1=5,s2=6
+fixture_vector-alu_c|392b001a|I32_MV|VADD_16,d=4,s1=5,s2=6
+fixture_vector-alu_10|592b001a|I32_MV|VADD_32,d=4,s1=5,s2=6
+fixture_vector-alu_14|192b011a|I32_MV|VSUB_8,d=4,s1=5,s2=6
+fixture_vector-alu_18|392b011a|I32_MV|VSUB_16,d=4,s1=5,s2=6
+fixture_vector-alu_1c|d955011a|I32_MV|VSUB_32,d=4,s1=10,s2=11
+fixture_vector-alu_20|0954914f|I32_VEC|VMUL_vmac_cm_core_dense,c=9,dst=5,s1=4,s2=5
+fixture_vector-alu_24|0994934f|I32_VEC|VMUL_vmac_cm_core_sparse_narrow,c=9,dst=5,qxs2=2,xs1=4
+fixture_vector-alu_28|0950bb9f|I32_VEC|VMUL_vmac_cm_core_sparse_wide,c=19,dst=4,qxs2=1,ys1=2
+fixture_vector-alu_2c|098c8fa7|I32_VEC|VMUL_vmac_cm_core_sparse_narrow,c=20,dst=3,qxs2=2,xs1=3
+fixture_vector-alu_30|0948b70f|I32_VEC|VMUL_vmac_cm_core_sparse_wide,c=1,dst=2,qxs2=1,ys1=1
+fixture_vector-alu_34|099e8d67|I32_VEC|VNEGMUL_vmac_cm_core_dense,c=12,dst=7,s1=3,s2=6
+fixture_vector-alu_38|099e8f67|I32_VEC|VNEGMUL_vmac_cm_core_sparse_narrow,c=12,dst=7,qxs2=2,xs1=3
+fixture_vector-alu_3c|095ab76f|I32_VEC|VNEGMUL_vmac_cm_core_sparse_wide,c=13,dst=6,qxs2=1,ys1=1
+fixture_vector-alu_40|09868b07|I32_VEC|VNEGMUL_vmac_cm_core_sparse_narrow,c=0,dst=1,qxs2=2,xs1=2
+fixture_vector-alu_44|0942b32f|I32_VEC|VNEGMUL_vmac_cm_core_sparse_wide,c=5,dst=0,qxs2=1,ys1=0
+fixture_vector-alu_48|0954114b|I32_VEC|VMAC_vmac_cm_core_dense,acc1=6,c=9,dst=5,s1=4,s2=5
+fixture_vector-alu_4c|09da085c|I32_VEC|VMSC_vmac_cm_core_dense,acc1=8,c=11,dst=6,s1=2,s2=3
+fixture_vector-alu_50|0957114b|I32_VEC|VNEGMAC_vmac_cm_core_dense,acc1=6,c=9,dst=5,s1=4,s2=5
+fixture_vector-alu_54|09d9085c|I32_VEC|VNEGMSC_vmac_cm_core_dense,acc1=8,c=11,dst=6,s1=2,s2=3
+fixture_vector-alu_58|09009348|I32_VEC|VMAC_vmac_cm_core_sparse_narrow,acc1=1,c=9,dst=0,qxs2=0,xs1=4
+fixture_vector-alu_5c|09443331|I32_VEC|VMAC_vmac_cm_core_sparse_wide,acc1=2,c=6,dst=1,qxs2=1,ys1=0
+fixture_vector-alu_60|098b8759|I32_VEC|VNEGMAC_vmac_cm_core_sparse_narrow,acc1=3,c=11,dst=2,qxs2=2,xs1=1
+fixture_vector-alu_64|09cf3f12|I32_VEC|VNEGMAC_vmac_cm_core_sparse_wide,acc1=4,c=2,dst=3,qxs2=3,ys1=3
+fixture_vector-alu_68|09120bfa|I32_VEC|VMSC_vmac_cm_core_sparse_narrow,acc1=4,c=31,dst=4,qxs2=0,xs1=2
+fixture_vector-alu_6c|091633b1|I32_VEC|VMSC_vmac_cm_core_sparse_wide,acc1=2,c=22,dst=5,qxs2=0,ys1=0
+fixture_vector-alu_70|09198b3a|I32_VEC|VNEGMSC_vmac_cm_core_sparse_narrow,acc1=5,c=7,dst=6,qxs2=0,xs1=2
+fixture_vector-alu_74|091d3303|I32_VEC|VNEGMSC_vmac_cm_core_sparse_wide,acc1=6,c=0,dst=7,qxs2=0,ys1=0
+fixture_vector-mv_cm_0|d9061018|I32_MV|VMOV_mv_cm,dst=0,src=0
+fixture_vector-mv_cm_4|d9069619|I32_MV|VMOV_mv_cm,dst=3,src=6
+fixture_vector-mv_cm_8|d906151c|I32_MV|VMOV_mv_cm,dst=8,src=5
+fixture_vector-mv_w_0|590f0018|I32_MV|VMOV_mv_w,dst=0,src=1
+fixture_vector-mv_w_4|59071c18|I32_MV|VMOV_mv_w,dst=1,src=384
+fixture_vector-mv_w_8|591f4c1a|I32_MV|VMOV_mv_w,dst=36,src=387
+fixture_vector-mv_w_c|59574c19|I32_MV|VMOV_mv_w,dst=20,src=394
+fixture_vector-mv_w_10|599f4c1e|I32_MV|VMOV_mv_w,dst=100,src=403
+fixture_vector-mv_w_14|59d74c1d|I32_MV|VMOV_mv_w,dst=84,src=410
+fixture_vector-mv_w_18|590f9619|I32_MV|VMOV_mv_w,dst=25,src=193
+fixture_vector-mv_w_1c|590f151c|I32_MV|VMOV_mv_w,dst=65,src=161
+fixture_vector-mv_w_20|594fb619|I32_MV|VMOV_mv_w,dst=27,src=201
+fixture_vector-mv_w_24|594f351c|I32_MV|VMOV_mv_w,dst=67,src=169
+fixture_vector-mv_w_28|598fd619|I32_MV|VMOV_mv_w,dst=29,src=209
+fixture_vector-mv_w_2c|598f551c|I32_MV|VMOV_mv_w,dst=69,src=177
+fixture_vector-mv_w_30|59cff619|I32_MV|VMOV_mv_w,dst=31,src=217
+fixture_vector-mv_w_34|59cf751c|I32_MV|VMOV_mv_w,dst=71,src=185
+fixture_vector-mv_w_38|59872e18|I32_MV|VMOV_mv_w,dst=2,src=464
+fixture_vector-mv_w_3c|59072f1a|I32_MV|VMOV_mv_w,dst=34,src=480
+fixture_vector-mv_x_0|d9060018|I32_MV|VMOV_mv_x,dst=0,src=0
+fixture_vector-mv_x_4|d9062c18|I32_MV|VMOV_mv_x,dst=1,src=384
+fixture_vector-mv_x_8|d9368c19|I32_MV|VMOV_mv_x,dst=12,src=390
+fixture_vector-mv_x_c|d92e0c1d|I32_MV|VMOV_mv_x,dst=40,src=389
+fixture_vector-mv_x_10|d906a619|I32_MV|VMOV_mv_x,dst=13,src=192
+fixture_vector-mv_x_14|d906251c|I32_MV|VMOV_mv_x,dst=33,src=160
+fixture_vector-mv_x_18|d986e619|I32_MV|VMOV_mv_x,dst=15,src=208
+fixture_vector-mv_x_1c|d986651c|I32_MV|VMOV_mv_x,dst=35,src=176
+fixture_vector-scl-mv_0|394e0b1b|I32_MV|VINSERT_8,dst=6,s0=22,s1=9
+fixture_vector-scl-mv_4|39d6ab1b|I32_MV|VINSERT_16,dst=7,s0=23,s1=10
+fixture_vector-scl-mv_8|395e4c1c|I32_MV|VINSERT_32,dst=8,s0=24,s1=11
+fixture_vector-scl-mv_c|3906e61c|I32_MV|VINSERT_64,dst=9,s0=3,s1=0
+fixture_vector-scl-mv_10|b90e4019|I32_MV|VEXTRACT_D8,dst=20,idx=0,s1=1
+fixture_vector-scl-mv_14|b996341b|I32_MV|VEXTRACT_D16,dst=51,idx=1,s1=2
+fixture_vector-scl-mv_18|b91eb51a|I32_MV|VEXTRACT_D16,dst=43,idx=2,s1=3
+fixture_vector-scl-mv_1c|b9a6a918|I32_MV|VEXTRACT_D32,dst=10,idx=3,s1=4
+fixture_vector-scl-mv_20|b92ee81c|I32_MV|VEXTRACT_D32,dst=78,idx=0,s1=5
+fixture_vector-scl-mv_24|b9b6281b|I32_MV|VEXTRACT_D32,dst=50,idx=1,s1=6
+fixture_vector-scl-mv_28|b93e691f|I32_MV|VEXTRACT_D32,dst=118,idx=2,s1=7
+fixture_vector-scl-mv_2c|b9c60d19|I32_MV|VEXTRACT_D64,dst=1,idx=3,s1=8
+fixture_vector-scl-mv_30|b90e8219|I32_MV|VEXTRACT_S8,dst=24,idx=0,s1=1
+fixture_vector-scl-mv_34|b996361c|I32_MV|VEXTRACT_S16,dst=67,idx=1,s1=2
+fixture_vector-scl-mv_38|b91eb71c|I32_MV|VEXTRACT_S16,dst=75,idx=2,s1=3
+fixture_vector-scl-mv_3c|b9a6eb18|I32_MV|VEXTRACT_S32,dst=14,idx=3,s1=4
+fixture_vector-scl-mv_40|b92e2a1d|I32_MV|VEXTRACT_S32,dst=82,idx=0,s1=5
+fixture_vector-scl-mv_44|b9b66a1b|I32_MV|VEXTRACT_S32,dst=54,idx=1,s1=6
+fixture_vector-scl-mv_48|b93eab1f|I32_MV|VEXTRACT_S32,dst=122,idx=2,s1=7
+fixture_vector-scl-mv_4c|b9c60f1a|I32_MV|VEXTRACT_S64,dst=2,idx=3,s1=8
+fixture_vector-scl-mv_50|f964041b|I32_MV|VPUSH_LO_8,d=6,s1=8,s2=9
+fixture_vector-scl-mv_54|79e5a41b|I32_MV|VPUSH_LO_16,d=7,s1=9,s2=10
+fixture_vector-scl-mv_58|f965481c|I32_MV|VPUSH_LO_32,d=8,s1=16,s2=11
+fixture_vector-scl-mv_5c|7960e61c|I32_MV|VPUSH_LO_64,d=9,s1=3,s2=0
+fixture_vector-scl-mv_60|b94f141b|I32_MV|VPUSH_HI_8,d=6,s1=9,s2=8
+fixture_vector-scl-mv_64|b9d7b41b|I32_MV|VPUSH_HI_16,d=7,s1=10,s2=9
+fixture_vector-scl-mv_68|b95f581c|I32_MV|VPUSH_HI_32,d=8,s1=11,s2=16
+fixture_vector-scl-mv_6c|b907f81c|I32_MV|VPUSH_HI_64,d=9,s1=0,s2=4
+fixture_vector-scl-mv_70|b9070b1b|I32_MV|VBCST_8,dst=6,s0=22
+fixture_vector-scl-mv_74|b987ab1b|I32_MV|VBCST_16,dst=7,s0=23
+fixture_vector-scl-mv_78|b9074c1c|I32_MV|VBCST_32,dst=8,s0=24
+fixture_vector-scl-mv_7c|b907e81c|I32_MV|VBCST_64,dst=9,s0=4
+fixture_vector-srs_0|990c9d0a|I32_ST|VSRS_D8_S32_mv_w_srs,dst=10,shft=1,src=3
+fixture_vector-srs_4|99581e0a|I32_ST|VSRS_S8_S32_mv_w_srs,dst=8,shft=2,src=6
+fixture_vector-srs_8|998cdd0a|I32_ST|VSRS_D16_S64_mv_w_srs,dst=11,shft=1,src=3
+fixture_vector-srs_c|99d85e0a|I32_ST|VSRS_S16_S64_mv_w_srs,dst=9,shft=2,src=6
+fixture_vector-srs_10|990d9d0a|I32_ST|VSRS_D16_S32_mv_w_srs,dst=10,shft=1,src=6
+fixture_vector-srs_14|99591e0a|I32_ST|VSRS_S16_S32_mv_w_srs,dst=8,shft=2,src=12
+fixture_vector-srs_18|998fdd0a|I32_ST|VSRS_D32_S64_mv_w_srs,dst=11,shft=1,src=7
+fixture_vector-srs_1c|99db5e0a|I32_ST|VSRS_S32_S64_mv_w_srs,dst=9,shft=2,src=13
+fixture_vector-srs_20|99583e0a|I32_ST|VSRS_S16_S32_mv_x_srs,dst=4,shft=2,src=6
+fixture_vector-srs_24|990cbd0a|I32_ST|VSRS_D16_S32_mv_x_srs,dst=5,shft=1,src=3
+fixture_vector-srs_28|998cbd0a|I32_ST|VSRS_D32_S64_mv_x_srs,dst=5,shft=1,src=3
+fixture_vector-srs_2c|99d83e0a|I32_ST|VSRS_S32_S64_mv_x_srs,dst=4,shft=2,src=6
+fixture_vector-srs_30|5907931a|I32_MV|VSRSM_D16_S32,dst=10,shft=1,src=6
+fixture_vector-srs_34|59c7661a|I32_MV|VSRSM_D32_S64,dst=9,shft=2,src=13
+fixture_vector-srs_38|59273419|I32_MV|VSRSM_S16_S32,dst=4,shft=3,src=8
+fixture_vector-srs_3c|59e78719|I32_MV|VSRSM_S32_S64,dst=6,shft=0,src=15
+fixture_vector-ups_0|d9079318|I32_MV|VUPS_S32_D8_mv_ups_w2c,dst=1,shft=1,src=0
+fixture_vector-ups_4|d9170718|I32_MV|VUPS_S32_S8_mv_ups_w2c,dst=0,shft=0,src=2
+fixture_vector-ups_8|d9cfab1b|I32_MV|VUPS_S64_D16_mv_ups_w2c,dst=7,shft=2,src=25
+fixture_vector-ups_c|d947bf1a|I32_MV|VUPS_S64_S16_mv_ups_w2c,dst=5,shft=3,src=8
+fixture_vector-ups_10|d9d71118|I32_MV|VUPS_S32_D16_mv_ups_w2b,dst=0,shft=1,src=26
+fixture_vector-ups_14|d947451c|I32_MV|VUPS_S32_S16_mv_ups_w2b,dst=17,shft=0,src=8
+fixture_vector-ups_18|d99fa918|I32_MV|VUPS_S64_D32_mv_ups_w2b,dst=2,shft=2,src=19
+fixture_vector-ups_1c|d907fd1b|I32_MV|VUPS_S64_S32_mv_ups_w2b,dst=15,shft=3,src=0
+fixture_vector-ups_20|d9271218|I32_MV|VUPS_S32_D16_mv_ups_x2c,dst=0,shft=1,src=4
+fixture_vector-ups_24|d90f861a|I32_MV|VUPS_S32_S16_mv_ups_x2c,dst=5,shft=0,src=1
+fixture_vector-ups_28|d9172a1c|I32_MV|VUPS_S64_D32_mv_ups_x2c,dst=8,shft=2,src=2
+fixture_vector-ups_2c|d907be1b|I32_MV|VUPS_S64_S32_mv_ups_x2c,dst=7,shft=3,src=0
+fixture_veqz_0|19800718|I32_MV|VEQZ_8,cmp=0,s2=0
+fixture_veqz_4|99812718|I32_MV|VEQZ_8,cmp=2,s2=3
+fixture_veqz_8|39810718|I32_MV|VEQZ_16,cmp=0,s2=2
+fixture_veqz_c|b9832718|I32_MV|VEQZ_16,cmp=2,s2=7
+fixture_veqz_10|59824718|I32_MV|VEQZ_32,cmp=4,s2=4
+fixture_veqz_14|d9857718|I32_MV|VEQZ_32,cmp=7,s2=11
+fixture_vextbcst_0|39978e19|I32_MV|VEXTBCST_8_mRm,dst=3,idx=29,src=2
+fixture_vextbcst_4|398f241a|I32_MV|VEXTBCST_16_mRm,dst=4,idx=9,src=1
+fixture_vextbcst_8|39dfc91a|I32_MV|VEXTBCST_32_mRm,dst=5,idx=19,src=11
+fixture_vextbcst_c|3957611b|I32_MV|VEXTBCST_64_mRm,dst=6,idx=2,src=10
+fixture_vextbcst_10|399f1719|I32_MV|VEXTBCST_8_mExtractIdxImm,dst=2,idx=15,src=3
+fixture_vextbcst_14|3927b018|I32_MV|VEXTBCST_16_mExtractIdxImm,dst=1,idx=0,src=4
+fixture_vextbcst_18|39afdf1d|I32_MV|VEXTBCST_32_mExtractIdxImm,dst=11,idx=31,src=5
+fixture_vextbcst_1c|39b7751d|I32_MV|VEXTBCST_64_mExtractIdxImm,dst=10,idx=11,src=6
+fixture_vldb-sparse-fill_0|19001838|I32_LDB|VLDB_SPARSE_FILL_4,ptr=0
+fixture_vldb-sparse-fill_4|19001839|I32_LDB|VLDB_SPARSE_FILL_4,ptr=1
+fixture_vldb-sparse-fill_8|1900183a|I32_LDB|VLDB_SPARSE_FILL_4,ptr=2
+fixture_vldb-sparse-fill_c|1900183b|I32_LDB|VLDB_SPARSE_FILL_4,ptr=3
+fixture_vldb-sparse-fill_10|1900183c|I32_LDB|VLDB_SPARSE_FILL_4,ptr=4
+fixture_vldb-sparse-fill_14|1900183d|I32_LDB|VLDB_SPARSE_FILL_4,ptr=5
+fixture_vldb-sparse-fill_18|1900183e|I32_LDB|VLDB_SPARSE_FILL_4,ptr=6
+fixture_vldb-sparse-fill_1c|1900183f|I32_LDB|VLDB_SPARSE_FILL_4,ptr=7
+fixture_vldb-sparse-fill_20|19002838|I32_LDB|VLDB_SPARSE_FILL_8,ptr=0
+fixture_vldb-sparse-fill_24|19002839|I32_LDB|VLDB_SPARSE_FILL_8,ptr=1
+fixture_vldb-sparse-fill_28|1900283a|I32_LDB|VLDB_SPARSE_FILL_8,ptr=2
+fixture_vldb-sparse-fill_2c|1900283b|I32_LDB|VLDB_SPARSE_FILL_8,ptr=3
+fixture_vldb-sparse-fill_30|1900283c|I32_LDB|VLDB_SPARSE_FILL_8,ptr=4
+fixture_vldb-sparse-fill_34|1900283d|I32_LDB|VLDB_SPARSE_FILL_8,ptr=5
+fixture_vldb-sparse-fill_38|1900283e|I32_LDB|VLDB_SPARSE_FILL_8,ptr=6
+fixture_vldb-sparse-fill_3c|1900283f|I32_LDB|VLDB_SPARSE_FILL_8,ptr=7
+fixture_vldb-sparse-fill_40|19003838|I32_LDB|VLDB_SPARSE_FILL_16,ptr=0
+fixture_vldb-sparse-fill_44|19003839|I32_LDB|VLDB_SPARSE_FILL_16,ptr=1
+fixture_vldb-sparse-fill_48|1900383a|I32_LDB|VLDB_SPARSE_FILL_16,ptr=2
+fixture_vldb-sparse-fill_4c|1900383b|I32_LDB|VLDB_SPARSE_FILL_16,ptr=3
+fixture_vldb-sparse-fill_50|1900383c|I32_LDB|VLDB_SPARSE_FILL_16,ptr=4
+fixture_vldb-sparse-fill_54|1900383d|I32_LDB|VLDB_SPARSE_FILL_16,ptr=5
+fixture_vldb-sparse-fill_58|1900383e|I32_LDB|VLDB_SPARSE_FILL_16,ptr=6
+fixture_vldb-sparse-fill_5c|1900383f|I32_LDB|VLDB_SPARSE_FILL_16,ptr=7
+fixture_vldb-sparse-reset_0|19009838|I32_LDB|VLDB_SPARSE_RESET_4,ptr=0
+fixture_vldb-sparse-reset_4|19009839|I32_LDB|VLDB_SPARSE_RESET_4,ptr=1
+fixture_vldb-sparse-reset_8|1900983a|I32_LDB|VLDB_SPARSE_RESET_4,ptr=2
+fixture_vldb-sparse-reset_c|1900983b|I32_LDB|VLDB_SPARSE_RESET_4,ptr=3
+fixture_vldb-sparse-reset_10|1900983c|I32_LDB|VLDB_SPARSE_RESET_4,ptr=4
+fixture_vldb-sparse-reset_14|1900983d|I32_LDB|VLDB_SPARSE_RESET_4,ptr=5
+fixture_vldb-sparse-reset_18|1900983e|I32_LDB|VLDB_SPARSE_RESET_4,ptr=6
+fixture_vldb-sparse-reset_1c|1900983f|I32_LDB|VLDB_SPARSE_RESET_4,ptr=7
+fixture_vldb-sparse-reset_20|1900a838|I32_LDB|VLDB_SPARSE_RESET_8,ptr=0
+fixture_vldb-sparse-reset_24|1900a839|I32_LDB|VLDB_SPARSE_RESET_8,ptr=1
+fixture_vldb-sparse-reset_28|1900a83a|I32_LDB|VLDB_SPARSE_RESET_8,ptr=2
+fixture_vldb-sparse-reset_2c|1900a83b|I32_LDB|VLDB_SPARSE_RESET_8,ptr=3
+fixture_vldb-sparse-reset_30|1900a83c|I32_LDB|VLDB_SPARSE_RESET_8,ptr=4
+fixture_vldb-sparse-reset_34|1900a83d|I32_LDB|VLDB_SPARSE_RESET_8,ptr=5
+fixture_vldb-sparse-reset_38|1900a83e|I32_LDB|VLDB_SPARSE_RESET_8,ptr=6
+fixture_vldb-sparse-reset_3c|1900a83f|I32_LDB|VLDB_SPARSE_RESET_8,ptr=7
+fixture_vldb-sparse-reset_40|1900b838|I32_LDB|VLDB_SPARSE_RESET_16,ptr=0
+fixture_vldb-sparse-reset_44|1900b839|I32_LDB|VLDB_SPARSE_RESET_16,ptr=1
+fixture_vldb-sparse-reset_48|1900b83a|I32_LDB|VLDB_SPARSE_RESET_16,ptr=2
+fixture_vldb-sparse-reset_4c|1900b83b|I32_LDB|VLDB_SPARSE_RESET_16,ptr=3
+fixture_vldb-sparse-reset_50|1900b83c|I32_LDB|VLDB_SPARSE_RESET_16,ptr=4
+fixture_vldb-sparse-reset_54|1900b83d|I32_LDB|VLDB_SPARSE_RESET_16,ptr=5
+fixture_vldb-sparse-reset_58|1900b83e|I32_LDB|VLDB_SPARSE_RESET_16,ptr=6
+fixture_vldb-sparse-reset_5c|1900b83f|I32_LDB|VLDB_SPARSE_RESET_16,ptr=7
+fixture_vldb_4x_0|19d8843d|I32_LDB|VLDB_4x16_LO,dst=6,src=22
+fixture_vldb_4x_4|19d8e53a|I32_LDB|VLDB_4x16_HI,dst=14,src=11
+fixture_vldb_4x_8|19380d38|I32_LDB|VLDB_4x32_LO,dst=9,src=0
+fixture_vldb_4x_c|19b8ed3c|I32_LDB|VLDB_4x32_HI,dst=13,src=19
+fixture_vldb_4x_10|1938943b|I32_LDB|VLDB_4x64_LO,dst=1,src=14
+fixture_vldb_4x_14|19b8f539|I32_LDB|VLDB_4x64_HI,dst=13,src=7
+fixture_vmovd_0|09043c01|I32_VEC|VMOV_D,cdst=1,csrc=2
+fixture_vmovd_4|090c3c00|I32_VEC|VMOV_D,cdst=3,csrc=0
+fixture_vmovd_8|09143c04|I32_VEC|VMOV_D,cdst=5,csrc=8
+fixture_vmovd_c|091cbc00|I32_VEC|VMOV_D,cdst=7,csrc=1
+fixture_vmovd_10|09103c03|I32_VEC|VMOV_D,cdst=4,csrc=6
+fixture_vneg-f_0|49183cab|I32_VEC|VNEG_F,acc1=12,c=21,dst=12
+fixture_vneg_0|0919fcab|I32_VEC|VNEG,acc1=7,c=21,dst=6
+fixture_vpack_0|99063c08|I32_ST|VPACK_D4_D8,dst=0,src=1
+fixture_vpack_4|990e7c09|I32_ST|VPACK_D4_D8,dst=5,src=3
+fixture_vpack_8|991a3d0a|I32_ST|VPACK_D8_D16,dst=8,src=6
+fixture_vpack_c|991efd0a|I32_ST|VPACK_D8_D16,dst=11,src=7
+fixture_vpack_10|99263e0c|I32_ST|VPACK_S4_S8,dst=16,src=9
+fixture_vpack_14|992e7e0d|I32_ST|VPACK_S4_S8,dst=21,src=11
+fixture_vpack_18|9902bf08|I32_ST|VPACK_S8_S16,dst=2,src=0
+fixture_vpack_1c|990aff09|I32_ST|VPACK_S8_S16,dst=7,src=2
+fixture_vsel_0|19090218|I32_MV|VSEL_8,d=0,s1=1,s2=2,sel=0
+fixture_vsel_4|b9200219|I32_MV|VSEL_16,d=2,s1=4,s2=1,sel=0
+fixture_vsel_8|d929f219|I32_MV|VSEL_32,d=3,s1=5,s2=3,sel=7
+fixture_vshuffle_0|79ab081a|I32_MV|VSHUFFLE,dst=8,mod=17,s1=5,s2=6
+fixture_vshuffle_4|f99c8018|I32_MV|VSHUFFLE,dst=2,mod=1,s1=3,s2=9
+fixture_vshuffle_8|798a851b|I32_MV|VSHUFFLE,dst=14,mod=11,s1=1,s2=4
+fixture_vshuffle_c|f99cc018|I32_MV|VSHUFFLE,dst=3,mod=1,s1=3,s2=9
+fixture_vshuffle_10|798ac51c|I32_MV|VSHUFFLE,dst=19,mod=11,s1=1,s2=4
+fixture_vshuffle_14|79914719|I32_MV|VSHUFFLE,dst=5,mod=15,s1=2,s2=2
+fixture_vshuffle_18|79aa431d|I32_MV|VSHUFFLE,dst=21,mod=7,s1=5,s2=4
+fixture_vshuffle_1c|f910c61a|I32_MV|VSHUFFLE,dst=11,mod=12,s1=2,s2=1
+fixture_vshuffle_20|79bbc41e|I32_MV|VSHUFFLE,dst=27,mod=9,s1=7,s2=6
+fixture_vshuffle_24|f99c4018|I32_MV|VSHUFFLE,dst=1,mod=1,s1=3,s2=9
+fixture_vshuffle_28|798a451c|I32_MV|VSHUFFLE,dst=17,mod=11,s1=1,s2=4
+fixture_vshuffle_2c|7991c719|I32_MV|VSHUFFLE,dst=7,mod=15,s1=2,s2=2
+fixture_vshuffle_30|79aac31d|I32_MV|VSHUFFLE,dst=23,mod=7,s1=5,s2=4
+fixture_vshuffle_34|f910461b|I32_MV|VSHUFFLE,dst=13,mod=12,s1=2,s2=1
+fixture_vshuffle_38|79bb441f|I32_MV|VSHUFFLE,dst=29,mod=9,s1=7,s2=6
+fixture_vshuffle_3c|f99c401a|I32_MV|VSHUFFLE,dst=9,mod=1,s1=3,s2=9
+fixture_vshuffle_40|798a451e|I32_MV|VSHUFFLE,dst=25,mod=11,s1=1,s2=4
+fixture_vshuffle_44|7991c71b|I32_MV|VSHUFFLE,dst=15,mod=15,s1=2,s2=2
+fixture_vshuffle_48|79aac31f|I32_MV|VSHUFFLE,dst=31,mod=7,s1=5,s2=4
+fixture_vunpack_0|19001138|I32_LDB|VUNPACK_D8_D4,dst=4,src=0
+fixture_vunpack_4|1950513b|I32_LDB|VUNPACK_D16_D8,dst=5,src=13
+fixture_vunpack_8|1960903b|I32_LDB|VUNPACK_S8_S4,dst=1,src=14
+fixture_vunpack_c|19b05039|I32_LDB|VUNPACK_S16_S8,dst=2,src=5
+fixture_nop_0|0100|I16_NOP|NOP
+fixture_nop_2|19000000|I32_LDA|NOPA
+fixture_nop_6|19000038|I32_LDB|NOPB
+fixture_nop_a|19000010|I32_ALU|NOPX
+fixture_nop_e|19070018|I32_MV|NOPM
+fixture_nop_12|19000008|I32_ST|NOPS
+fixture_nop_16|09780000|I32_VEC|NOPV
+fixture_nop_1a|150000000000|I48_LNG|NOPXM
+fixture_nop_20|4300000000000000|I64_NOP_LNG|NOP+NOPXM
+fixture_nop_28|bb000000000000000000|I80_LDA_LNG|NOPA+NOPXM
+fixture_nop_32|277800000e00000000000000|I96_LDA_LDB_ST_VEC|NOPA+NOPB+NOPS+NOPV
+fixture_nop_3e|7f00000071000000000000000000|I112_LDA_LDB_ALU_MV_ST|NOPA+NOPB+NOPX+NOPM+NOPS
+fixture_nop_4c|c0030088030000000000000000000000|I128_LDB_LDA_ST_ALU_MV_VEC|NOPB+NOPA+NOPS+NOPX+NOPM+NOPV
+bundle_noop_i112_lda_ldb_alu_mv_st|7f00000071000000000000000000|I112_LDA_LDB_ALU_MV_ST|NOPA+NOPB+NOPX+NOPM+NOPS
+bundle_noop_i112_lda_ldb_alu_mv_vec|0f78000071000000000000000000|I112_LDA_LDB_ALU_MV_VEC|NOPA+NOPB+NOPX+NOPM+NOPV
+bundle_noop_i112_lda_ldb_alu_st_vec|2f78000000000000000000000000|I112_LDA_LDB_ALU_ST_VEC|NOPA+NOPB+NOPX+NOPS+NOPV
+bundle_noop_i112_lda_ldb_lng_st|7f00000000000000000000000000|I112_LDA_LDB_LNG_ST|NOPA+NOPB+NOPXM+NOPS
+bundle_noop_i112_lda_ldb_lng_vec|0f78000000000000000000000000|I112_LDA_LDB_LNG_VEC|NOPA+NOPB+NOPXM+NOPV
+bundle_noop_i112_lda_st_mv_vec|2f78000038004000000000000000|I112_LDA_ST_MV_VEC|NOPA+NOPS+NOPM+NOPV
+bundle_noop_i112_st_ldb_alu_mv_vec|1f78000071000000000000000000|I112_ST_LDB_ALU_MV_VEC|NOPS+NOPB+NOPX+NOPM+NOPV
+bundle_noop_i112_st_ldb_lng_vec|1f78000000000000000000000000|I112_ST_LDB_LNG_VEC|NOPS+NOPB+NOPXM+NOPV
+bundle_noop_i128_ldb_lda_st_alu_mv_vec|c0030088030000000000000000000000|I128_LDB_LDA_ST_ALU_MV_VEC|NOPB+NOPA+NOPS+NOPX+NOPM+NOPV
+bundle_noop_i128_ldb_lda_st_lng_vec|c0030000000000000000000000000000|I128_LDB_LDA_ST_LNG_VEC|NOPB+NOPA+NOPS+NOPXM+NOPV
+bundle_noop_i16_nop|0100|I16_NOP|NOP
+bundle_noop_i32_alu|19000010|I32_ALU|NOPX
+bundle_noop_i32_lda|19000000|I32_LDA|NOPA
+bundle_noop_i32_ldb|19000038|I32_LDB|NOPB
+bundle_noop_i32_mv|19070018|I32_MV|NOPM
+bundle_noop_i32_st|19000008|I32_ST|NOPS
+bundle_noop_i32_vec|09780000|I32_VEC|NOPV
+bundle_noop_i48_lda_alu|1d0000000000|I48_LDA_ALU|NOPA+NOPX
+bundle_noop_i48_lda_ldb|7d0000000000|I48_LDA_LDB|NOPA+NOPB
+bundle_noop_i48_lda_mv|0d0700000000|I48_LDA_MV|NOPA+NOPM
+bundle_noop_i48_lda_st|350000000000|I48_LDA_ST|NOPA+NOPS
+bundle_noop_i48_ldb_alu|050000000010|I48_LDB_ALU|NOPB+NOPX
+bundle_noop_i48_ldb_mv|050700000000|I48_LDB_MV|NOPB+NOPM
+bundle_noop_i48_ldb_st|050000000008|I48_LDB_ST|NOPB+NOPS
+bundle_noop_i48_lng|150000000000|I48_LNG|NOPXM
+bundle_noop_i48_st_alu|3d0000000000|I48_ST_ALU|NOPS+NOPX
+bundle_noop_i64_alu_mv|4388030000000000|I64_ALU_MV|NOPX+NOPM
+bundle_noop_i64_alu_vec|2378000001000000|I64_ALU_VEC|NOPX+NOPV
+bundle_noop_i64_lda_ldb_alu|1300000000000000|I64_LDA_LDB_ALU|NOPA+NOPB+NOPX
+bundle_noop_i64_lda_ldb_st|3300000000000000|I64_LDA_LDB_ST|NOPA+NOPB+NOPS
+bundle_noop_i64_lda_vec|2378000004000000|I64_LDA_VEC|NOPA+NOPV
+bundle_noop_i64_ldb_vec|2378000000000000|I64_LDB_VEC|NOPB+NOPV
+bundle_noop_i64_mv_vec|2378000006070000|I64_MV_VEC|NOPM+NOPV
+bundle_noop_i64_nop_lng|4300000000000000|I64_NOP_LNG|NOP+NOPXM
+bundle_noop_i64_st_ldb_alu|5300000000000000|I64_ST_LDB_ALU|NOPS+NOPB+NOPX
+bundle_noop_i64_st_mv|0380030000000000|I64_ST_MV|NOPS+NOPM
+bundle_noop_i64_st_vec|2378000002000000|I64_ST_VEC|NOPS+NOPV
+bundle_noop_i80_alu_mv_vec|1b780000710000000000|I80_ALU_MV_VEC|NOPX+NOPM+NOPV
+bundle_noop_i80_lda_alu_mv|bb880300000000000000|I80_LDA_ALU_MV|NOPA+NOPX+NOPM
+bundle_noop_i80_lda_alu_vec|2b780000000000000000|I80_LDA_ALU_VEC|NOPA+NOPX+NOPV
+bundle_noop_i80_lda_ldb_mv|bb8e0300000000000000|I80_LDA_LDB_MV|NOPA+NOPB+NOPM
+bundle_noop_i80_lda_ldb_vec|0b7800001d0000000000|I80_LDA_LDB_VEC|NOPA+NOPB+NOPV
+bundle_noop_i80_lda_lng|bb000000000000000000|I80_LDA_LNG|NOPA+NOPXM
+bundle_noop_i80_lda_mv_vec|0b780000020700000000|I80_LDA_MV_VEC|NOPA+NOPM+NOPV
+bundle_noop_i80_lda_st_alu|7b000000000000000000|I80_LDA_ST_ALU|NOPA+NOPS+NOPX
+bundle_noop_i80_lda_st_mv|bb820300000000000000|I80_LDA_ST_MV|NOPA+NOPS+NOPM
+bundle_noop_i80_lda_st_vec|0b780000090000000000|I80_LDA_ST_VEC|NOPA+NOPS+NOPV
+bundle_noop_i80_ldb_alu_mv|3b880300000000000000|I80_LDB_ALU_MV|NOPB+NOPX+NOPM
+bundle_noop_i80_ldb_alu_vec|2b780000020000000000|I80_LDB_ALU_VEC|NOPB+NOPX+NOPV
+bundle_noop_i80_ldb_lng|3b000000000000000000|I80_LDB_LNG|NOPB+NOPXM
+bundle_noop_i80_ldb_mv_vec|0b780000060700000000|I80_LDB_MV_VEC|NOPB+NOPM+NOPV
+bundle_noop_i80_lng_vec|1b780000000000000000|I80_LNG_VEC|NOPXM+NOPV
+bundle_noop_i80_st_alu_mv|3b890300000000000000|I80_ST_ALU_MV|NOPS+NOPX+NOPM
+bundle_noop_i80_st_alu_vec|2b780000010000000000|I80_ST_ALU_VEC|NOPS+NOPX+NOPV
+bundle_noop_i80_st_ldb_mv|bb860300000000000000|I80_ST_LDB_MV|NOPS+NOPB+NOPM
+bundle_noop_i80_st_ldb_vec|0b780000010000000000|I80_ST_LDB_VEC|NOPS+NOPB+NOPV
+bundle_noop_i80_st_lng|3b010000000000000000|I80_ST_LNG|NOPS+NOPXM
+bundle_noop_i80_st_mv_vec|0b780000040700000000|I80_ST_MV_VEC|NOPS+NOPM+NOPV
+bundle_noop_i96_lda_alu_mv_vec|077800007100000000000000|I96_LDA_ALU_MV_VEC|NOPA+NOPX+NOPM+NOPV
+bundle_noop_i96_lda_ldb_alu_mv|b78803000000000000000000|I96_LDA_LDB_ALU_MV|NOPA+NOPB+NOPX+NOPM
+bundle_noop_i96_lda_ldb_alu_st|370100000000000000000000|I96_LDA_LDB_ALU_ST|NOPA+NOPB+NOPX+NOPS
+bundle_noop_i96_lda_ldb_alu_vec|277800000300000000000000|I96_LDA_LDB_ALU_VEC|NOPA+NOPB+NOPX+NOPV
+bundle_noop_i96_lda_ldb_lng|b70000000000000000000000|I96_LDA_LDB_LNG|NOPA+NOPB+NOPXM
+bundle_noop_i96_lda_ldb_mv_vec|277800000207000000000000|I96_LDA_LDB_MV_VEC|NOPA+NOPB+NOPM+NOPV
+bundle_noop_i96_lda_ldb_st_mv|f78003000000000000000000|I96_LDA_LDB_ST_MV|NOPA+NOPB+NOPS+NOPM
+bundle_noop_i96_lda_ldb_st_vec|277800000e00000000000000|I96_LDA_LDB_ST_VEC|NOPA+NOPB+NOPS+NOPV
+bundle_noop_i96_lda_lng_vec|077800000000000000000000|I96_LDA_LNG_VEC|NOPA+NOPXM+NOPV
+bundle_noop_i96_lda_st_alu_mv|778803000000000000000000|I96_LDA_ST_ALU_MV|NOPA+NOPS+NOPX+NOPM
+bundle_noop_i96_lda_st_alu_vec|277800000000000000000000|I96_LDA_ST_ALU_VEC|NOPA+NOPS+NOPX+NOPV
+bundle_noop_i96_lda_st_lng|770000000000000000000000|I96_LDA_ST_LNG|NOPA+NOPS+NOPXM
+bundle_noop_i96_ldb_alu_mv_vec|277800001a07000000000000|I96_LDB_ALU_MV_VEC|NOPB+NOPX+NOPM+NOPV
+bundle_noop_i96_ldb_lng_vec|277800000a00000000000000|I96_LDB_LNG_VEC|NOPB+NOPXM+NOPV
+bundle_noop_i96_st_alu_mv_vec|177800007100000000000000|I96_ST_ALU_MV_VEC|NOPS+NOPX+NOPM+NOPV
+bundle_noop_i96_st_ldb_alu_mv|378803000000000000000000|I96_ST_LDB_ALU_MV|NOPS+NOPB+NOPX+NOPM
+bundle_noop_i96_st_ldb_alu_vec|277800000100000000000000|I96_ST_LDB_ALU_VEC|NOPS+NOPB+NOPX+NOPV
+bundle_noop_i96_st_ldb_lng|370000000000000000000000|I96_ST_LDB_LNG|NOPS+NOPB+NOPXM
+bundle_noop_i96_st_ldb_mv_vec|277800000607000000000000|I96_ST_LDB_MV_VEC|NOPS+NOPB+NOPM+NOPV
+bundle_noop_i96_st_lng_vec|177800000000000000000000|I96_ST_LNG_VEC|NOPS+NOPXM+NOPV
+"""
+
+
+def _witness_from_record(record: str) -> EncodingWitness:
+    symbol, expected_hex, format_name, encoded_instructions = record.split("|")
+    bundles = []
+    for encoded_instruction in encoded_instructions.split("+"):
+        parts = encoded_instruction.split(",")
+        fields = tuple(
+            sorted(
+                (name, int(value))
+                for name, value in (part.split("=", 1) for part in parts[1:])
+            )
+        )
+        bundles.append(InstructionInstance(parts[0], fields))
+    return EncodingWitness(
+        symbol=symbol,
+        expected_bytes=bytes.fromhex(expected_hex),
+        bundles=(BundleInstance(format_name, tuple(bundles)),),
+    )
+
+
+_WITNESS_RECORD_ENTRIES = tuple(
+    _witness_from_record(record) for record in _WITNESS_RECORDS.splitlines() if record
+)
+CORE_ENCODING_WITNESSES = (*_INITIAL_WITNESSES, *_WITNESS_RECORD_ENTRIES)

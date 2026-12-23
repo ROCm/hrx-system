@@ -18,6 +18,7 @@
 #include "loom/ops/func/ops.h"
 #include "loom/ops/func_symbol_facts.h"
 #include "loom/ops/low/ops.h"
+#include "loom/ops/op_defs.h"
 #include "loom/ops/target/facts.h"
 #include "loom/ops/target/ops.h"
 #include "loom/ops/test/ops.h"
@@ -313,6 +314,43 @@ low.func.def target<test.low.core> @uses_workgroup_storage() {
   ASSERT_EQ(emission.u64_params.size(), 2u);
   EXPECT_EQ(emission.u64_params[0], 80u);
   EXPECT_EQ(emission.u64_params[1], 64u);
+}
+
+TEST_F(LowVerifyTest, RejectsUnavailableDescriptorOrdinal) {
+  ModulePtr module = ParseModule(R"(
+test.target<low_core> @target
+low.func.def target<test.low.core>(@target) @add(%lhs: reg<test.i32>, %rhs: reg<test.i32>) -> (reg<test.i32>) {
+  %sum = low.op<test.add.i32>(%lhs, %rhs) : (reg<test.i32>, reg<test.i32>) -> reg<test.i32>
+  low.return %sum : reg<test.i32>
+}
+)");
+  loom_op_t* function_op = loom_module_block(module.get())->first_op;
+  while (function_op != nullptr && !loom_low_func_def_isa(function_op)) {
+    function_op = function_op->next_op;
+  }
+  ASSERT_NE(function_op, nullptr);
+  const loom_block_t* body =
+      loom_region_const_entry_block(loom_low_func_def_body(function_op));
+  loom_op_t* packet_op = (loom_op_t*)body->first_op;
+  ASSERT_NE(packet_op, nullptr);
+  ASSERT_TRUE(loom_low_op_isa(packet_op));
+  const uint32_t unavailable_ordinal = 4096u;
+  IREE_ASSERT_OK(loom_op_set_attr(module.get(), packet_op, 0,
+                                  loom_attr_scoped_enum(unavailable_ordinal)));
+
+  DiagnosticEmissionCapture capture;
+  loom_low_verify_result_t result = {};
+  VerifyModule(module.get(), &capture, &result);
+  EXPECT_EQ(result.error_count, 1u);
+  ASSERT_EQ(capture.emissions.size(), 1u);
+
+  const CapturedDiagnosticEmission& emission = capture.emissions[0];
+  EXPECT_EQ(emission.error, LOOM_ERR_TARGET_100);
+  ASSERT_EQ(emission.string_params.size(), 2u);
+  EXPECT_EQ(emission.string_params[0], "add");
+  EXPECT_EQ(emission.string_params[1], "test.low.core");
+  ASSERT_EQ(emission.u32_params.size(), 1u);
+  EXPECT_EQ(emission.u32_params[0], unavailable_ordinal);
 }
 
 }  // namespace

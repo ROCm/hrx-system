@@ -51,6 +51,16 @@ typedef struct loom_aie_matrix_rules_t {
   uint16_t accumulator_class;
   // Consecutive units forming the output tile in that class.
   uint16_t accumulator_units;
+  // Native dense tile dimensions. Zero selects the shared 8x8x8 default.
+  uint16_t block_m;
+  uint16_t block_n;
+  uint16_t block_k;
+  // K extent selecting BF16 accumulation. Zero selects 32.
+  uint16_t bf16_k;
+  // 32-bit payload word count for the accumulator tile. Zero selects 64.
+  uint16_t accumulator_payload_words;
+  // Numeric control word for BF16 accumulation.
+  uint16_t bf16_control;
   // Two steps to stage and activate an 8x8 RHS in a weight bank, or NULL
   // for direct operands. A packed RHS arrives in the active bank already.
   const loom_aie_matrix_assignment_t* bank_broadcast;

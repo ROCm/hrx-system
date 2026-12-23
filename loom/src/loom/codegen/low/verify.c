@@ -2107,8 +2107,22 @@ static iree_status_t loom_low_verify_walk_op(void* user_data, loom_op_t* op,
   if (packet_kind != LOOM_LOW_DESCRIPTOR_PACKET_NONE) {
     const uint32_t descriptor_ordinal =
         loom_low_descriptor_packet_ordinal(op, packet_kind);
-    IREE_ASSERT(loom_low_descriptor_set_has_descriptor(
-        function_state->target->descriptor_set, descriptor_ordinal));
+    const loom_low_descriptor_set_t* descriptor_set =
+        function_state->target->descriptor_set;
+    if (!loom_low_descriptor_set_has_descriptor(descriptor_set,
+                                                descriptor_ordinal)) {
+      const loom_diagnostic_param_t params[] = {
+          loom_param_string(function_state->function_name),
+          loom_param_u32(descriptor_ordinal),
+          loom_param_string(loom_low_descriptor_set_string(
+              descriptor_set, descriptor_set->key_string_ref)),
+      };
+      IREE_RETURN_IF_ERROR(
+          loom_low_verify_emit(function_state->state, op, LOOM_ERR_TARGET_100,
+                               params, IREE_ARRAYSIZE(params), NULL, 0));
+      *out_result = LOOM_WALK_ABORT;
+      return iree_ok_status();
+    }
   }
   loom_low_descriptor_packet_initialize(function_state->target->descriptor_set,
                                         op, &packet);

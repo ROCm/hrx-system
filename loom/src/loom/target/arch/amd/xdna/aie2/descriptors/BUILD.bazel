@@ -1,0 +1,88 @@
+# Copyright 2026 The IREE Authors
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions.
+# See https://llvm.org/LICENSE.txt for license information.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+load(
+    "//loom/build_tools/bazel:build_defs.bzl",
+    "loom_cc_library",
+    "loom_cc_test",
+    "loom_generated_source_family",
+)
+
+package(
+    default_visibility = ["//visibility:private"],
+    features = ["layering_check"],
+    licenses = ["notice"],
+)
+
+loom_generated_source_family(
+    name = "tables_gen",
+    generator = "//loom/py/loom/gen/target/arch/amd/xdna/aie2:encoding_tables",
+    output_flags = [
+        "--descriptor-header-output",
+        "--descriptor-source-output",
+        "--register-output",
+    ],
+    outputs = [
+        "core_descriptors.h",
+        "core_descriptors.c",
+        "register_tables.inl",
+    ],
+)
+
+loom_cc_library(
+    name = "core",
+    srcs = [":core_descriptors.c"],
+    hdrs = [":core_descriptors.h"],
+    visibility = ["//visibility:public"],
+    deps = ["//loom/src/loom/codegen/low:descriptors"],
+)
+
+loom_cc_library(
+    name = "encoding",
+    srcs = ["encoding.c"],
+    hdrs = ["encoding.h"],
+    textual_hdrs = [":register_tables.inl"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":core",
+        "//loom/src/loom/codegen/low:descriptors",
+        "//loom/src/loom/codegen/low/allocation:assignment",
+        "//loom/src/loom/target/arch/amd/xdna/aie:instruction",
+        "//loom/src/loom/target/arch/amd/xdna/aie2/encoding",
+        "//loom/src/loom/target/arch/amd/xdna/aie2/machine",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal",
+    ],
+)
+
+loom_cc_library(
+    name = "registry",
+    srcs = ["low_registry.c"],
+    hdrs = ["low_registry.h"],
+    visibility = ["//loom/src/loom/target/arch/amd/xdna/aie2:implementation"],
+    deps = [
+        ":core",
+        "//loom/src/loom/codegen/low/schedule",
+        "//loom/src/loom/ops:op_defs",
+        "//loom/src/loom/target:low_descriptor_registry",
+        "//loom/src/loom/target/arch/amd/xdna/aie2:array_descriptors",
+        "//runtime/src/iree/base",
+    ],
+)
+
+loom_cc_test(
+    name = "encoding_test",
+    srcs = ["encoding_test.cc"],
+    deps = [
+        ":core",
+        ":encoding",
+        "//loom/src/loom/codegen/low:descriptors",
+        "//loom/src/loom/target/arch/amd/xdna/aie2/encoding",
+        "//loom/src/loom/target/arch/amd/xdna/aie2/machine",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)

@@ -22,6 +22,23 @@ static const struct {
     {IREE_SVL("amd.xdna.strix_halo.17f0_11"), UINT64_C(0x535848414C4F0001)},
 };
 
+iree_hal_amd_xdna_image_target_t iree_hal_amd_xdna_image_target_aie2(
+    uint16_t column_count, uint16_t row_count) {
+  return (iree_hal_amd_xdna_image_target_t){
+      .identity =
+          {
+              .target_generation = IREE_XDNA_TARGET_GENERATION_AIE2,
+              .native_encoding = IREE_XDNA_ELF_NATIVE_TRANSACTION_0_1,
+              .device_profile_revision = 1,
+              .device_profile_id = IREE_XDNA_ELF_PROFILE_AIE2,
+              .firmware_abi_id = IREE_XDNA_ELF_ABI_NPU1_TRANSACTION_0_1,
+          },
+      .context = {.column_count = column_count, .row_count = row_count},
+      .instruction_alignment = 32u * 1024u,
+      .instruction_granularity = 4,
+  };
+}
+
 iree_hal_amd_xdna_image_target_t iree_hal_amd_xdna_image_target_aie2p(
     iree_string_view_t target_id, uint16_t column_count) {
   uint64_t device_profile_id = 0;

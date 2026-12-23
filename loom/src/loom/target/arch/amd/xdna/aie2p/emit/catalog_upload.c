@@ -224,9 +224,9 @@ iree_status_t loom_aie2p_catalog_upload_build(
   loom_aie2p_program_record_t* senders = receivers + count;
   loom_aie2p_program_record_t* retire = senders + count;
   iree_host_size_t index = 0;
-  const loom_xdna_register_field_id_t mux =
-      loom_xdna_shim_dma_mux_field(LOOM_XDNA_DMA_DIRECTION_MEMORY_TO_STREAM,
-                                   shim->dma.channels[0][0].stream_channel);
+  const loom_xdna_register_field_id_t mux = loom_xdna_shim_dma_mux_field(
+      family, LOOM_XDNA_DMA_DIRECTION_MEMORY_TO_STREAM,
+      shim->dma.channels[0][0].stream_channel);
   const loom_xdna_register_field_id_t reset =
       loom_aie2p_sram_memory.directions[1].reset;
   const loom_xdna_register_field_id_t lock = loom_aie2p_sram_memory.lock_value;

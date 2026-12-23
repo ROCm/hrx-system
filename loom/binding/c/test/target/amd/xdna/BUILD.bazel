@@ -66,6 +66,7 @@ loom_cc_test(
         "//loom/binding/c/test:test_util",
         "//loom/binding/c/test/target:iree_hal_execution_test_util",
         "//loom/binding/c/test/target/amd/xdna/testdata:wide_displacement",
+        "//loom/src/loom/target:profile",
         "//runtime/src/iree/hal",
         "//runtime/src/iree/testing:gtest",
         "//runtime/src/iree/testing:gtest_main",

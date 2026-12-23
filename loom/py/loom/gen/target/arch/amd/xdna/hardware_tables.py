@@ -4,7 +4,7 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-"""Generates one coherent native NPU2/Strix hardware table family."""
+"""Generates coherent native XDNA hardware table families."""
 
 from __future__ import annotations
 
@@ -18,6 +18,8 @@ from loom.gen.support.files import write_text_file
 from loom.gen.support.generated_file import line_comment_header
 from loom.target.arch.amd.xdna.array.model import (
     Architecture,
+    ArrayFamily,
+    ArrayFamilyRegistry,
     RegisterAccess,
     RegisterField,
     RegisterModule,
@@ -30,14 +32,30 @@ from loom.target.arch.amd.xdna.array.model import (
     tile_address_rows,
     validate_array_family,
 )
+from loom.target.arch.amd.xdna.array.npu1 import (
+    AIE_RT_SOURCE_COMMIT as NPU1_AIE_RT_SOURCE_COMMIT,
+)
+from loom.target.arch.amd.xdna.array.npu1 import (
+    MLIR_AIE_SOURCE_COMMIT as NPU1_MLIR_AIE_SOURCE_COMMIT,
+)
+from loom.target.arch.amd.xdna.array.npu1 import (
+    NPU1_ARRAY_FAMILY,
+)
+from loom.target.arch.amd.xdna.array.npu1 import (
+    REGISTER_DATABASE_VERSION as NPU1_REGISTER_DATABASE_VERSION,
+)
 from loom.target.arch.amd.xdna.array.npu2 import (
     AIE_RT_SOURCE_COMMIT,
     MLIR_AIE_SOURCE_COMMIT,
     NPU2_ARRAY_FAMILY,
     REGISTER_DATABASE_VERSION,
 )
-from loom.target.arch.amd.xdna.device.model import validate_device_profile
-from loom.target.arch.amd.xdna.device.strix import DEVICE_PROFILES
+from loom.target.arch.amd.xdna.device.model import (
+    profiles_for_architecture,
+    resolved_raw_geometry,
+    validate_device_profile,
+)
+from loom.target.arch.amd.xdna.device.profiles import DEVICE_PROFILES
 
 
 def _header() -> list[str]:
@@ -54,6 +72,36 @@ def _header() -> list[str]:
         ),
     ]
 
+
+# Stable C ABI architecture values; existing enumerators must never renumber.
+_ARCHITECTURE_IDS = {
+    Architecture.AIE2: "LOOM_XDNA_ARCHITECTURE_AIE2",
+    Architecture.AIE2P: "LOOM_XDNA_ARCHITECTURE_AIE2P",
+    Architecture.AIE4: "LOOM_XDNA_ARCHITECTURE_AIE4",
+}
+# Complete family-table partitions symbol and static-table prefix for each key.
+_FAMILY_PARTITIONS_SYMBOLS = {
+    NPU1_ARRAY_FAMILY.key: "loom_xdna_npu1_partitions",
+    NPU2_ARRAY_FAMILY.key: "loom_xdna_npu2_partitions",
+}
+_FAMILY_STATIC_PREFIXES = {
+    NPU1_ARRAY_FAMILY.key: "kLoomXdnaNpu1",
+    NPU2_ARRAY_FAMILY.key: "kLoomXdnaNpu2",
+}
+_FAMILY_PROVENANCE = {
+    NPU1_ARRAY_FAMILY.key: (
+        NPU1_AIE_RT_SOURCE_COMMIT,
+        NPU1_MLIR_AIE_SOURCE_COMMIT,
+        NPU1_REGISTER_DATABASE_VERSION,
+    ),
+    NPU2_ARRAY_FAMILY.key: (
+        AIE_RT_SOURCE_COMMIT,
+        MLIR_AIE_SOURCE_COMMIT,
+        REGISTER_DATABASE_VERSION,
+    ),
+}
+# Registered source families. Each architecture keeps its own source facts.
+ARRAY_FAMILIES = ArrayFamilyRegistry((NPU1_ARRAY_FAMILY, NPU2_ARRAY_FAMILY))
 
 _TILE_KIND_IDS = {
     TileKind.SHIM_NOC: "LOOM_XDNA_TILE_KIND_SHIM_NOC",
@@ -89,10 +137,70 @@ _REGISTER_ACCESS_IDS = {
 }
 
 
-def emit_array_facts() -> str:
-    """Emits compact native NPU2 topology and resource facts."""
-    family = NPU2_ARRAY_FAMILY
+def _register_field_id_map(
+    fields: Sequence[tuple[str, RegisterPattern, RegisterField]],
+) -> dict[str, int]:
+    return {key: field_id for field_id, (key, _pattern, _field) in enumerate(fields, start=1)}
+
+
+def _shim_dma_mux_field_table(family: ArrayFamily, field_ids: dict[str, int]) -> tuple[int, tuple[int, ...]]:
+    """Derives per-family shim DMA mux/demux selectors from family facts."""
+    shim = next((tile for tile in family.tiles if tile.kind is TileKind.SHIM_NOC), None)
+    if shim is None or shim.dma is None:
+        return 0, ()
+    mux_pattern = next(
+        (pattern for pattern in family.registers if pattern.module is RegisterModule.SHIM_NOC and pattern.key.endswith(".mux_config")),
+        None,
+    )
+    demux_pattern = next(
+        (pattern for pattern in family.registers if pattern.module is RegisterModule.SHIM_NOC and pattern.key.endswith(".demux_config")),
+        None,
+    )
+    if mux_pattern is None or demux_pattern is None:
+        raise ValueError(f"{family.key}: shim DMA requires mux_config and demux_config registers")
+    mux_fields = {field.name: field_ids[f"{mux_pattern.key}.{field.name}"] for field in mux_pattern.fields}
+    demux_fields = {field.name: field_ids[f"{demux_pattern.key}.{field.name}"] for field in demux_pattern.fields}
+    direction_channels = (
+        shim.dma.memory_to_stream_channels,
+        shim.dma.stream_to_memory_channels,
+    )
+    max_channel = max(
+        (channel for channels in direction_channels for channel in channels),
+        default=-1,
+    )
+    channel_count = max_channel + 1
+    if channel_count == 0:
+        return 0, ()
+    rows = [0] * (2 * channel_count)
+    for direction_index, (channels, fields) in enumerate(zip(direction_channels, (mux_fields, demux_fields), strict=True)):
+        for channel in channels:
+            name = f"south{channel}"
+            if name not in fields:
+                raise ValueError(f"{family.key}: shim DMA channel {channel} has no {'mux' if direction_index == 0 else 'demux'} register field")
+            rows[direction_index * channel_count + channel] = fields[name]
+    return channel_count, tuple(rows)
+
+
+def emit_array_facts(family: ArrayFamily = NPU2_ARRAY_FAMILY) -> str:
+    """Emits compact native topology and resource facts for one family."""
     validate_array_family(family)
+    partitions_symbol = _FAMILY_PARTITIONS_SYMBOLS[family.key]
+    static_prefix = _FAMILY_STATIC_PREFIXES[family.key]
+    aie_rt_commit, mlir_aie_commit, register_database_version = _FAMILY_PROVENANCE[family.key]
+    _patterns, register_fields = _register_rows()
+    shim_mux_channel_count, shim_mux_field_ids = _shim_dma_mux_field_table(family, _register_field_id_map(register_fields))
+    shim_mux_symbol = f"{static_prefix}ShimDmaMuxFields"
+    shim_mux_lines = (
+        [
+            f"static const uint16_t {shim_mux_symbol}[] = {{",
+            *(f"    UINT16_C({field_id})," for field_id in shim_mux_field_ids),
+            "};",
+            "",
+        ]
+        if shim_mux_channel_count
+        else []
+    )
+    shim_mux_reference = shim_mux_symbol if shim_mux_channel_count else "NULL"
 
     rows = tile_address_rows(family)
     row_lines = []
@@ -132,7 +240,7 @@ def emit_array_facts() -> str:
         )
         channel_starts = []
         for channels, loopbacks in zip((dma.memory_to_stream_channels, dma.stream_to_memory_channels), dma_loopbacks(family, tile), strict=True):
-            channel_starts.append(f"kLoomXdnaNpu2DmaChannels + {len(channel_lines)}")
+            channel_starts.append(f"{static_prefix}DmaChannels + {len(channel_lines)}")
             channel_lines.extend(f"    {{.loopbacks = UINT32_C(0x{mask:08x}), .stream_channel = {channel}}}," for channel, mask in zip(channels, loopbacks, strict=True))
         tile_lines.extend(
             [
@@ -183,6 +291,20 @@ def emit_array_facts() -> str:
         )
 
     event_lines = [f"    {{.module = {_REGISTER_MODULE_IDS[event.module]}, .event_count = {event.event_count}, .named_event_count = {event.named_event_count}}}," for event in family.events]
+    event_id_lines = [
+        f'    {{.name = "{c_string_literal(named.name)}", .module = {_REGISTER_MODULE_IDS[event.module]}, .event_id = {named.event_id}}},' for event in family.events for named in event.named_events
+    ]
+    event_id_table = (
+        [
+            f"static const loom_xdna_event_id_facts_t {static_prefix}EventIds[] = {{",
+            *event_id_lines,
+            "};",
+            "",
+        ]
+        if event_id_lines
+        else []
+    )
+    event_id_ref = f"{static_prefix}EventIds" if event_id_lines else "NULL"
     stream_lines: list[str] = []
     connection_lines: list[str] = []
     for row in family.stream_ports:
@@ -199,70 +321,82 @@ def emit_array_facts() -> str:
         )
     lines = [
         *_header(),
-        "static const loom_xdna_tile_row_t kLoomXdnaNpu2Rows[] = {",
+        f"static const loom_xdna_tile_row_t {static_prefix}Rows[] = {{",
         *row_lines,
         "};",
         "",
-        "static const uint8_t kLoomXdnaNpu2LastAddressRows[] = {",
+        f"static const uint8_t {static_prefix}LastAddressRows[] = {{",
         f"    {', '.join(last_rows)},",
         "};",
         "",
-        "static const loom_xdna_address_window_t kLoomXdnaNpu2AddressWindows[] = {",
+        f"static const loom_xdna_address_window_t {static_prefix}AddressWindows[] = {{",
         *window_lines,
         "};",
         "",
-        "static const loom_xdna_dma_channel_t kLoomXdnaNpu2DmaChannels[] = {",
+        f"static const loom_xdna_dma_channel_t {static_prefix}DmaChannels[] = {{",
         *channel_lines,
         "};",
         "",
-        "static const loom_xdna_tile_facts_t kLoomXdnaNpu2TileFacts[] = {",
+        f"static const loom_xdna_tile_facts_t {static_prefix}TileFacts[] = {{",
         *tile_lines,
         "};",
         "",
-        "static const loom_xdna_event_module_facts_t kLoomXdnaNpu2EventFacts[] = {",
+        f"static const loom_xdna_event_module_facts_t {static_prefix}EventFacts[] = {{",
         *event_lines,
         "};",
         "",
-        "static const loom_xdna_stream_port_range_t kLoomXdnaNpu2StreamPorts[] = {",
+        *event_id_table,
+        f"static const loom_xdna_stream_port_range_t {static_prefix}StreamPorts[] = {{",
         *stream_lines,
         "};",
         "",
-        "static const uint32_t kLoomXdnaNpu2StreamConnections[] = {",
+        f"static const uint32_t {static_prefix}StreamConnections[] = {{",
         *connection_lines,
         "};",
         "",
-        "const loom_xdna_array_family_t loom_xdna_npu2_partitions[] = {",
+        *shim_mux_lines,
+        f"const loom_xdna_array_family_t {partitions_symbol}[] = {{",
     ]
     partition_fields = [
         f'    .key = "{c_string_literal(family.key)}",',
         f"    .revision = {family.revision},",
-        "    .architecture = LOOM_XDNA_ARCHITECTURE_AIE2P,",
+        f"    .architecture = {_ARCHITECTURE_IDS[family.architecture]},",
         f"    .row_count = {family.row_count},",
+        f"    .physical_column_origin = {family.physical_column_origin},",
         f"    .address_row_count = {len(last_rows)},",
         f"    .dma_channels_per_column = {{{sender_count}, {receiver_count}}},",
         f"    .column_shift = {family.column_shift},",
         f"    .row_shift = {family.row_shift},",
         f"    .address_generation_granularity_bits = {family.address_generation_granularity_bits},",
         f"    .provenance_bits = UINT32_C(0x{int(family.provenance):08x}),",
-        "    .rows = kLoomXdnaNpu2Rows,",
-        "    .last_address_rows = kLoomXdnaNpu2LastAddressRows,",
-        "    .address_windows = kLoomXdnaNpu2AddressWindows,",
+        f"    .rows = {static_prefix}Rows,",
+        f"    .last_address_rows = {static_prefix}LastAddressRows,",
+        f"    .address_windows = {static_prefix}AddressWindows,",
         f"    .address_window_count = {len(window_lines)},",
-        "    .tiles = kLoomXdnaNpu2TileFacts,",
+        f"    .tiles = {static_prefix}TileFacts,",
         f"    .tile_count = {len(family.tiles)},",
-        "    .events = kLoomXdnaNpu2EventFacts,",
+        f"    .events = {static_prefix}EventFacts,",
         f"    .event_count = {len(family.events)},",
-        "    .stream_ports = kLoomXdnaNpu2StreamPorts,",
+        f"    .event_ids = {event_id_ref},",
+        f"    .event_id_count = {len(event_id_lines)},",
+        f"    .stream_ports = {static_prefix}StreamPorts,",
         f"    .stream_port_count = {len(family.stream_ports)},",
-        "    .stream_connections = kLoomXdnaNpu2StreamConnections,",
-        f'    .aie_rt_source_commit = "{AIE_RT_SOURCE_COMMIT}",',
-        f'    .mlir_aie_source_commit = "{MLIR_AIE_SOURCE_COMMIT}",',
-        f'    .register_database_version = "{REGISTER_DATABASE_VERSION}",',
+        f"    .stream_connections = {static_prefix}StreamConnections,",
+        f"    .shim_dma_mux_fields = {shim_mux_reference},",
+        f"    .shim_dma_mux_channel_count = {shim_mux_channel_count},",
+        f'    .aie_rt_source_commit = "{aie_rt_commit}",',
+        f'    .mlir_aie_source_commit = "{mlir_aie_commit}",',
+        f'    .register_database_version = "{register_database_version}",',
     ]
     for columns in range(1, family.column_count + 1):
         lines.extend(["  {", f"    .column_count = {columns},", *partition_fields, "  },"])
     lines.extend(["};", ""])
     return "\n".join(lines)
+
+
+def emit_array_facts_tables() -> str:
+    """Emits all registered array families into one generated include."""
+    return "\n\n".join(emit_array_facts(family) for family in ARRAY_FAMILIES.families) + "\n"
 
 
 def _build_string_table(strings: Sequence[str]) -> tuple[dict[str, int], list[str]]:
@@ -287,7 +421,13 @@ def _register_rows() -> tuple[
     tuple[tuple[str, RegisterPattern, RegisterField], ...],
 ]:
     """Orders the corpus shared by field identifiers and native tables."""
-    family = NPU2_ARRAY_FAMILY
+    families = ARRAY_FAMILIES.families
+    if not families:
+        raise ValueError("no XDNA array families are registered")
+    family = families[0]
+    for other in families[1:]:
+        if other.registers != family.registers:
+            raise ValueError(f"{other.key}: register corpus differs from {family.key}; family-scoped register tables are required")
     validate_array_family(family)
     patterns = tuple(sorted(family.registers, key=lambda row: row.key))
     fields = tuple(
@@ -316,7 +456,7 @@ def emit_register_field_ids() -> str:
 
 
 def emit_register_facts() -> str:
-    """Emits deduplicated native NPU2 register-pattern and field tables."""
+    """Emits deduplicated native XDNA register-pattern and field tables."""
     patterns, fields = _register_rows()
     pattern_ids = {pattern.key: index for index, pattern in enumerate(patterns)}
     strings = [key for key, _pattern_row, _field_row in fields]
@@ -380,6 +520,7 @@ def emit_device_profiles() -> str:
     for profile in DEVICE_PROFILES:
         validate_device_profile(profile)
         firmware = profile.firmware
+        raw = resolved_raw_geometry(profile)
         profile_lines.extend(
             [
                 "    {",
@@ -388,7 +529,7 @@ def emit_device_profiles() -> str:
                 f"        .identity = UINT64_C(0x{profile.identity:016x}),",
                 f"        .firmware_abi_identity = UINT64_C(0x{firmware.identity:016x}),",
                 f"        .available_column_mask = UINT64_C(0x{profile.available_column_mask:016x}),",
-                f"        .array_family = &loom_xdna_npu2_partitions[{profile.array_family.column_count - 1}],",
+                f"        .array_family = &{_FAMILY_PARTITIONS_SYMBOLS[profile.array_family.key]}[{profile.array_family.column_count - 1}],",
                 f"        .revision = UINT32_C({profile.revision}),",
                 f"        .provenance_bits = UINT32_C(0x{int(profile.provenance):08x}),",
                 f"        .pci_vendor_id = UINT16_C(0x{profile.pci.vendor_id:04x}),",
@@ -399,9 +540,22 @@ def emit_device_profiles() -> str:
                 f"        .firmware_protocol_major = {firmware.minimum_major},",
                 f"        .firmware_protocol_minor = {firmware.minimum_minor},",
                 f"        .transaction_device_generation = {firmware.transaction_device_generation},",
+                f"        .transaction_format_major = {firmware.transaction_format_major},",
+                f"        .transaction_format_minor = {firmware.transaction_format_minor},",
+                f"        .execution_capability_bits = UINT32_C(0x{int(profile.execution_capabilities):08x}),",
+                f"        .firmware_heap_byte_length = UINT32_C(0x{profile.firmware_heap_byte_length:08x}),",
+                f"        .dma_byte_offset = UINT32_C(0x{profile.dma.byte_offset:08x}),",
+                f"        .dma_address_bit_count = {profile.dma.address_bit_count},",
+                f"        .raw_column_origin = UINT16_C({raw.column_origin}),",
+                f"        .raw_column_count = UINT16_C({raw.column_count}),",
+                f"        .raw_column_mask = UINT64_C(0x{raw.column_mask:016x}),",
+                f"        .raw_row_count = UINT16_C({raw.row_count}),",
+                f"        .raw_memory_row_count = UINT16_C({raw.memory_row_count}),",
+                f"        .transaction_header_column_count = UINT16_C({raw.transaction_header_column_count}),",
                 "        .limits = {",
                 f"            .minimum_device_memory_alignment = UINT32_C({profile.limits.minimum_device_memory_alignment}),",
                 f"            .instruction_address_alignment = UINT32_C({profile.limits.instruction_address_alignment}),",
+                f"            .instruction_byte_length_granularity = UINT32_C({profile.limits.instruction_byte_length_granularity}),",
                 f"            .hardware_context_limit = {profile.limits.hardware_context_limit},",
                 f"            .context_limit = {profile.limits.context_limit},",
                 f"            .temporal_contexts_only = {str(profile.limits.temporal_contexts_only).lower()},",
@@ -422,16 +576,17 @@ def emit_device_profiles() -> str:
 def emit_aie2p_target_profiles() -> str:
     """Emits immutable AIE2P compiler-profile rows over device profiles."""
     profile_lines: list[str] = []
+    aie2p_profile_keys = {profile.key for profile in profiles_for_architecture(DEVICE_PROFILES, Architecture.AIE2P)}
     for index, profile in enumerate(DEVICE_PROFILES):
         validate_device_profile(profile)
-        if profile.array_family.architecture is not Architecture.AIE2P:
+        if profile.key not in aie2p_profile_keys:
             continue
         # Each device profile describes a contiguous array. Only the bare
         # endpoint lets offline compilation infer the occupied columns.
         family = profile.array_family
         for columns in (0, *range(profile.minimum_partition_column_count, family.column_count + 1)):
             key = f"{profile.key}:{columns}x{family.row_count}" if columns else profile.key
-            partition = f"&loom_xdna_npu2_partitions[{columns - 1}]" if columns else "NULL"
+            partition = f"&{_FAMILY_PARTITIONS_SYMBOLS[family.key]}[{columns - 1}]" if columns else "NULL"
             profile_lines.extend(
                 [
                     "    {",
@@ -459,6 +614,48 @@ def emit_aie2p_target_profiles() -> str:
     return "\n".join(lines)
 
 
+def emit_aie2_target_profiles() -> str:
+    """Emits immutable AIE2 compiler-profile rows over device profiles."""
+    profile_lines: list[str] = []
+    aie2_profile_keys = {profile.key for profile in profiles_for_architecture(DEVICE_PROFILES, Architecture.AIE2)}
+    for index, profile in enumerate(DEVICE_PROFILES):
+        validate_device_profile(profile)
+        if profile.key not in aie2_profile_keys:
+            continue
+        # Each device profile describes a contiguous placeable array. The bare
+        # endpoint lets offline compilation infer placement; :<cols>x<rows>
+        # selects an exact partition within the placeable columns.
+        family = profile.array_family
+        for columns in (0, *range(profile.minimum_partition_column_count, family.column_count + 1)):
+            key = f"{profile.key}:{columns}x{family.row_count}" if columns else profile.key
+            partition = f"&{_FAMILY_PARTITIONS_SYMBOLS[family.key]}[{columns - 1}]" if columns else "NULL"
+            profile_lines.extend(
+                [
+                    "    {",
+                    "        .base = {",
+                    "            .type = &loom_aie2_target_profile_type,",
+                    "            .target_bundle = &loom_aie2_array_target_bundle,",
+                    "        },",
+                    "        .deployment = &(const loom_xdna_deployment_t){",
+                    f'            .key = IREE_SVL("{c_string_literal(key)}"),',
+                    f"            .device = &loom_xdna_device_profiles[{index}],",
+                    f"            .partition = {partition},",
+                    "        },",
+                    "    },",
+                ]
+            )
+    if not profile_lines:
+        raise ValueError("AIE2 target has no device profiles")
+    lines = [
+        *_header(),
+        "static const loom_xdna_target_profile_t kLoomAie2TargetProfiles[] = {",
+        *profile_lines,
+        "};",
+        "",
+    ]
+    return "\n".join(lines)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Generate XDNA hardware tables.")
     parser.add_argument("--array-output", type=Path)
@@ -466,6 +663,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--register-field-output", type=Path)
     parser.add_argument("--profile-output", type=Path)
     parser.add_argument("--aie2p-profile-output", type=Path)
+    parser.add_argument("--aie2-profile-output", type=Path)
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args(argv)
     output_paths = (
@@ -474,23 +672,26 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.register_field_output,
         args.profile_output,
         args.aie2p_profile_output,
+        args.aie2_profile_output,
     )
     if args.check and any(path is not None for path in output_paths):
         parser.error("--check cannot be combined with output paths")
     if not args.check and any(path is None for path in output_paths):
         parser.error("all XDNA hardware output paths are required")
 
-    array_contents = emit_array_facts()
+    array_contents = emit_array_facts_tables()
     register_contents = emit_register_facts()
     register_field_contents = emit_register_field_ids()
     profile_contents = emit_device_profiles()
     aie2p_profile_contents = emit_aie2p_target_profiles()
+    aie2_profile_contents = emit_aie2_target_profiles()
     if args.array_output is not None:
         write_text_file(args.array_output, array_contents)
         write_text_file(args.register_output, register_contents)
         write_text_file(args.register_field_output, register_field_contents)
         write_text_file(args.profile_output, profile_contents)
         write_text_file(args.aie2p_profile_output, aie2p_profile_contents)
+        write_text_file(args.aie2_profile_output, aie2_profile_contents)
     return 0
 
 

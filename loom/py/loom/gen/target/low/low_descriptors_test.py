@@ -4998,6 +4998,30 @@ def test_generator_rejects_immediate_with_direct_and_sliced_encoding() -> None:
         generate_descriptor_set(descriptor_set)
 
 
+def test_generator_accepts_scaled_sliced_immediate_encoding() -> None:
+    base_descriptor = TEST_LOW_CONST_I32_DESCRIPTOR
+    descriptor = replace(
+        base_descriptor,
+        immediates=(
+            replace(
+                base_descriptor.immediates[0],
+                bit_width=34,
+                value_step=4,
+                encoding_slices=(
+                    ImmediateEncodingSlice(7, 0, 16),
+                    ImmediateEncodingSlice(8, 16, 16),
+                ),
+            ),
+        ),
+    )
+    descriptor_set = replace(TEST_LOW_CORE_DESCRIPTOR_SET, descriptors=(descriptor,))
+
+    generated = generate_descriptor_set(descriptor_set)
+
+    assert ".value_step = UINT64_C(4)" in generated.source
+    assert ".encoding_slice_count = 2," in generated.source
+
+
 def test_generator_rejects_incomplete_sliced_immediate_encoding() -> None:
     base_descriptor = TEST_LOW_CONST_I32_DESCRIPTOR
     descriptor = replace(

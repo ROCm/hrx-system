@@ -36,3 +36,15 @@ iree_runtime_cc_library(
         "//runtime/src/iree/schemas:xdna_executable",
     ],
 )
+
+iree_runtime_cc_library(
+    name = "aie2_transaction_fixture",
+    testonly = True,
+    srcs = ["aie2_transaction_fixture.cc"],
+    hdrs = ["aie2_transaction_fixture.h"],
+    deps = [
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/hal/driver/amd/xdna/image:target",
+        "//runtime/src/iree/schemas:xdna_transaction",
+    ],
+)

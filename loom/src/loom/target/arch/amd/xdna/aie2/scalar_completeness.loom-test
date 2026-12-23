@@ -1,0 +1,109 @@
+// AIE2 scalar completeness: integer division, doubleword arithmetic, and
+// narrow/dynamic memory lowering.
+// RUN: emit source-low output=none
+
+aie2.target<core> @core
+
+func.def target(@core) @div_rem(%a: i32, %b: i32) -> (i32, i32, i32, i32) {
+  %q = scalar.divui %a, %b : i32
+  %r = scalar.remui %a, %b : i32
+  %sq = scalar.divsi %a, %b : i32
+  %sr = scalar.remsi %a, %b : i32
+  func.return %q, %r, %sq, %sr : i32, i32, i32, i32
+}
+
+func.def target(@core) @index_div(%a: index, %b: index) -> (index, index) {
+  %q = index.div %a, %b : index
+  %r = index.rem %a, %b : index
+  func.return %q, %r : index, index
+}
+
+func.def target(@core) @i64_arith(%a: i64, %b: i64) -> (i64, i64, i64, i64) {
+  %sum = scalar.addi %a, %b : i64
+  %diff = scalar.subi %sum, %b : i64
+  %prod = scalar.muli %diff, %a : i64
+  %masked = scalar.xori %prod, %sum : i64
+  func.return %sum, %diff, %prod, %masked : i64, i64, i64, i64
+}
+
+func.def target(@core) @i64_constant_select(%c: i1) -> (i64, i64) {
+  %large = scalar.constant 4294967297 : i64
+  %selected = scf.select %c, %large, %large : i64
+  func.return %large, %selected : i64, i64
+}
+
+func.def target(@core) @i64_compare(%a: i64, %b: i64, %c: i1) -> (i1, i64) {
+  %lt = scalar.cmpi slt, %a, %b : i64
+  %eq = scalar.cmpi eq, %a, %b : i64
+  %chosen = scf.select %c, %a, %b : i64
+  func.return %lt, %chosen : i1, i64
+}
+
+func.def target(@core) @loop_sum(%count: index, %seed: i32) -> (i32) {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %sum = scf.for %i = [%zero to %count step %one](%acc = %seed : i32) -> (i32) {
+    %word = index.cast %i : index to i32
+    %next = scalar.addi %acc, %word : i32
+    scf.yield %next : i32
+  }
+  func.return %sum : i32
+}
+
+func.def target(@core) @narrow_load_i8(%storage: buffer) -> (i8) {
+  %zero = index.constant 0 : offset
+  %values = buffer.view %storage[%zero] : buffer -> view<4xi8>
+  %value = view.load %values[1] : view<4xi8> -> i8
+  func.return %value : i8
+}
+
+func.def target(@core) @narrow_store_i16(%storage: buffer, %value: i16) {
+  %zero = index.constant 0 : offset
+  %values = buffer.view %storage[%zero] : buffer -> view<4xi16>
+  view.store %value, %values[2] : i16, view<4xi16>
+  func.return
+}
+
+func.def target(@core) @dynamic_load_i32(%storage: buffer, %index: index) -> (i32) {
+  %zero = index.constant 0 : offset
+  %values = buffer.view %storage[%zero] : buffer -> view<4xi32>
+  %bounded = index.assume %index [range(%index, 0, 3)] : index
+  %value = view.load %values[%bounded] : view<4xi32> -> i32
+  func.return %value : i32
+}
+
+func.def target(@core) @wide_store_i64(%storage: buffer, %index: index, %value: i64) {
+  %zero = index.constant 0 : offset
+  %values = buffer.view %storage[%zero] : buffer -> view<2xi64>
+  %bounded = index.assume %index [range(%index, 0, 1)] : index
+  view.store %value, %values[%bounded] : i64, view<2xi64>
+  func.return
+}
+
+func.def target(@core) @narrow_dynamic_store_i16(%storage: buffer, %index: index, %value: i16) {
+  %zero = index.constant 0 : offset
+  %values = buffer.view %storage[%zero] : buffer -> view<4xi16>
+  %bounded = index.assume %index [range(%index, 0, 3)] : index
+  view.store %value, %values[%bounded] : i16, view<4xi16>
+  func.return
+}
+
+func.def target(@core) @wide_load_i64(%storage: buffer, %index: index) -> (i64) {
+  %zero = index.constant 0 : offset
+  %values = buffer.view %storage[%zero] : buffer -> view<2xi64>
+  %bounded = index.assume %index [range(%index, 0, 1)] : index
+  %value = view.load %values[%bounded] : view<2xi64> -> i64
+  func.return %value : i64
+}
+
+// ====
+// Unsupported doubleword shifts are rejected with the target contract type
+// diagnostic rather than falling back to AIE2P rules.
+// RUN: emit source-low output=none
+aie2.target<core> @core
+
+func.def target(@core) @i64_shift(%a: i64, %b: i64) -> (i64) {
+  // ERROR@+1: TARGET/002 {op_name="scalar.shli"}
+  %s = scalar.shli %a, %b : i64
+  func.return %s : i64
+}

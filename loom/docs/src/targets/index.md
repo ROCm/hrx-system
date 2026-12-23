@@ -80,8 +80,9 @@ instead; Vulkan features and driver support determine its available operations.
 
 ## AMD XDNA NPUs
 
-Select `--device=xdna` to run through libamdf. AIE2P runs on Linux and
-Windows. AIE4 runs on Linux.
+Select `--device=xdna` to run through libamdf. AIE2/Phoenix uses the
+experimental non-ELF transaction target. AIE2P runs on Linux and Windows. AIE4
+runs on Linux.
 
 <div class="loom-target-matrix" markdown>
 
@@ -89,6 +90,7 @@ Windows. AIE4 runs on Linux.
 | --- | --- | --- | --- | --- | --- | --- |
 | **XDNA 2 / AIE2P**<br>Strix, Strix Halo, Krackan | XDNA ELF | Native | Array entries | Partial | Focused | Baseline |
 | **AIE4** | XDNA ELF | Linux kernel queue | Integer and BF16 matrix products | Finite DMA and compute | Focused | — |
+| **AIE2 / Phoenix**<br>`amd.xdna.phoenix.1502_00` | XDNA transaction (`xdna_transaction`) | Native transaction queue | Partial (scalar/vector core + DMA array subset) | Finite supported subset | Focused | — |
 
 </div>
 
@@ -199,6 +201,7 @@ opening a device. These are representative selections:
 | --- | --- | --- |
 | AMD GPU kernels | `--target=amdgpu:gfx1151` | `--device=amdgpu` |
 | XDNA array program | `--target=amd.xdna.aie2p:amd.xdna.strix_halo.17f0_11` | `--device=xdna` |
+| XDNA Phoenix transaction program | `--target=amd.xdna.aie2:amd.xdna.phoenix.1502_00:1x6` | `--device=xdna` |
 | CPU kernels or functions | `--target=x86:avx2` | `--device=task` for kernels |
 | Vulkan kernels | `--target=spirv:vulkan1.3+bda` | `--device=vulkan` |
 | WebAssembly functions | `--target=wasm:simd128` | Wasm host |

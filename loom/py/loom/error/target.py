@@ -1723,6 +1723,25 @@ ERR_TARGET_099 = ErrorDef(
     ),
 )
 
+# ERR_TARGET_100: Low descriptor ordinal is not available.
+ERR_TARGET_100 = ErrorDef(
+    domain=ErrorDomain.TARGET,
+    code=100,
+    severity=Severity.ERROR,
+    summary="Low descriptor ordinal is not available.",
+    message=(
+        "low function '@{function_name}' uses descriptor ordinal "
+        "{descriptor_ordinal}, but descriptor set '{descriptor_set}' does not "
+        "define it"
+    ),
+    params=(
+        ErrorParam("function_name", ParamKind.STRING),
+        ErrorParam("descriptor_ordinal", ParamKind.U32),
+        ErrorParam("descriptor_set", ParamKind.STRING),
+    ),
+    fix_hint=("Select a descriptor defined by descriptor set '{descriptor_set}'."),
+)
+
 ALL_TARGET_ERRORS = (
     ERR_TARGET_001,
     ERR_TARGET_002,
@@ -1806,4 +1825,5 @@ ALL_TARGET_ERRORS = (
     ERR_TARGET_097,
     ERR_TARGET_098,
     ERR_TARGET_099,
+    ERR_TARGET_100,
 )

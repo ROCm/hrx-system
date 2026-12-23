@@ -13,8 +13,10 @@
 #include "iree/hal/slab_pool.h"
 #include "iree/testing/gtest.h"
 #include "loom/binding/c/test/target/amd/xdna/testdata/wide_displacement.h"
+#include "loom/target/profile.h"
 #include "loomc/target/amd/xdna.h"
 #include "loomc/target/amd/xdna/iree_hal.h"
+#include "target.h"
 #include "test/target/iree_hal_execution_test_util.h"
 #include "test/target/iree_hal_sparse_test_buffer.h"
 #include "test/util.h"
@@ -123,6 +125,20 @@ void CheckWideDisplacements(const IreeHalKernelExecution& execution) {
   }
 }
 
+loomc_status_t ValidateWideDisplacementProfile(
+    loomc_target_profile_t* target_profile, const char** out_skip_reason) {
+  *out_skip_reason = nullptr;
+  const loom_target_profile_t* native =
+      loomc_target_profile_loom_target_profile(target_profile);
+  if (native && native->target_bundle && native->target_bundle->snapshot &&
+      native->target_bundle->snapshot->artifact_format ==
+          LOOM_TARGET_ARTIFACT_FORMAT_XDNA_TRANSACTION) {
+    *out_skip_reason =
+        "wide_displacement fixture requires an AIE2P or AIE4 XDNA ELF target";
+  }
+  return loomc_ok_status();
+}
+
 TEST_F(XdnaExecutionTest, ArrayAddressAdditionPreservesBothWords) {
   const loomc_iree_hal_target_provider_t* providers[] = {
       loomc_xdna_iree_hal_target_provider()};
@@ -146,6 +162,7 @@ TEST_F(XdnaExecutionTest, ArrayAddressAdditionPreservesBothWords) {
       .target_providers = providers,
       .target_provider_count = IREE_ARRAYSIZE(providers),
       .create_target_environment = loomc_target_environment_create_xdna,
+      .validate_target_profile = ValidateWideDisplacementProfile,
   };
   RunKernel(target, CheckWideDisplacements);
 }

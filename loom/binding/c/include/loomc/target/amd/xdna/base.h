@@ -25,6 +25,8 @@ extern "C" {
 
 /// Canonical Loom-owned XDNA ELF32 executable format.
 #define LOOMC_ARTIFACT_FORMAT_XDNA "xdna"
+/// Non-ELF AIE2/Phoenix transaction product artifact format.
+#define LOOMC_ARTIFACT_FORMAT_XDNA_TRANSACTION "xdna_transaction"
 
 /// Creates a target environment containing the selected XDNA compilers.
 ///

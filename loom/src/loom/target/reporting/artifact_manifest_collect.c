@@ -57,6 +57,8 @@ static iree_string_view_t loom_target_artifact_manifest_public_format_name(
       return IREE_SV("spirv-binary");
     case LOOM_TARGET_ARTIFACT_FORMAT_WASM_BINARY:
       return IREE_SV("wasm-binary");
+    case LOOM_TARGET_ARTIFACT_FORMAT_XDNA_TRANSACTION:
+      return IREE_SV("xdna-transaction");
     case LOOM_TARGET_ARTIFACT_FORMAT_UNKNOWN:
       return IREE_SV("unknown");
   }

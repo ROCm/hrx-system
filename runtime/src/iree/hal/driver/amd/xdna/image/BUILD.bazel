@@ -50,6 +50,7 @@ iree_runtime_cc_library(
         ":target",
         ":validation",
         "//runtime/src/iree/base",
+        "//runtime/src/iree/schemas:xdna_transaction",
     ],
 )
 
@@ -134,6 +135,7 @@ iree_runtime_cc_test(
         ":image",
         ":target",
         "//runtime/src/iree/base",
+        "//runtime/src/iree/hal/driver/amd/xdna/image/testing:aie2_transaction_fixture",
         "//runtime/src/iree/hal/driver/amd/xdna/image/testing:image_fixture",
         "//runtime/src/iree/testing:gtest",
         "//runtime/src/iree/testing:gtest_main",

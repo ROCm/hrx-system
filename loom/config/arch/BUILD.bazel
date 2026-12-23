@@ -33,6 +33,7 @@ iree_string_list_flag(
 selects.config_setting_group(
     name = "xdna",
     match_any = [
+        ":aie2",
         ":aie2p",
         ":aie4",
     ],
