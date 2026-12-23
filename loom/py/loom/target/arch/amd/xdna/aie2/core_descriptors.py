@@ -1250,6 +1250,440 @@ def _f32_carrier_descriptors(base_by_key: dict[str, Descriptor]) -> list[Descrip
     return result
 
 
+def _retargeted_operand(operand: Operand, **changes) -> Operand:
+    if "reg_class" in changes:
+        reg_class = changes.pop("reg_class")
+        changes["reg_alts"] = tuple(
+            replace(alt, reg_class=reg_class) for alt in operand.reg_alts
+        )
+    return replace(operand, **changes)
+
+
+def _descriptor_asm_form(descriptor: Descriptor, mnemonic: str) -> AsmForm:
+    results = tuple(
+        operand.field_name
+        for operand in descriptor.operands
+        if operand.role is OperandRole.RESULT
+    )
+    operands = tuple(
+        operand.field_name
+        for operand in descriptor.operands
+        if operand.role is OperandRole.OPERAND
+    )
+    return AsmForm(
+        mnemonic=mnemonic,
+        results=results,
+        operands=operands,
+        immediates=tuple(
+            AsmImmediate(immediate.field_name) for immediate in descriptor.immediates
+        ),
+    )
+
+
+def _compiler_scalar_descriptors(
+    base_by_key: dict[str, Descriptor],
+) -> list[Descriptor]:
+    result: list[Descriptor] = []
+    move_base = base_by_key["amd.xdna.aie2.mov.mv.scl.bank.mmvscldst.er"]
+    move_result, move_source = move_base.operands
+
+    def copy_descriptor(
+        base: Descriptor,
+        key: str,
+        mnemonic: str,
+        operands: tuple[Operand, ...],
+        *,
+        flags: tuple[DescriptorFlag, ...] | None = None,
+        op_kind: DescriptorOpKind | None = None,
+        constraints: tuple[Constraint, ...] | None = None,
+    ) -> Descriptor:
+        descriptor = replace(
+            base,
+            key=key,
+            mnemonic=mnemonic,
+            operands=operands,
+            flags=base.flags if flags is None else flags,
+            op_kind=base.op_kind if op_kind is None else op_kind,
+            constraints=base.constraints if constraints is None else constraints,
+        )
+        return replace(
+            descriptor,
+            asm_forms=(_descriptor_asm_form(descriptor, mnemonic),),
+        )
+
+    # Division-state moves retarget the scalar move onto the fixed r31 class.
+    result.append(
+        copy_descriptor(
+            move_base,
+            "amd.xdna.aie2.move.to.division-state",
+            "mov.dividend",
+            (
+                _retargeted_operand(
+                    move_result, field_name="dst", reg_class="amd.xdna.aie2.er31"
+                ),
+                _retargeted_operand(
+                    move_source, field_name="src", reg_class="amd.xdna.aie2.er"
+                ),
+            ),
+            flags=(DescriptorFlag.DEAD_REMOVABLE,),
+        )
+    )
+    result.append(
+        copy_descriptor(
+            move_base,
+            "amd.xdna.aie2.move.from.division-state",
+            "mov.quotient",
+            (
+                _retargeted_operand(
+                    move_result, field_name="dst", reg_class="amd.xdna.aie2.er"
+                ),
+                _retargeted_operand(
+                    move_source, field_name="src", reg_class="amd.xdna.aie2.er31"
+                ),
+            ),
+            flags=(DescriptorFlag.DEAD_REMOVABLE,),
+        )
+    )
+    result.append(
+        copy_descriptor(
+            move_base,
+            "amd.xdna.aie2.move.carry-to-scalar",
+            "mov.carry",
+            (
+                _retargeted_operand(move_result, field_name="dst"),
+                _retargeted_operand(
+                    move_source,
+                    field_name="src",
+                    role=OperandRole.OPERAND,
+                    reg_class="amd.xdna.aie2.state.srcarry",
+                    flags=(OperandFlag.IMPLICIT, OperandFlag.STATE_READ),
+                ),
+            ),
+            flags=(DescriptorFlag.DEAD_REMOVABLE,),
+        )
+    )
+
+    # Address-index and modifier moves used by dynamic memory and views.
+    for base_key, key, mnemonic, result_class in (
+        (
+            "amd.xdna.aie2.mov.mv.scl.bank.mmvscldst.edj",
+            "amd.xdna.aie2.move.to.address-index",
+            "mov.address-index",
+            "amd.xdna.aie2.edj",
+        ),
+        (
+            "amd.xdna.aie2.mov.mv.scl.bank.mmvscldst.em",
+            "amd.xdna.aie2.move.er.to.em",
+            "mov.modifier",
+            "amd.xdna.aie2.em",
+        ),
+    ):
+        base = base_by_key[base_key]
+        result.append(
+            copy_descriptor(
+                base,
+                key,
+                mnemonic,
+                (
+                    _retargeted_operand(
+                        base.operands[0], field_name="dst", reg_class=result_class
+                    ),
+                    _retargeted_operand(
+                        base.operands[1], field_name="src", reg_class="amd.xdna.aie2.er"
+                    ),
+                ),
+                flags=(
+                    DescriptorFlag.REMATERIALIZABLE
+                    if False
+                    else DescriptorFlag.DEAD_REMOVABLE,
+                ),
+            )
+        )
+
+    # Expose the architectural carry state as explicit SSA results/operands.
+    def expose_carry(base_key: str, key: str, mnemonic: str) -> Descriptor:
+        base = base_by_key[base_key]
+        data_result = base.operands[0]
+        inputs = [
+            operand for operand in base.operands if operand.role is OperandRole.OPERAND
+        ]
+        implicit_def = next(
+            operand
+            for operand in base.operands
+            if operand.role is OperandRole.IMPLICIT
+            and OperandFlag.STATE_WRITE in operand.flags
+        )
+        operands: list[Operand] = [
+            _retargeted_operand(data_result, field_name="d0"),
+            _retargeted_operand(
+                implicit_def,
+                field_name="carry_out",
+                role=OperandRole.RESULT,
+                flags=(OperandFlag.IMPLICIT, OperandFlag.STATE_WRITE),
+            ),
+            *(
+                _retargeted_operand(operand, field_name=name)
+                for operand, name in zip(inputs[:2], ("s0", "s1"), strict=True)
+            ),
+        ]
+        implicit_use = next(
+            (
+                operand
+                for operand in base.operands
+                if operand.role is OperandRole.IMPLICIT
+                and OperandFlag.STATE_READ in operand.flags
+            ),
+            None,
+        )
+        if implicit_use is not None:
+            operands.append(
+                _retargeted_operand(
+                    implicit_use,
+                    field_name="carry_in",
+                    role=OperandRole.OPERAND,
+                    flags=(OperandFlag.IMPLICIT, OperandFlag.STATE_READ),
+                )
+            )
+        return copy_descriptor(
+            base,
+            key,
+            mnemonic,
+            tuple(operands),
+            flags=(DescriptorFlag.DEAD_REMOVABLE,),
+        )
+
+    result.extend(
+        (
+            expose_carry(
+                "amd.xdna.aie2.add",
+                "amd.xdna.aie2.add.carry_out.i32",
+                "add.carry",
+            ),
+            expose_carry(
+                "amd.xdna.aie2.adc",
+                "amd.xdna.aie2.add.carry.i32",
+                "adc.carry",
+            ),
+            expose_carry(
+                "amd.xdna.aie2.sub",
+                "amd.xdna.aie2.sub.borrow_out.i32",
+                "sub.borrow",
+            ),
+            expose_carry(
+                "amd.xdna.aie2.sbc",
+                "amd.xdna.aie2.sub.borrow.i32",
+                "sbc.carry",
+            ),
+        )
+    )
+
+    # A pointer-relative 32-bit store matching the dynamic load form.
+    store_base = base_by_key["amd.xdna.aie2.st.dms.sts.idx"]
+    result.append(
+        copy_descriptor(
+            store_base,
+            "amd.xdna.aie2.memory.store.i32.idx",
+            "st.memory.i32.idx",
+            (
+                _retargeted_operand(
+                    store_base.operands[0],
+                    field_name="value",
+                    reg_class="amd.xdna.aie2.er",
+                ),
+                store_base.operands[1],
+                store_base.operands[2],
+            ),
+        )
+    )
+
+    # Pointer increment descriptors retain the native immediate/modifier forms.
+    for base_key, key, mnemonic, result_name in (
+        (
+            "amd.xdna.aie2.padda.lda.ptr.inc.idx.imm",
+            "amd.xdna.aie2.address.pointer.add.immediate",
+            "padda.pointer.immediate",
+            "ptr_out",
+        ),
+        (
+            "amd.xdna.aie2.padda.lda.ptr.inc.idx",
+            "amd.xdna.aie2.address.pointer.add.register",
+            "padda.pointer.register",
+            "ptr_out",
+        ),
+    ):
+        base = base_by_key[base_key]
+        operands = list(base.operands)
+        operands[0] = replace(operands[0], field_name=result_name)
+        result.append(
+            copy_descriptor(
+                base,
+                key,
+                mnemonic,
+                tuple(operands),
+            )
+        )
+
+    # Stack link-register save/restore and far-stack pointer memory forms.
+    stack_store = base_by_key["amd.xdna.aie2.stack.store.scalar"]
+    stack_load = base_by_key["amd.xdna.aie2.stack.load.scalar"]
+    result.append(
+        copy_descriptor(
+            stack_store,
+            "amd.xdna.aie2.stack.store.link",
+            "st.stack.link",
+            (
+                _retargeted_operand(
+                    stack_store.operands[0],
+                    reg_class="amd.xdna.aie2.state.lr",
+                ),
+                stack_store.operands[1],
+            ),
+        )
+    )
+    result.append(
+        copy_descriptor(
+            stack_load,
+            "amd.xdna.aie2.stack.load.link",
+            "ld.stack.link",
+            (
+                _retargeted_operand(
+                    stack_load.operands[0],
+                    reg_class="amd.xdna.aie2.state.lr",
+                ),
+                stack_load.operands[1],
+            ),
+        )
+    )
+    sp_move_base = base_by_key["amd.xdna.aie2.mov.mv.scl.bank.mmvscldst.ep"]
+    result.append(
+        copy_descriptor(
+            sp_move_base,
+            "amd.xdna.aie2.move.sp-to-pointer",
+            "mov.sp-to-pointer",
+            (
+                _retargeted_operand(
+                    sp_move_base.operands[0],
+                    field_name="dst",
+                    reg_class="amd.xdna.aie2.ep",
+                ),
+                _retargeted_operand(
+                    sp_move_base.operands[1],
+                    field_name="src",
+                    role=OperandRole.IMPLICIT,
+                    reg_class="amd.xdna.aie2.state.sp",
+                    flags=(OperandFlag.IMPLICIT, OperandFlag.STATE_READ),
+                ),
+            ),
+            flags=(DescriptorFlag.DEAD_REMOVABLE,),
+        )
+    )
+    pointer_store_base = base_by_key["amd.xdna.aie2.st.dms.sts.idx.imm"]
+    result.append(
+        copy_descriptor(
+            pointer_store_base,
+            "amd.xdna.aie2.memory.store.pointer.imm",
+            "st.memory.pointer.imm",
+            (
+                _retargeted_operand(
+                    pointer_store_base.operands[0],
+                    field_name="value",
+                    reg_class="amd.xdna.aie2.ep",
+                ),
+                pointer_store_base.operands[1],
+            ),
+        )
+    )
+    for base_key, key, mnemonic, role_class in (
+        (
+            "amd.xdna.aie2.vlda.128",
+            "amd.xdna.aie2.memory.load.vec128.pointer",
+            "ld.memory.vec128.pointer",
+            ("RESULT", "dst", "amd.xdna.aie2.vec128"),
+        ),
+        (
+            "amd.xdna.aie2.vst.128.ag.idx.imm",
+            "amd.xdna.aie2.memory.store.vec128.pointer",
+            "st.memory.vec128.pointer",
+            ("src", "src", "amd.xdna.aie2.vec128"),
+        ),
+        (
+            "amd.xdna.aie2.vlda.dmw.lda.w.ag.idx.imm",
+            "amd.xdna.aie2.memory.load.vec256.pointer",
+            "ld.memory.vec256.pointer",
+            ("RESULT", "dst", "amd.xdna.aie2.vec256"),
+        ),
+        (
+            "amd.xdna.aie2.vst.dmw.sts.w.ag.idx.imm",
+            "amd.xdna.aie2.memory.store.vec256.pointer",
+            "st.memory.vec256.pointer",
+            ("src", "src", "amd.xdna.aie2.vec256"),
+        ),
+        (
+            "amd.xdna.aie2.vlda.dmw.lda.am.ag.idx.imm",
+            "amd.xdna.aie2.memory.load.acc256.pointer",
+            "ld.memory.acc256.pointer",
+            ("RESULT", "dst", "amd.xdna.aie2.acc256"),
+        ),
+        (
+            "amd.xdna.aie2.vst.dmw.sts.am.ag.idx.imm",
+            "amd.xdna.aie2.memory.store.acc256.pointer",
+            "st.memory.acc256.pointer",
+            ("src", "src", "amd.xdna.aie2.acc256"),
+        ),
+    ):
+        base = base_by_key[base_key]
+        first = base.operands[0]
+        result.append(
+            copy_descriptor(
+                base,
+                key,
+                mnemonic,
+                (
+                    _retargeted_operand(
+                        first,
+                        field_name=role_class[1],
+                        reg_class=role_class[2],
+                    ),
+                    *base.operands[1:],
+                ),
+            )
+        )
+
+    # Address-index immediate increment for multi-word indexed accesses.
+    add_ri = base_by_key["amd.xdna.aie2.add.add.r.ri"]
+    result.append(
+        copy_descriptor(
+            add_ri,
+            "amd.xdna.aie2.address.index.add.immediate",
+            "add.address-index.immediate",
+            (
+                _retargeted_operand(
+                    add_ri.operands[0], field_name="dst", reg_class="amd.xdna.aie2.edj"
+                ),
+                _retargeted_operand(
+                    add_ri.operands[1], field_name="s0", reg_class="amd.xdna.aie2.edj"
+                ),
+                add_ri.operands[2],
+            ),
+        )
+    )
+
+    # Static byte-offset materialization usable as a source-memory bias.
+    movxm = base_by_key["amd.xdna.aie2.movxm.lng.cg.bank.mmvscldstcg.er"]
+    result.append(
+        copy_descriptor(
+            movxm,
+            "amd.xdna.aie2.materialize.static-byte-offset.i32",
+            "mov.static-byte-offset",
+            (_retargeted_operand(movxm.operands[0], field_name="dst"),),
+            flags=(DescriptorFlag.DEAD_REMOVABLE,),
+            op_kind=DescriptorOpKind.OP,
+            constraints=(),
+        )
+    )
+    return result
+
+
 def _build_core_descriptor_set() -> DescriptorSet:
     descriptors: list[Descriptor] = []
     schedule_classes: dict[str, ScheduleClass] = {}
@@ -1272,10 +1706,16 @@ def _build_core_descriptor_set() -> DescriptorSet:
                     memory_events[event] = itinerary.memory
             descriptors.append(descriptor)
     base_descriptors_by_key = {row.key: row for row in descriptors}
+    stack_descriptors = _stack_transfer_descriptors(base_descriptors_by_key)
+    compiler_base_by_key = {
+        **base_descriptors_by_key,
+        **{row.key: row for row in stack_descriptors},
+    }
     for descriptor in (
-        *_stack_transfer_descriptors(base_descriptors_by_key),
+        *stack_descriptors,
         *_vector_carrier_descriptors(base_descriptors_by_key),
         *_f32_carrier_descriptors(base_descriptors_by_key),
+        *_compiler_scalar_descriptors(compiler_base_by_key),
     ):
         if descriptor.key in keys:
             raise ValueError(f"duplicate AIE2 descriptor key {descriptor.key!r}")

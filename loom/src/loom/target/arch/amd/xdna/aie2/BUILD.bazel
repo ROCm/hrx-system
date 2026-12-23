@@ -302,6 +302,7 @@ loom_cc_library(
     hdrs = ["emit/product.h"],
     visibility = ["//loom/src/loom/target/arch/amd/xdna/aie2:implementation"],
     deps = [
+        ":call_abi",
         ":facts",
         ":leaf_compile",
         ":profile",
@@ -571,6 +572,7 @@ loom_check_test_suite(
         "floating.loom-test",
         "lowering.loom-test",
         "pipeline_lowering.loom-test",
+        "scalar_completeness.loom-test",
         "source_low.loom-test",
         "target_record.loom-test",
         "vector.loom-test",

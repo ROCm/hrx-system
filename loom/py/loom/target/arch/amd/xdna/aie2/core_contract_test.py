@@ -496,3 +496,105 @@ def _f32_fraction(bits: int) -> Fraction:
 
 def bit_count_valid(bits: int) -> bool:
     return 0 <= bits <= 0xFFFFFFFF
+
+
+def test_scalar_completeness_rules_cover_division_i64_and_memory() -> None:
+    from loom.dialect.index import defs as index
+    from loom.dialect.scalar import arithmetic as scalar_arithmetic
+    from loom.dialect.scalar import bitwise as scalar_bitwise
+    from loom.dialect.scalar import comparison as scalar_comparison
+    from loom.dialect.scalar import conversion as scalar_conversion
+    from loom.dialect.scf import defs as scf
+    from loom.dialect.view import defs as view
+
+    rules = AIE2_CORE_CONTRACT_FRAGMENT.cases
+    division_rules = [
+        r
+        for r in rules
+        if isinstance(r, DescriptorRule)
+        and r.source_op
+        in (
+            scalar_arithmetic.scalar_divui,
+            scalar_arithmetic.scalar_remui,
+            scalar_arithmetic.scalar_divsi,
+            scalar_arithmetic.scalar_remsi,
+            scalar_arithmetic.scalar_divremui,
+            scalar_arithmetic.scalar_divremsi,
+            index.index_div,
+            index.index_rem,
+            index.index_divrem,
+        )
+    ]
+    for op in (
+        scalar_arithmetic.scalar_divui,
+        scalar_arithmetic.scalar_remui,
+        scalar_arithmetic.scalar_divsi,
+        scalar_arithmetic.scalar_remsi,
+        scalar_arithmetic.scalar_divremui,
+        scalar_arithmetic.scalar_divremsi,
+        index.index_div,
+        index.index_rem,
+        index.index_divrem,
+    ):
+        op_rules = [r for r in division_rules if r.source_op is op]
+        assert op_rules, op
+        assert any(
+            emit.descriptor.key == "amd.xdna.aie2.divs"
+            for rule in op_rules
+            for emit in rule.emit
+            if hasattr(emit, "descriptor") and emit.descriptor is not None
+        ), op
+
+    def has_scalar_type_guard(rule: DescriptorRule, element: str) -> bool:
+        for guard in rule.guards:
+            pattern = getattr(guard, "type_pattern", None)
+            if pattern is None:
+                continue
+            if element in getattr(pattern, "elements", ()) or (
+                getattr(pattern, "element", None) == element
+            ):
+                return True
+        return False
+
+    for op in (
+        scalar_arithmetic.scalar_addi,
+        scalar_arithmetic.scalar_subi,
+        scalar_arithmetic.scalar_muli,
+        scalar_arithmetic.scalar_addcarryui,
+        scalar_arithmetic.scalar_subborrowui,
+        scalar_bitwise.scalar_andi,
+        scalar_bitwise.scalar_ori,
+        scalar_bitwise.scalar_xori,
+        scalar_comparison.scalar_cmpi,
+        scalar_conversion.scalar_constant,
+        scf.scf_select,
+    ):
+        assert any(
+            isinstance(r, DescriptorRule)
+            and r.source_op is op
+            and has_scalar_type_guard(r, "i64")
+            for r in rules
+        ), op
+
+    rules_with_keys = [
+        r for r in rules if isinstance(r, DescriptorRule) and r.descriptor is not None
+    ]
+    keys = {r.descriptor.key for r in rules_with_keys}
+    for key in (
+        "amd.xdna.aie2.lda.u8.ag.idx.imm",
+        "amd.xdna.aie2.lda.u8.ag.idx",
+        "amd.xdna.aie2.st.s8.ag.idx.imm",
+        "amd.xdna.aie2.st.s8.ag.idx",
+        "amd.xdna.aie2.lda.u16.ag.idx.imm",
+        "amd.xdna.aie2.st.s16.ag.idx",
+        "amd.xdna.aie2.memory.store.i32.idx",
+        "amd.xdna.aie2.address.pointer.add.immediate",
+        "amd.xdna.aie2.address.pointer.add.register",
+    ):
+        assert key in keys, key
+    assert any(
+        isinstance(r, DescriptorRule)
+        and r.source_op in (view.view_load, view.view_store)
+        and any(has_scalar_type_guard(r, element) for element in ("i8", "i16", "i64"))
+        for r in rules
+    )

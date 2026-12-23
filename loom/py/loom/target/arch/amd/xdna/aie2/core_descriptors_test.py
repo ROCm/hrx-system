@@ -60,7 +60,7 @@ def _semantic_immediate_value(immediate) -> int:
 
 def test_aie2_core_descriptor_set_is_closed() -> None:
     spec = AIE2_CORE_DESCRIPTOR_SET
-    assert len(spec.descriptors) == 772
+    assert len(spec.descriptors) == 796
     # Every concrete AIE2 machine form is covered, with extra descriptors only
     # for register-bank-specialized schedules.
     form_names = {row.name for row in CORE_MACHINE_TABLE.forms}
@@ -101,11 +101,20 @@ def test_aie2_core_descriptors_validate_and_encode_every_form() -> None:
     for descriptor in spec.descriptors:
         instruction = instructions[descriptor.encoding_id - 1]
         fields = {field.name: field for field in instruction.fields}
+        fields_by_id = {
+            (
+                field.ranges[0].placement if len(field.ranges) > 1 else field.placement
+            ): field
+            for field in instruction.fields
+        }
         expected_field_values: dict[str, int] = {}
         for operand_index, operand in enumerate(descriptor.operands):
             if operand.encoding_field_id == 0:
                 continue
-            field = fields[operand.field_name]
+            field = fields.get(operand.field_name) or fields_by_id.get(
+                operand.encoding_field_id
+            )
+            assert field is not None
             assert operand.encoding_field_id == (
                 field.ranges[0].placement if len(field.ranges) > 1 else field.placement
             )
@@ -113,7 +122,7 @@ def test_aie2_core_descriptors_validate_and_encode_every_form() -> None:
             candidate = register_class.physical_registers[
                 operand_index % len(register_class.physical_registers)
             ]
-            expected_field_values[operand.field_name] = _encoded_value(
+            expected_field_values[field.name] = _encoded_value(
                 operand, candidate, field
             )
         for immediate in descriptor.immediates:
@@ -134,7 +143,10 @@ def test_aie2_core_descriptors_validate_and_encode_every_form() -> None:
         for operand_index, operand in enumerate(descriptor.operands):
             if operand.encoding_field_id == 0:
                 continue
-            field = fields[operand.field_name]
+            field = fields.get(operand.field_name) or fields_by_id.get(
+                operand.encoding_field_id
+            )
+            assert field is not None
             register_class = _CLASSES[operand.reg_alts[0].reg_class]
             candidate = register_class.physical_registers[
                 operand_index % len(register_class.physical_registers)

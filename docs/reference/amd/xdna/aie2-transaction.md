@@ -103,13 +103,10 @@ Explicitly unsupported or diagnosed (never silently emulated):
 - Channel.copy, fanout/fanout replay, indexed transport, loop-carried slot
   cursors, dynamic channel transport, memory-tile channel storage, and
   non-adjacent windows without a legal load window/route.
-- Scalar lowering completeness follow-ups (integer div/rem, wider i64 and
-  narrow/dynamic memory, hardware loops) and core emission completeness
-  follow-ups (multi-piece spills, nested helper/direct-call closure) are tracked
-  as deferred work; unsupported cases produce target diagnostics.
-- The artifact backend currently emits one array entry per transaction product;
-  multi-entry export is a tracked follow-up. Direct-call closure assembly is also
-  tracked separately.
+- Scalar lowering completeness follow-ups (multi-piece spills, nested helper
+  calls, and multi-entry transaction products) are handled with explicit
+  diagnostics or tracked follow-up work; unsupported scalar forms produce
+  target diagnostics.
 
 ## Verification
 
@@ -117,3 +114,25 @@ Host-only compiler, schema, loader, and artifact tests are available without a
 device; live Phoenix dispatch tests wait on hardware availability and skip
 cleanly when the driver context cannot be created. See the target README and
 `docs/reference/amd/sources.md` for build/test and provenance updates.
+
+## Scalar lowering completeness (ws-o7u)
+
+- Signed/unsigned i32 and logical index `div`/`rem`/`divrem` lower through
+  native AIE2 `divs` register-step chains using r31 as the architectural
+  quotient state, with signed magnitude/sign correction and explicit canonical
+  result guards. Unsupported scalar division types produce target diagnostics
+  (no AIE2P fallback).
+- Scalar `i64` constants, add/subtract with carry/borrow chains, wrapping
+  multiply, bitwise operations, comparisons, `scf.select`, and integer/address
+  conversions are authored against AIE2 descriptors. General i64 shifts and i64
+  division are not emitted; callers receive the standard target-contract
+  rejection diagnostics without AIE2P fallback.
+- Scalar memory covers immediate, materialized-static and dynamic indexed
+  addressing for i32/f32/index/offset, narrow i8/i16/f16/bf16 loads/stores
+  (using native `lda.u8/u16` and `st.s8/s16` forms), and i64/f64 loads/stores
+  split into two ordered word accesses. `buffer.view` and `view.subview`
+  materialize static and dynamic byte offsets into pointer-register modifiers.
+- Counted/conditional loop control (`index.cmp`, structural `low.cond_br`/
+  `low.br` CFG) lowers and is covered by fixtures. ZOL hardware-loop register
+  setup (`LC`/`LS`/`LE` auto-repeat) is not emitted yet; branches preserve loop
+  semantics and this remains a documented optimization limitation.

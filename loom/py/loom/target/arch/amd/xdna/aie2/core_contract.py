@@ -35,6 +35,8 @@ from loom.target.arch.amd.xdna.aie.memory import (
 )
 from loom.target.arch.amd.xdna.aie.word_casts import WordCasts
 from loom.target.arch.amd.xdna.aie2.core_descriptors import AIE2_CORE_DESCRIPTOR_SET
+from loom.target.arch.amd.xdna.aie2.memory_contract import scalar_memory_rules
+from loom.target.arch.amd.xdna.aie2.scalar_contract import scalar_completeness_rules
 from loom.target.contracts import (
     AttrProject,
     ContractFragment,
@@ -188,6 +190,11 @@ def _comparison_rules():
         (_I32, _INDEX, _OFFSET),
         descriptors.__getitem__,
     )
+    yield from arithmetic.word_comparisons(
+        index.index_cmp,
+        (_INDEX, _OFFSET),
+        descriptors.__getitem__,
+    )
 
 
 _WORD_CASTS = WordCasts(
@@ -203,6 +210,7 @@ _WORD_CASTS = WordCasts(
 
 def _cast_rules():
     yield from _WORD_CASTS.scalar_rules()
+    yield from _WORD_CASTS.address_rules()
     yield from _WORD_CASTS.narrow_shifts(
         logical=_descriptor("lshl"), subtract=_descriptor("sub")
     )
@@ -817,8 +825,9 @@ def _cases():
     yield from _comparison_rules()
     yield from _shift_rules()
     yield from _cast_rules()
-    yield from _memory_rules()
+    yield from scalar_memory_rules()
     yield from _select_rules()
+    yield from scalar_completeness_rules()
     yield from _vector_float_rules()
     yield from _vector_rules()
 
