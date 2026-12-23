@@ -65,7 +65,8 @@ void WriteU32(std::vector<uint8_t>& bytes, size_t offset, uint32_t value) {
   }
 }
 
-void BeginTransaction(std::vector<uint8_t>& bytes, uint8_t column_count = kPhoenixColumns) {
+void BeginTransaction(std::vector<uint8_t>& bytes,
+                      uint8_t column_count = kPhoenixColumns) {
   // Phoenix firmware metadata reports 5 physical columns x 6 rows, with one
   // memory row. See scratch/aie2/geometry.md for the 5-vs-4 reconciliation:
   // the transaction header carries raw array metadata; placement/compiler
@@ -126,8 +127,8 @@ void AppendMaskPoll32(std::vector<uint8_t>& bytes, uint32_t address,
 // Header: byte0=opcode1, byte4=column, byte5=row, offset8=address u32,
 // offset12=record byte length (16 + 4*word_count).
 void AppendBlockWrite32(std::vector<uint8_t>& bytes, uint32_t column,
-                        uint32_t row, uint32_t address,
-                        const uint32_t* words, uint32_t word_count) {
+                        uint32_t row, uint32_t address, const uint32_t* words,
+                        uint32_t word_count) {
   constexpr uint32_t kBlockHeaderBytes = 16;
   const uint32_t record_bytes = kBlockHeaderBytes + word_count * 4;
   const size_t offset = bytes.size();
@@ -244,11 +245,10 @@ class PhoenixTransactionTest : public XdnaDeviceFixture {
                        device_info_.instruction.address_alignment);
     prepared_ = true;
     // Publish the hand-authored instruction bytes to the device.
-    ASSERT_EQ(api_->host_mapping_cache_control(
-                  execution_.instructions.mapping,
-                  AMDF_HOST_CACHE_OPERATION_FLUSH,
-                  execution_.command.byte_offset,
-                  execution_.command.byte_length),
+    ASSERT_EQ(api_->host_mapping_cache_control(execution_.instructions.mapping,
+                                               AMDF_HOST_CACHE_OPERATION_FLUSH,
+                                               execution_.command.byte_offset,
+                                               execution_.command.byte_length),
               AMDF_STATUS_OK);
   }
 
@@ -409,8 +409,8 @@ TEST_F(PhoenixTransactionTest, ExecutesMinimalAie2CoreWorkerAndObservesStore) {
   //   Enable=0 to leave the core disabled/reset.
   std::vector<uint8_t> bytes;
   BeginTransaction(bytes);
-  AppendMaskWrite32(bytes, kCoreTile + kCoreControl,
-                    kCoreControlReset, kCoreControlReset | kCoreControlEnable);
+  AppendMaskWrite32(bytes, kCoreTile + kCoreControl, kCoreControlReset,
+                    kCoreControlReset | kCoreControlEnable);
   // Initialize the data-memory cell so observing the worker value is not an
   // artifact of stale tile state.
   AppendWrite32(bytes, kCoreTile + kDataMemoryOffset, kSentinel);
@@ -425,8 +425,8 @@ TEST_F(PhoenixTransactionTest, ExecutesMinimalAie2CoreWorkerAndObservesStore) {
                    0xffffffffu);
   AppendMaskPoll32(bytes, kCoreTile + kCoreStatus, kCoreStatusDone,
                    kCoreStatusDone);
-  AppendMaskWrite32(bytes, kCoreTile + kCoreControl,
-                    kCoreControlReset, kCoreControlReset | kCoreControlEnable);
+  AppendMaskWrite32(bytes, kCoreTile + kCoreControl, kCoreControlReset,
+                    kCoreControlReset | kCoreControlEnable);
   FinishTransaction(bytes, 9);
   ASSERT_EQ(bytes.size(), 16u + 7u * 32u + 24u + (16u + 20u));
 
@@ -448,14 +448,14 @@ TEST_F(PhoenixTransactionTest, CopiesGuardedDdrBuffersThroughShimDmaLoopback) {
   ASSERT_NO_FATAL_FAILURE(CreateDdrBuffer(&ddr_dest_, kBufferBytes));
   uint64_t source_dma = 0;
   uint64_t destination_dma = 0;
-  ASSERT_EQ(api_->memory_query_address(ddr_source_.memory, 0,
-                                       AMDF_MEMORY_ADDRESS_XDNA_DMA,
-                                       &source_dma),
-            AMDF_STATUS_OK);
-  ASSERT_EQ(api_->memory_query_address(ddr_dest_.memory, 0,
-                                       AMDF_MEMORY_ADDRESS_XDNA_DMA,
-                                       &destination_dma),
-            AMDF_STATUS_OK);
+  ASSERT_EQ(
+      api_->memory_query_address(ddr_source_.memory, 0,
+                                 AMDF_MEMORY_ADDRESS_XDNA_DMA, &source_dma),
+      AMDF_STATUS_OK);
+  ASSERT_EQ(
+      api_->memory_query_address(
+          ddr_dest_.memory, 0, AMDF_MEMORY_ADDRESS_XDNA_DMA, &destination_dma),
+      AMDF_STATUS_OK);
   // XDNA DMA addresses carry the 48-bit aperture bias, not the raw device
   // address. The BD high-address word must therefore be captured from this
   // biased query result.
@@ -480,13 +480,13 @@ TEST_F(PhoenixTransactionTest, CopiesGuardedDdrBuffersThroughShimDmaLoopback) {
     SCOPED_TRACE(header_columns);
     std::fill(ddr_dest_.bytes().begin(), ddr_dest_.bytes().end(),
               kDestinationGuard);
-    ASSERT_EQ(api_->host_mapping_cache_control(
-                  ddr_source_.mapping, AMDF_HOST_CACHE_OPERATION_FLUSH, 0,
-                  kBufferBytes),
+    ASSERT_EQ(api_->host_mapping_cache_control(ddr_source_.mapping,
+                                               AMDF_HOST_CACHE_OPERATION_FLUSH,
+                                               0, kBufferBytes),
               AMDF_STATUS_OK);
-    ASSERT_EQ(api_->host_mapping_cache_control(
-                  ddr_dest_.mapping, AMDF_HOST_CACHE_OPERATION_FLUSH, 0,
-                  kBufferBytes),
+    ASSERT_EQ(api_->host_mapping_cache_control(ddr_dest_.mapping,
+                                               AMDF_HOST_CACHE_OPERATION_FLUSH,
+                                               0, kBufferBytes),
               AMDF_STATUS_OK);
 
     // Shim column 1 loopback (physical column 1 is the first regular ShimNOC
@@ -510,8 +510,8 @@ TEST_F(PhoenixTransactionTest, CopiesGuardedDdrBuffersThroughShimDmaLoopback) {
     AppendWrite32(bytes, kOrigin + 0x0003F010, 0x80000005u);
     AppendShimBdWrite(bytes, kColumn, /*bd_id=*/0,
                       destination_dma + kDataOffset, kDataBytes);
-    AppendShimBdWrite(bytes, kColumn, /*bd_id=*/1,
-                      source_dma + kDataOffset, kDataBytes);
+    AppendShimBdWrite(bytes, kColumn, /*bd_id=*/1, source_dma + kDataOffset,
+                      kDataBytes);
     AppendWrite32(bytes, kOrigin + 0x0001D204, 0);  // S2MM0 -> BD0.
     AppendWrite32(bytes, kOrigin + 0x0001D214, 1);  // MM2S0 -> BD1.
     AppendMaskPoll32(bytes, kOrigin + 0x0001D220, 0, 0x0078003cu);

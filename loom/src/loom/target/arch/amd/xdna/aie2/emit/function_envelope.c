@@ -19,7 +19,7 @@ static void loom_aie2_function_envelope_append_adjust(
               descriptor_set, ordinal, /*operand_assignments=*/NULL,
               immediate_values),
           .descriptor_ordinal = ordinal,
-      };
+  };
 }
 
 void loom_aie2_function_envelope_build(

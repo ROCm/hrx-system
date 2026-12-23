@@ -7,10 +7,10 @@
 from __future__ import annotations
 
 from loom.target.arch.amd.xdna.aie.encoding import (
+    InstructionInstance,
     decode_instruction_fields,
     encode_instruction,
     encode_witness,
-    InstructionInstance,
     validate_encoding_table,
 )
 from loom.target.arch.amd.xdna.aie2.core_encoding_data import (

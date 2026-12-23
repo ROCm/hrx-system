@@ -75,5 +75,8 @@ def test_physical_array_coordinates_must_fit_the_profile_encoding() -> None:
 
 
 def test_profiles_are_filtered_by_architecture_with_other_families_supported() -> None:
-    assert profiles_for_architecture(DEVICE_PROFILES, Architecture.AIE2P) == DEVICE_PROFILES
+    assert (
+        profiles_for_architecture(DEVICE_PROFILES, Architecture.AIE2P)
+        == DEVICE_PROFILES
+    )
     assert profiles_for_architecture(DEVICE_PROFILES, Architecture.AIE2) == ()
