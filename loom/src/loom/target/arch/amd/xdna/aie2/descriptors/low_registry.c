@@ -7,10 +7,12 @@
 #include "loom/target/arch/amd/xdna/aie2/descriptors/low_registry.h"
 
 #include "loom/ops/op_defs.h"
+#include "loom/target/arch/amd/xdna/aie2/array_descriptors.h"
 #include "loom/target/arch/amd/xdna/aie2/descriptors/core_descriptors.h"
 
 static const loom_low_descriptor_set_provider_t kLowDescriptorSetProviders[] = {
     loom_aie2_core_descriptor_set,
+    loom_aie2_array_descriptor_set,
 };
 
 void loom_aie2_low_descriptor_registry_initialize(

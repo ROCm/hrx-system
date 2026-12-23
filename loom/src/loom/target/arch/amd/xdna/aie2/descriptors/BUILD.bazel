@@ -68,6 +68,7 @@ loom_cc_library(
         "//loom/src/loom/codegen/low/schedule",
         "//loom/src/loom/ops:op_defs",
         "//loom/src/loom/target:low_descriptor_registry",
+        "//loom/src/loom/target/arch/amd/xdna/aie2:array_descriptors",
         "//runtime/src/iree/base",
     ],
 )

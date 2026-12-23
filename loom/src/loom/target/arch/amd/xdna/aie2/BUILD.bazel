@@ -9,6 +9,7 @@ load(
     "loom_cc_library",
     "loom_cc_test",
     "loom_config_compatible_with",
+    "loom_generated_source_family",
     "loom_target_contract_table_cc_libraries",
 )
 load("//loom/build_tools/bazel:loom_check.bzl", "loom_check_test_suite")
@@ -28,8 +29,30 @@ package_group(
         "//loom/src/loom/target/arch/amd/xdna/aie2/lower",
         "//loom/src/loom/target/arch/amd/xdna/aie2/machine",
         "//loom/src/loom/target/arch/amd/xdna/aie2/ops",
+        "//loom/src/loom/target/arch/amd/xdna/aie2/pipeline",
         "//loom/src/loom/target/arch/amd/xdna/aie2/records",
     ],
+)
+
+loom_generated_source_family(
+    name = "array_tables",
+    generator = "//loom/py/loom/gen/target/arch/amd/xdna/aie2:array_tables",
+    output_flags = [
+        "--header",
+        "--source",
+    ],
+    outputs = [
+        "array_descriptors.h",
+        "array_descriptors.c",
+    ],
+)
+
+loom_cc_library(
+    name = "array_descriptors",
+    srcs = [":array_descriptors.c"],
+    hdrs = [":array_descriptors.h"],
+    visibility = ["//loom/src/loom/target/arch/amd/xdna/aie2:implementation"],
+    deps = ["//loom/src/loom/codegen/low:descriptors"],
 )
 
 loom_cc_library(
@@ -292,6 +315,8 @@ loom_cc_library(
         "//loom/src/loom/target/arch/amd/xdna/aie2/descriptors:registry",
         "//loom/src/loom/target/arch/amd/xdna/aie2/lower",
         "//loom/src/loom/target/arch/amd/xdna/aie2/ops",
+        "//loom/src/loom/target/arch/amd/xdna/aie2/pipeline",
+        "//loom/src/loom/target/arch/amd/xdna/array:verify",
         "//runtime/src/iree/base",
     ],
 )
@@ -425,6 +450,7 @@ loom_check_test_suite(
         "core_admission.loom-test",
         "floating.loom-test",
         "lowering.loom-test",
+        "pipeline_lowering.loom-test",
         "source_low.loom-test",
         "target_record.loom-test",
         "vector.loom-test",

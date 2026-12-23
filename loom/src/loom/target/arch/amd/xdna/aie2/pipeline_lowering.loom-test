@@ -1,0 +1,384 @@
+// AIE2 pipeline realization over shared strand/channel/storage plans.
+
+// RUN: with-checks emit source-low @single target=amd.xdna.aie2:amd.xdna.phoenix.1502_00:1x6 output=low
+
+// A directly visible compute-tile allocation is captured by the worker with
+// its NPU1 self-window load address and no channel synchronization.
+pipeline.def<kernel> public @single() run() {
+  %memory = pipeline.memory<workgroup>[0, 2] : pool
+  %bytes = index.constant 4 : offset
+  %storage = buffer.alloca<workgroup> pool(%memory) align(4) %bytes : buffer
+  %offset = index.constant 0 : offset
+  %value = scalar.constant 42 : i32
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+    %view = buffer.view %storage[%offset] : buffer -> view<1xi32>
+    view.store %value, %view[0] : i32, view<1xi32>
+  }
+}
+
+// ----
+CHECK: low.func.def inline target<amd.xdna.aie2.core> @__pipeline_worker_0() asm {
+CHECK: * = movxm.lng.cg.bank.mmvscldstcg.ep 458752
+CHECK: st.memory.i32.imm *
+CHECK-NOT: *acq.mlockid.imm*
+CHECK: low.func.def public target<amd.xdna.aie2.array> abi(array_program) abi_layout({binding_count = 0}) @single() asm {
+CHECK: group 1
+CHECK: program.run @__pipeline_worker_0, 0, 2 {storage_bytes = 4}
+
+// ====
+
+// RUN: with-checks emit source-low @adjacent target=amd.xdna.aie2:amd.xdna.phoenix.1502_00:1x6 output=low
+
+// Two adjacent compute tiles exchange a record through compute-tile SRAM.
+// Each endpoint uses the owner-relative lock window: self window base 48 on
+// the producer and south window base 0 on the consumer.
+pipeline.def<kernel> public @adjacent() run() {
+  %memory = pipeline.memory<workgroup>[0, 2] : pool
+  %origin = index.constant 0 : offset
+  %bytes = index.constant 4 : offset
+  %capacity = index.constant 1 : index
+  %storage = buffer.alloca<workgroup> pool(%memory) align(4) %bytes : buffer
+  %slots = buffer.view %storage[%origin] : buffer -> view<1x1xi32>
+  %records = channel.bind<fifo> %slots, %capacity : view<1x1xi32>, index -> channel<tile<1xi32>>
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+    %write, %slot = channel.reserve %records : channel<tile<1xi32>> -> (write<tile<1xi32>>, view<1xi32>)
+    %value = scalar.constant 42 : i32
+    view.store %value, %slot[0] : i32, view<1xi32>
+    channel.publish %write : write<tile<1xi32>>
+  }
+  pipeline.strand workers([0, 3], [1, 1], [1, 1]) {
+    %read, %slot = channel.acquire %records : channel<tile<1xi32>> -> (read<tile<1xi32>>, view<1xi32>)
+    %value = view.load %slot[0] : view<1xi32> -> i32
+    %out = buffer.view %storage[%origin] : buffer -> view<1xi32>
+    view.store %value, %out[0] : i32, view<1xi32>
+    channel.release %read : read<tile<1xi32>>
+  }
+}
+
+// ----
+CHECK: low.func.def inline target<amd.xdna.aie2.core> @__pipeline_worker_0() asm {
+CHECK: acq.mlockid.imm *, 48
+CHECK: rel.mlockid.imm *, 49
+CHECK: low.func.def inline target<amd.xdna.aie2.core> @__pipeline_worker_1() asm {
+CHECK: * = movxm.lng.cg.bank.mmvscldstcg.ep 262144
+CHECK: acq.mlockid.imm *, 1
+CHECK: rel.mlockid.imm *, 0
+CHECK: low.func.def public target<amd.xdna.aie2.array> abi(array_program) abi_layout({binding_count = 0}) @adjacent() asm {
+CHECK: lock.init 0, 2, 0, 1
+CHECK: lock.init 0, 2, 1, 0
+CHECK: group 2
+CHECK: program.run @__pipeline_worker_0, 0, 2 {storage_bytes = 4}
+CHECK: program.run @__pipeline_worker_1, 0, 3
+CHECK-NOT: *load_fifo*
+CHECK-NOT: *store_fifo*
+
+// ====
+
+// RUN: with-checks emit source-low @dma_load target=amd.xdna.aie2:amd.xdna.phoenix.1502_00:1x6 output=low
+
+// An external binding feeds a compute-tile channel through one static
+// descriptor-less transport worker. Its reserve/publish pair becomes the
+// compute DMA descriptor lock pair; only the consuming core has a body.
+pipeline.def<kernel> public @dma_load() run(%input_arg: buffer) {
+  %input = buffer.assume.alignment %input_arg {minimum_alignment = 4} : buffer
+  %memory = pipeline.memory<workgroup>[0, 2] : pool
+  %origin = index.constant 0 : offset
+  %bytes = index.constant 4 : offset
+  %capacity = index.constant 1 : index
+  %storage = buffer.alloca<workgroup> pool(%memory) align(4) %bytes : buffer
+  %slots = buffer.view %storage[%origin] : buffer -> view<1x1xi32>
+  %records = channel.bind<fifo> %slots, %capacity : view<1x1xi32>, index -> channel<tile<1xi32>>
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+    %source = buffer.view %input[%origin] : buffer -> view<1xi32>
+    %write, %slot = channel.reserve %records : channel<tile<1xi32>> -> (write<tile<1xi32>>, view<1xi32>)
+    %get = kernel.async.copy %source to %slot {cache_scope = workgroup, cache_temporal = regular, direction = global_to_workgroup} : view<1xi32> to view<1xi32> -> kernel.async.token
+    %group = kernel.async.group %get : kernel.async.token -> kernel.async.group
+    kernel.async.wait %group {newer_groups = 0} : kernel.async.group
+    channel.publish %write : write<tile<1xi32>>
+  }
+  pipeline.strand workers([0, 3], [1, 1], [1, 1]) {
+    %read, %slot = channel.acquire %records : channel<tile<1xi32>> -> (read<tile<1xi32>>, view<1xi32>)
+    %value = view.load %slot[0] : view<1xi32> -> i32
+    %out = buffer.view %storage[%origin] : buffer -> view<1xi32>
+    view.store %value, %out[0] : i32, view<1xi32>
+    channel.release %read : read<tile<1xi32>>
+  }
+}
+
+// ----
+CHECK: low.func.def inline target<amd.xdna.aie2.core> @__pipeline_worker_1() asm {
+CHECK: * = movxm.lng.cg.bank.mmvscldstcg.ep 262144
+CHECK-NOT: *__pipeline_worker_0*
+CHECK: low.func.def public target<amd.xdna.aie2.array> abi(array_program) abi_layout({binding_count = 1}) @dma_load() asm {
+CHECK: lock.init 0, 2, 0, 1
+CHECK: lock.init 0, 2, 1, 0
+CHECK: group 2
+CHECK: dma.load 0, 0, 0, 2, 0, 4 {acquire_lock = 0, release_lock = 1}
+CHECK: program.run @__pipeline_worker_1, 0, 3
+
+// ====
+
+// RUN: with-checks emit source-low @strided target=amd.xdna.aie2:amd.xdna.phoenix.1502_00:1x6 output=low
+
+// A serial child handoff publishes on the compute tile and drains through a
+// strided 4x4 output view. Completion boundaries separate the two groups while
+// the ready/free semaphore pair carries the single record between them.
+func.def @strided_produce(%records: channel<tile<16xi32>>) {
+  %write, %slot = channel.reserve %records : channel<tile<16xi32>> -> (write<tile<16xi32>>, view<16xi32>)
+  %value = scalar.constant 42 : i32
+  view.store %value, %slot[0] : i32, view<16xi32>
+  channel.publish %write : write<tile<16xi32>>
+  func.return
+}
+
+func.def @strided_drain(%records: channel<tile<16xi32>>, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %target = buffer.view %output[%origin] : buffer -> view<4x4xi32, #encoding.layout.strided<strides=[12, 1]>>
+  %read, %slot = channel.acquire %records : channel<tile<16xi32>> -> (read<tile<16xi32>>, view<16xi32>)
+  %put = kernel.async.copy %slot to %target {cache_scope = workgroup, cache_temporal = regular, direction = workgroup_to_global} : view<16xi32> to view<4x4xi32, #encoding.layout.strided<strides=[12, 1]>> -> kernel.async.token
+  %group = kernel.async.group %put : kernel.async.token -> kernel.async.group
+  kernel.async.wait %group {newer_groups = 0} : kernel.async.group
+  channel.release %read : read<tile<16xi32>>
+  func.return
+}
+
+pipeline.def @strided_producer() run(%records: channel<tile<16xi32>>) {
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+    func.call @strided_produce(%records) : (channel<tile<16xi32>>)
+  }
+}
+
+pipeline.def @strided_drainer() run(%records: channel<tile<16xi32>>, %output: buffer) {
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+    func.call @strided_drain(%records, %output) : (channel<tile<16xi32>>, buffer)
+  }
+}
+
+pipeline.def<kernel> public @strided() run(%output_arg: buffer) {
+  %output = buffer.assume.alignment %output_arg {minimum_alignment = 4} : buffer
+  %memory = pipeline.memory<workgroup>[0, 2] : pool
+  %origin = index.constant 0 : offset
+  %bytes = index.constant 64 : offset
+  %capacity = index.constant 1 : index
+  %storage = buffer.alloca<workgroup> pool(%memory) align(4) %bytes : buffer
+  %slots = buffer.view %storage[%origin] : buffer -> view<1x16xi32>
+  %records = channel.bind<fifo> %slots, %capacity : view<1x16xi32>, index -> channel<tile<16xi32>>
+  pipeline.serial {
+    pipeline.compose @strided_producer(%records) : (channel<tile<16xi32>>)
+    pipeline.compose @strided_drainer(%records, %output) : (channel<tile<16xi32>>, buffer)
+  }
+}
+
+// ----
+CHECK: low.func.def target<amd.xdna.aie2.core> @__pipeline_worker_0() asm {
+CHECK: acq.mlockid.imm *, 48
+CHECK: rel.mlockid.imm *, 49
+CHECK: low.func.def public target<amd.xdna.aie2.array> abi(array_program) abi_layout({binding_count = 1}) @strided() asm {
+CHECK: lock.init 0, 2, 0, 1
+CHECK: lock.init 0, 2, 1, 0
+CHECK: group 1
+CHECK: program.run @__pipeline_worker_0, 0, 2 {storage_bytes = 64}
+CHECK: group 1
+CHECK: dma.store 0, 0, 0, 2, 0, 64 {acquire_lock = 1, release_lock = 0, word_d0_wrap = 4, word_d1_step = 12}
+
+// ====
+
+// RUN: with-checks emit source-low @ring2 target=amd.xdna.aie2:amd.xdna.phoenix.1502_00:1x6 output=low
+
+// Two straight-line channel actions on a two-slot ring fold to static slot
+// offsets while the semaphore pair starts with two free credits.
+func.def @ring_produce(%records: channel<tile<1xi32>>) {
+  %w0, %s0 = channel.reserve %records : channel<tile<1xi32>> -> (write<tile<1xi32>>, view<1xi32>)
+  %v0 = scalar.constant 1 : i32
+  view.store %v0, %s0[0] : i32, view<1xi32>
+  channel.publish %w0 : write<tile<1xi32>>
+  %w1, %s1 = channel.reserve %records : channel<tile<1xi32>> -> (write<tile<1xi32>>, view<1xi32>)
+  %v1 = scalar.constant 2 : i32
+  view.store %v1, %s1[0] : i32, view<1xi32>
+  channel.publish %w1 : write<tile<1xi32>>
+  func.return
+}
+
+func.def @ring_consume(%records: channel<tile<1xi32>>) {
+  %r0, %s0 = channel.acquire %records : channel<tile<1xi32>> -> (read<tile<1xi32>>, view<1xi32>)
+  %v0 = view.load %s0[0] : view<1xi32> -> i32
+  channel.release %r0 : read<tile<1xi32>>
+  %r1, %s1 = channel.acquire %records : channel<tile<1xi32>> -> (read<tile<1xi32>>, view<1xi32>)
+  %v1 = view.load %s1[0] : view<1xi32> -> i32
+  channel.release %r1 : read<tile<1xi32>>
+  func.return
+}
+
+pipeline.def @ring_producer() run(%records: channel<tile<1xi32>>) {
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+    func.call @ring_produce(%records) : (channel<tile<1xi32>>)
+  }
+}
+
+pipeline.def @ring_consumer() run(%records: channel<tile<1xi32>>) {
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+    func.call @ring_consume(%records) : (channel<tile<1xi32>>)
+  }
+}
+
+pipeline.def<kernel> public @ring2() run() {
+  %memory = pipeline.memory<workgroup>[0, 2] : pool
+  %origin = index.constant 0 : offset
+  %bytes = index.constant 8 : offset
+  %capacity = index.constant 2 : index
+  %storage = buffer.alloca<workgroup> pool(%memory) align(4) %bytes : buffer
+  %slots = buffer.view %storage[%origin] : buffer -> view<2x1xi32>
+  %records = channel.bind<fifo> %slots, %capacity : view<2x1xi32>, index -> channel<tile<1xi32>>
+  pipeline.serial {
+    pipeline.compose @ring_producer(%records) : (channel<tile<1xi32>>)
+    pipeline.compose @ring_consumer(%records) : (channel<tile<1xi32>>)
+  }
+}
+
+// ----
+CHECK: low.func.def target<amd.xdna.aie2.core> @__pipeline_worker_0() asm {
+CHECK: acq.mlockid.imm *, 48
+CHECK: st.memory.i32.imm *, *, 0
+CHECK: st.memory.i32.imm *, *, 4
+CHECK: low.func.def target<amd.xdna.aie2.core> @__pipeline_worker_1() asm {
+CHECK: acq.mlockid.imm *, 49
+CHECK: rel.mlockid.imm *, 48
+CHECK: acq.mlockid.imm *, 49
+CHECK: rel.mlockid.imm *, 48
+CHECK: low.func.def public target<amd.xdna.aie2.array> abi(array_program) abi_layout({binding_count = 0}) @ring2() asm {
+CHECK: lock.init 0, 2, 0, 2
+CHECK: lock.init 0, 2, 1, 0
+CHECK: group 1
+CHECK: program.run @__pipeline_worker_0, 0, 2 {storage_bytes = 8}
+CHECK: group 1
+CHECK: program.run @__pipeline_worker_1, 0, 2 {storage_bytes = 8}
+
+// ====
+
+// RUN: emit source-low @memory_tile target=amd.xdna.aie2:amd.xdna.phoenix.1502_00:1x6 output=none
+
+// Memory-tile SRAM requires DMA planning rather than direct core locks.
+pipeline.def<kernel> public @memory_tile() run() {
+  %memory = pipeline.memory<workgroup>[0, 1] : pool
+  %origin = index.constant 0 : offset
+  %bytes = index.constant 4 : offset
+  %capacity = index.constant 1 : index
+  %storage = buffer.alloca<workgroup> pool(%memory) align(4) %bytes : buffer
+  %slots = buffer.view %storage[%origin] : buffer -> view<1x1xi32>
+  // ERROR@+1: XDNA/051 {requirement="compute-tile SRAM for AIE2 channel storage"}
+  %records = channel.bind<fifo> %slots, %capacity : view<1x1xi32>, index -> channel<tile<1xi32>>
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+    %write, %slot = channel.reserve %records : channel<tile<1xi32>> -> (write<tile<1xi32>>, view<1xi32>)
+    channel.publish %write : write<tile<1xi32>>
+  }
+}
+
+// ====
+
+// RUN: emit source-low @far_tile target=amd.xdna.aie2:amd.xdna.phoenix.1502_00:3x6 output=none
+
+// A non-adjacent tile is not in the core load-window aperture.
+pipeline.def<kernel> public @far_tile() run() {
+  %memory = pipeline.memory<workgroup>[0, 2] : pool
+  %origin = index.constant 0 : offset
+  %bytes = index.constant 4 : offset
+  %capacity = index.constant 1 : index
+  %storage = buffer.alloca<workgroup> pool(%memory) align(4) %bytes : buffer
+  %slots = buffer.view %storage[%origin] : buffer -> view<1x1xi32>
+  %records = channel.bind<fifo> %slots, %capacity : view<1x1xi32>, index -> channel<tile<1xi32>>
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+    %write, %slot = channel.reserve %records : channel<tile<1xi32>> -> (write<tile<1xi32>>, view<1xi32>)
+    channel.publish %write : write<tile<1xi32>>
+  }
+  pipeline.strand workers([2, 2], [1, 1], [1, 1]) {
+    // ERROR@+1: XDNA/051 {requirement="channel storage directly visible from its AIE2 worker"}
+    %read, %slot = channel.acquire %records : channel<tile<1xi32>> -> (read<tile<1xi32>>, view<1xi32>)
+    channel.release %read : read<tile<1xi32>>
+  }
+}
+
+// ====
+
+// RUN: emit source-low @duplicate_tile target=amd.xdna.aie2:amd.xdna.phoenix.1502_00:1x6 output=none
+
+// Two concurrently active core programs cannot occupy one compute tile.
+pipeline.def<kernel> public @duplicate_tile() run() {
+  %memory = pipeline.memory<workgroup>[0, 2] : pool
+  %bytes = index.constant 4 : offset
+  %storage = buffer.alloca<workgroup> pool(%memory) align(4) %bytes : buffer
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+    %value = scalar.constant 1 : i32
+    %view = buffer.view %storage[%bytes] : buffer -> view<1xi32>
+    view.store %value, %view[0] : i32, view<1xi32>
+  }
+  // ERROR@+1: XDNA/051 {requirement="one concurrent AIE2 core worker per compute tile"}
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+    %value = scalar.constant 2 : i32
+    %view = buffer.view %storage[%bytes] : buffer -> view<1xi32>
+    view.store %value, %view[0] : i32, view<1xi32>
+  }
+}
+
+// ====
+
+// RUN: emit source-low @looped_channel target=amd.xdna.aie2:amd.xdna.phoenix.1502_00:1x6 output=none
+
+// Looped channel admissions need persistent slot cursors and remain a
+// follow-up; the pipeline rejects them before target lowering.
+pipeline.def<kernel> public @looped_channel() run() {
+  %memory = pipeline.memory<workgroup>[0, 2] : pool
+  %origin = index.constant 0 : offset
+  %bytes = index.constant 8 : offset
+  %capacity = index.constant 2 : index
+  %storage = buffer.alloca<workgroup> pool(%memory) align(4) %bytes : buffer
+  %slots = buffer.view %storage[%origin] : buffer -> view<2x1xi32>
+  %records = channel.bind<fifo> %slots, %capacity : view<2x1xi32>, index -> channel<tile<1xi32>>
+  // ERROR@+1: XDNA/051 {requirement="straight-line AIE2 channel worker without loop-carried slot cursors"}
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+    %begin = index.constant 0 : index
+    %end = index.constant 2 : index
+    %step = index.constant 1 : index
+    scf.for %i = [%begin to %end step %step] {
+      %write, %slot = channel.reserve %records : channel<tile<1xi32>> -> (write<tile<1xi32>>, view<1xi32>)
+      %value = index.cast %i : index to i32
+      view.store %value, %slot[0] : i32, view<1xi32>
+      channel.publish %write : write<tile<1xi32>>
+    }
+  }
+}
+
+// ====
+
+// RUN: emit source-low @open_stride target=amd.xdna.aie2:amd.xdna.phoenix.1502_00:1x6 output=none
+
+// A lone non-unit inner stride cannot be described by the shim's closed-word
+// dimension pairs and is rejected explicitly.
+func.def @open_stride_drain(%records: channel<tile<4xi32>>, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %target = buffer.view %output[%origin] : buffer -> view<4xi32, #encoding.layout.strided<strides=[3]>>
+  %read, %slot = channel.acquire %records : channel<tile<4xi32>> -> (read<tile<4xi32>>, view<4xi32>)
+  // ERROR@+1: XDNA/051 {requirement="a contiguous open innermost DMA axis for the AIE2 shim word-dimension encoding"}
+  %put = kernel.async.copy %slot to %target {cache_scope = workgroup, cache_temporal = regular, direction = workgroup_to_global} : view<4xi32> to view<4xi32, #encoding.layout.strided<strides=[3]>> -> kernel.async.token
+  %group = kernel.async.group %put : kernel.async.token -> kernel.async.group
+  kernel.async.wait %group {newer_groups = 0} : kernel.async.group
+  channel.release %read : read<tile<4xi32>>
+  func.return
+}
+
+pipeline.def @open_stride_drainer() run(%records: channel<tile<4xi32>>, %output: buffer) {
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+    func.call @open_stride_drain(%records, %output) : (channel<tile<4xi32>>, buffer)
+  }
+}
+
+pipeline.def<kernel> public @open_stride() run(%output_arg: buffer) {
+  %output = buffer.assume.alignment %output_arg {minimum_alignment = 4} : buffer
+  %memory = pipeline.memory<workgroup>[0, 2] : pool
+  %origin = index.constant 0 : offset
+  %bytes = index.constant 16 : offset
+  %capacity = index.constant 1 : index
+  %storage = buffer.alloca<workgroup> pool(%memory) align(4) %bytes : buffer
+  %slots = buffer.view %storage[%origin] : buffer -> view<1x4xi32>
+  %records = channel.bind<fifo> %slots, %capacity : view<1x4xi32>, index -> channel<tile<4xi32>>
+  pipeline.compose @open_stride_drainer(%records, %output) : (channel<tile<4xi32>>, buffer)
+}

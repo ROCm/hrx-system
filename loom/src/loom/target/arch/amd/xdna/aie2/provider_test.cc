@@ -28,7 +28,7 @@ TEST(Aie2ProviderTest, SelectsNamedPhoenixProfileFromProviderEnvironment) {
   EXPECT_NE(loom_aie2_target_provider.target_fact_type, nullptr);
   EXPECT_NE(loom_aie2_target_provider.register_context, nullptr);
   EXPECT_NE(loom_aie2_target_provider.materialize_definition, nullptr);
-  EXPECT_EQ(loom_aie2_target_provider.low_verify_provider_list.count, 1u);
+  EXPECT_EQ(loom_aie2_target_provider.low_verify_provider_list.count, 2u);
   EXPECT_EQ(loom_aie2_target_provider.low_verify_provider_list.values[0],
             &loom_aie2_low_verify_provider);
   EXPECT_NE(loom_aie2_target_provider.initialize_low_lower_policy_registry,
@@ -87,12 +87,15 @@ TEST(Aie2ProviderTest, RegistersOwnedLowDescriptorSet) {
             nullptr);
   loom_target_low_descriptor_registry_t target_registry = {};
   loom_aie2_low_descriptor_registry_initialize(&target_registry);
-  EXPECT_EQ(target_registry.descriptor_set_provider_count, 1u);
+  EXPECT_EQ(target_registry.descriptor_set_provider_count, 2u);
   const loom_low_descriptor_set_t* descriptor_set =
       loom_low_descriptor_registry_lookup(&target_registry.registry,
                                           IREE_SV("amd.xdna.aie2.core"));
   ASSERT_NE(descriptor_set, nullptr);
   EXPECT_EQ(descriptor_set, loom_aie2_core_descriptor_set());
+  EXPECT_NE(loom_low_descriptor_registry_lookup(&target_registry.registry,
+                                                IREE_SV("amd.xdna.aie2.array")),
+            nullptr);
   EXPECT_EQ(loom_aie2_low_structural_schedule_models().count, 0u);
 }
 

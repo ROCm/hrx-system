@@ -144,6 +144,28 @@ iree_py_test(
 )
 
 iree_py_library(
+    name = "array_descriptors",
+    srcs = ["array_descriptors.py"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":package_init",
+        "//loom/py/loom/target:low_descriptors",
+    ],
+)
+
+iree_py_test(
+    name = "array_descriptors_test",
+    size = "small",
+    srcs = [
+        "array_descriptors_test.py",
+        "//loom/py/loom/tools:pytest_style_runner.py",
+    ],
+    args = ["loom.target.arch.amd.xdna.aie2.array_descriptors_test"],
+    main = "pytest_style_runner.py",
+    deps = [":array_descriptors"],
+)
+
+iree_py_library(
     name = "core_contract",
     srcs = ["core_contract.py"],
     visibility = ["//loom/py/loom/gen/target/arch/amd/xdna:__subpackages__"],

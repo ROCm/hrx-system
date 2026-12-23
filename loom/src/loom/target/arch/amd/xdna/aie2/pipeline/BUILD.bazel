@@ -1,0 +1,66 @@
+# Copyright 2026 The IREE Authors
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions.
+# See https://llvm.org/LICENSE.txt for license information.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+load("//loom/build_tools/bazel:build_defs.bzl", "loom_cc_library")
+
+package(
+    default_visibility = ["//visibility:private"],
+    features = ["layering_check"],
+    licenses = ["notice"],
+)
+
+loom_cc_library(
+    name = "pipeline",
+    srcs = [
+        "pass.c",
+        "pipeline.c",
+    ],
+    hdrs = [
+        "pass.h",
+        "pipeline.h",
+    ],
+    visibility = ["//loom/src/loom/target/arch/amd/xdna/aie2:implementation"],
+    deps = [
+        "//loom/src/loom/analysis:channel_completion",
+        "//loom/src/loom/analysis:channel_plan",
+        "//loom/src/loom/analysis:movement",
+        "//loom/src/loom/analysis:source_storage_packing",
+        "//loom/src/loom/analysis:storage_geometry",
+        "//loom/src/loom/analysis:view_regions",
+        "//loom/src/loom/codegen/low:builder",
+        "//loom/src/loom/codegen/low:descriptors",
+        "//loom/src/loom/error:parameter",
+        "//loom/src/loom/ir",
+        "//loom/src/loom/ops:type_registry",
+        "//loom/src/loom/ops/buffer",
+        "//loom/src/loom/ops/channel",
+        "//loom/src/loom/ops/func",
+        "//loom/src/loom/ops/index",
+        "//loom/src/loom/ops/kernel",
+        "//loom/src/loom/ops/low",
+        "//loom/src/loom/ops/pipeline",
+        "//loom/src/loom/ops/scalar",
+        "//loom/src/loom/pass:builder",
+        "//loom/src/loom/pass:registry",
+        "//loom/src/loom/pass:types",
+        "//loom/src/loom/target:function_version",
+        "//loom/src/loom/target:provider",
+        "//loom/src/loom/target/arch/amd/xdna:error_defs",
+        "//loom/src/loom/target/arch/amd/xdna/aie2:array_descriptors",
+        "//loom/src/loom/target/arch/amd/xdna/aie2:facts",
+        "//loom/src/loom/target/arch/amd/xdna/aie2/descriptors:core",
+        "//loom/src/loom/target/arch/amd/xdna/array:abi_layout",
+        "//loom/src/loom/target/arch/amd/xdna/array:binding",
+        "//loom/src/loom/target/arch/amd/xdna/array:facts",
+        "//loom/src/loom/target/arch/amd/xdna/array:invocation",
+        "//loom/src/loom/target/arch/amd/xdna/array:kernel_realization",
+        "//loom/src/loom/target/arch/amd/xdna/array:worker",
+        "//loom/src/loom/transforms/pipeline:realization",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal",
+        "//runtime/src/iree/base/internal:arena",
+    ],
+)

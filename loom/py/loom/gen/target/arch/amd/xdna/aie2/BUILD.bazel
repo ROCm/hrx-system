@@ -33,6 +33,21 @@ iree_py_binary(
 )
 
 iree_py_binary(
+    name = "array_tables",
+    srcs = [
+        "__init__.py",
+        "array_tables.py",
+    ],
+    main = "array_tables.py",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//loom/py/loom/gen/support",
+        "//loom/py/loom/gen/target/low:low_descriptors",
+        "//loom/py/loom/target/arch/amd/xdna/aie2:array_descriptors",
+    ],
+)
+
+iree_py_binary(
     name = "core_contract",
     main_module = "loom.gen.target.contracts.contract_table_family",
     visibility = ["//loom/src/loom/target/arch/amd/xdna/aie2:__pkg__"],
