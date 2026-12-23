@@ -12,7 +12,8 @@ from loom.target.arch.amd.xdna.aie2.core_contract import (
 )
 from loom.target.arch.amd.xdna.aie2.core_descriptors import AIE2_CORE_DESCRIPTOR_SET
 from loom.target.contract_fragments import resolve_contract_fragment
-from loom.target.contracts import compile_contract_fragment
+from loom.target.contracts import DescriptorRule, compile_contract_fragment
+from loom.target.contracts.compile import CompiledDescriptorRule
 
 
 def test_fragment_owns_aie2_core_representation() -> None:
@@ -20,7 +21,7 @@ def test_fragment_owns_aie2_core_representation() -> None:
     assert fragment.name == "amd.xdna.aie2.core"
     assert fragment.descriptor_set is AIE2_CORE_DESCRIPTOR_SET
     assert fragment.public_header == "loom/target/arch/amd/xdna/aie2/core_contract.h"
-    assert fragment.cases == ()
+    assert len(fragment.cases) > 0
     assert set(AIE2_CORE_CONTRACT_DIALECT_OPS) == {
         "buffer",
         "global",
@@ -33,11 +34,17 @@ def test_fragment_owns_aie2_core_representation() -> None:
     registration = resolve_contract_fragment("amd.xdna.aie2.core")
     assert registration.load() is fragment
     assert registration.load_dialect_ops() is AIE2_CORE_CONTRACT_DIALECT_OPS
+    descriptor_rule_rows = {
+        index: CompiledDescriptorRule(index)
+        for index, case in enumerate(fragment.cases)
+        if isinstance(case, DescriptorRule)
+    }
+    lower_rule_indices = {index: index for index in range(len(fragment.cases))}
     compiled = compile_contract_fragment(
         fragment,
         dialect_ops=AIE2_CORE_CONTRACT_DIALECT_OPS,
-        descriptor_rule_rows={},
-        lower_rule_indices={},
+        descriptor_rule_rows=descriptor_rule_rows,
+        lower_rule_indices=lower_rule_indices,
     )
     assert compiled.name == "amd.xdna.aie2.core"
-    assert compiled.cases == ()
+    assert len(compiled.cases) == len(fragment.cases)

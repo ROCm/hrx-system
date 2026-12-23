@@ -149,6 +149,7 @@ iree_py_library(
     visibility = ["//loom/py/loom/gen/target/arch/amd/xdna:__subpackages__"],
     deps = [
         ":descriptors",
+        "//loom/py/loom:core",
         "//loom/py/loom/dialect/buffer",
         "//loom/py/loom/dialect/globals",
         "//loom/py/loom/dialect/index",
@@ -156,6 +157,9 @@ iree_py_library(
         "//loom/py/loom/dialect/scf",
         "//loom/py/loom/dialect/vector",
         "//loom/py/loom/dialect/view",
+        "//loom/py/loom/target/arch/amd/xdna/aie:arithmetic",
+        "//loom/py/loom/target/arch/amd/xdna/aie:memory",
+        "//loom/py/loom/target/arch/amd/xdna/aie:word_casts",
         "//loom/py/loom/target/contracts",
     ],
 )

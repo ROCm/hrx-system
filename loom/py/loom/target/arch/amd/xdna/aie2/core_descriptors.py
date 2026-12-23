@@ -1081,6 +1081,13 @@ _STACK_TRANSFER_DEFINITIONS = (
         None,
         "amd.xdna.aie2.acc256",
     ),
+    (
+        "amd.xdna.aie2.memory.store.i32.imm",
+        "st.memory.i32.imm",
+        "amd.xdna.aie2.st.dms.sts.idx.imm",
+        None,
+        "amd.xdna.aie2.er",
+    ),
 )
 
 
@@ -1104,6 +1111,7 @@ def _stack_transfer_descriptors(base_by_key: dict[str, Descriptor]) -> list[Desc
                 ),
             )
             if operand.role is role
+            and (role is OperandRole.RESULT or operand.field_name == "mSclSt")
             else operand
             for operand in base.operands
         )

@@ -411,6 +411,7 @@ loom_check_test_suite(
     srcs = [
         "core_admission.loom-test",
         "lowering.loom-test",
+        "source_low.loom-test",
         "target_record.loom-test",
     ],
     target_compatible_with = loom_config_compatible_with([
