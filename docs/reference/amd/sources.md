@@ -47,13 +47,18 @@ specific definition, builder, caller, or resource owner that supports a claim.
 | [Windows driver model guides][windows-guides] | `2d03b8b58143ec94b2ae56e2ddc11ec64133fb2c` | Monitored-fence mapping and wait ownership, native GPU-fence enablement, storage and notification ordering. |
 | [XDNA driver][xdna] | `8dfda66f67a84aecf26cf68336efc9e4cc1756c3` | Array contexts, firmware command envelopes, native completion, power management, and diagnostic access. |
 | [XDNA AIE4 native queues][xdna-aie4] | `e6ae67ce22fabf8d9977036755ac3e20f15af307` | Kernel/user queue ownership, doorbell publication, command waits, and software resource retirement. |
+| [XDNA driver Phoenix/NPU1 model][xdna-aie2] | `cf4d4a4078fc179c585b11baeb2fc028a28e5be3` | Phoenix/NPU1 feature and register metadata, firmware/ERT non-ELF command-list transport, mailbox behavior, and shim DMA rings. |
 | [AI Engine driver][aie] | `2855a032366e3d19dab893e7c263b14bb920cd64` | Register descriptions, timers, event counters, stream switches, DMA, and trace configuration. |
 | [AI Engine configuration and code generation][aie-codegen] | `3be6b59c8d89b9b82cf3289f4097dfdcd1a43edf` | Array configuration, CERT controller emission, loading of already compiled core ELF sections, and AIE4 application-reset sequences. |
-| [AI Engine register database][aie-regdb] | `3faba137f02db4dd3f64331e3a74a9b5584df8b7` | Register metadata pinned by the configuration library; distinct from compute instruction encodings and native access permission. |
+| [AI Engine register database][aie-regdb] | `3faba137f02db4dd3f64331e3a74a9b5584df8b7` | Register metadata pinned by the configuration library; distinct from compute instruction encodings and native access permission. Cross-check only: no license file was observed in this snapshot, so AIE2 target rows do not ingest or copy its contents. |
 | [LLVM-AIE][llvm-aie] | `92ac8eebf63aef08ef055b0a309cba7dbf4a8a64` | Compute subtargets, core ISA and scheduling tables, assembly, disassembly, and core ELF relocations. |
+| [LLVM-AIE AIE2 backend][llvm-aie-aie2] | `a4c2bbf4fdaff89a184e392cc5132ce492a3235c` | AIE2 instruction forms, register classes, scheduling itineraries, and BinaryOutput machine-encoding fixtures used to own the AIE2 target tables. |
 | [AIE API][aie-api] | `4b0abcc41499082de953a112d0ab4a389ee303b3` | Typed compute-tile operations and their lowering to architecture-specific intrinsics. |
 | [AI Engine binary utilities][aiebu] | `e82e28cbb237dcfd6c3029d85dc604515367ee24` | AIE2 transaction encoding, AIE2PS and AIE4 controller assembly, task-wait ownership, and ELF platform identities. |
+| [AIEBU Phoenix transaction reference][aiebu-aie2] | `9382370a70716254270aa02acc48cd2413f3542e` | AIE2/AIE2P/AIE4 control-code preprocessing and legacy transaction/PDI conventions cross-checked during Phoenix bring-up. |
+| [AIE-RT Phoenix helpers][aie-rt-aie2] | `9d399e9f7535c6fff5c8ee2f6696a8ee1d4c00d3` | MIT-licensed AIE2 register/DMA/transaction helper sequences and Phoenix core oracle cross-checks. |
 | [MLIR-AIE][mlir-aie] | `c69fb4c8f2fb853d5ca62d19f829796d3ae4ba34` | Array register data, trace-flow construction, and trace decoding. |
+| [MLIR-AIE Phoenix/NPU1 model][mlir-aie-aie2] | `2218e863a762bef0359576eb582428036e805914` | NPU1 physical-column geometry, legacy transaction encoding, DMA descriptor layout, and core load/start oracle sequencing. |
 | [MLIR-AIE and IRON dataflow][mlir-aie-dataflow] | `41fa359ea1f66f7e5c572f8d0cc8c7646262adf5` | Object FIFOs, task ownership, descriptor allocation, DMA lowering, and stream routes. |
 | [MLIR-AIE AIE4 target and configuration][mlir-aie-aie4] | `0b57a9b5050108637e3e94e7b239968707ae26ab` | Tile address windows, core memory affinity, configuration loads, partition reset, and replay on cooperative resume. |
 | [XRT runtime][xrt] | `ecad6cf22171ffec754fdd36afc2ae200af5c3a6` | Buffer synchronization delegation, ZYNQ/ZOCL GMIO channel completion, and managed external-buffer task ownership. |
@@ -168,13 +173,18 @@ executes. The corresponding chapter identifies those boundaries.
 [d3d12-sync]: https://learn.microsoft.com/en-us/windows/win32/direct3d12/user-mode-heap-synchronization
 [xdna]: https://github.com/amd/xdna-driver/tree/8dfda66f67a84aecf26cf68336efc9e4cc1756c3
 [xdna-aie4]: https://github.com/amd/xdna-driver/tree/e6ae67ce22fabf8d9977036755ac3e20f15af307
+[xdna-aie2]: https://github.com/amd/xdna-driver/tree/cf4d4a4078fc179c585b11baeb2fc028a28e5be3
 [aie]: https://github.com/Xilinx/aie-codegen/tree/2855a032366e3d19dab893e7c263b14bb920cd64
 [aie-codegen]: https://github.com/Xilinx/aie-codegen/tree/3be6b59c8d89b9b82cf3289f4097dfdcd1a43edf
 [aie-regdb]: https://github.com/Xilinx/aie-regdb/tree/3faba137f02db4dd3f64331e3a74a9b5584df8b7
 [llvm-aie]: https://github.com/Xilinx/llvm-aie/tree/92ac8eebf63aef08ef055b0a309cba7dbf4a8a64
+[llvm-aie-aie2]: https://github.com/Xilinx/llvm-aie/tree/a4c2bbf4fdaff89a184e392cc5132ce492a3235c
 [aie-api]: https://github.com/Xilinx/aie_api/tree/4b0abcc41499082de953a112d0ab4a389ee303b3
 [aiebu]: https://github.com/Xilinx/aiebu/tree/e82e28cbb237dcfd6c3029d85dc604515367ee24
+[aiebu-aie2]: https://github.com/Xilinx/aiebu/tree/9382370a70716254270aa02acc48cd2413f3542e
+[aie-rt-aie2]: https://github.com/Xilinx/aie-rt/tree/9d399e9f7535c6fff5c8ee2f6696a8ee1d4c00d3
 [mlir-aie]: https://github.com/Xilinx/mlir-aie/tree/c69fb4c8f2fb853d5ca62d19f829796d3ae4ba34
+[mlir-aie-aie2]: https://github.com/Xilinx/mlir-aie/tree/2218e863a762bef0359576eb582428036e805914
 [mlir-aie-dataflow]: https://github.com/Xilinx/mlir-aie/tree/41fa359ea1f66f7e5c572f8d0cc8c7646262adf5
 [mlir-aie-aie4]: https://github.com/Xilinx/mlir-aie/tree/0b57a9b5050108637e3e94e7b239968707ae26ab
 [xrt]: https://github.com/Xilinx/XRT/tree/ecad6cf22171ffec754fdd36afc2ae200af5c3a6

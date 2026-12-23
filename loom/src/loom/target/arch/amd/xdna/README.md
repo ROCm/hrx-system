@@ -95,6 +95,65 @@ The controller disconnects each group's outputs after its transfers drain.
 Later groups reuse enabled inputs and configure only their own outputs.
 Control and trace ports and switches outside the placement are untouched.
 
+## AIE2 / Phoenix transaction target
+
+The `aie2/` package targets Phoenix/NPU1 (`amd.xdna.phoenix.1502_00`). It is a
+separate target package on the shared `aie/`, `array/`, and `device/` substrate,
+not a parameterized AIE2P backend. Its product is the non-ELF transaction
+format described in `docs/reference/amd/xdna/aie2-transaction.md`, not the
+`.xdna` ELF format used by AIE2P and AIE4.
+
+Selectors are `amd.xdna.aie2:<device or profile>` or
+`amd.xdna.aie2:amd.xdna.phoenix.1502_00:<columns>x6`.
+
+| Component | Responsibility |
+| --- | --- |
+| `aie2/profile.{h,c}`, `aie2/records/` | Phoenix profile, target records, and `xdna_transaction` artifact identity. |
+| `aie2/ops/`, `aie2/descriptors/`, `aie2/encoding/`, `aie2/machine/` | AIE2 source dialect, Low descriptors, encoding tables, physical registers, and schedule data. |
+| `aie2/emit/leaf_compile.{h,c}` | Core Low scheduling, allocation, spills, stack frames, and native bundle encoding. |
+| `aie2/emit/product.{h,c}` | Core program assembly and transaction product emission (commands/chains, bindings, relocations, invocations). |
+| `aie2/array/plan.{h,c}` | NPU1 array planning: placement, locks, storage windows, DMA endpoints/descriptors, routes, completion. |
+| `aie2/pipeline/` | `aie2-realize-kernel` and `aie2-lower-pipeline` provider passes. |
+| `aie2/emit/artifact.{h,c}` | `xdna_transaction` artifact backend (one array entry per artifact in the initial emitter). |
+
+Current supported scope includes scalar integer/index/control/memory lowering,
+documented vector arithmetic/bitwise/splat forms, stated F32/BF16 math policy,
+core leaf emission, compute-tile SRAM with hardware locks, static shim/compute
+DMA descriptors and stream routes, serial completion groups, and transaction
+product loading/relocation. AIE2P-only ISA/FIFO/BFP/FP8/2048-bit/ELF/PDI/preempt
+features are explicitly excluded and diagnosed. Deferred work: scalar
+div/rem/i64/narrow-dynamic-memory/hardware-loop completeness, multi-piece spills
+and nested helper/direct-call closure, and multi-entry transaction product
+artifacts.
+
+Build and test the target:
+
+```sh
+python3 dev.py --tool-root /path/to/tool-root bazel test \
+  //loom/src/loom/target/arch/amd/xdna/aie2/... \
+  //loom/src/loom/target/arch/amd/xdna/array/... \
+  --config=loom-sdk --test_output=errors
+python3 dev.py --tool-root /path/to/tool-root bazel test \
+  //loom/src/loom/target/arch/amd/xdna/aie2/... \
+  --config=loom-sdk --nocache_test_results --jobs=1
+```
+
+The native `aie2:e2e_test` compiles authored Low kernels to transaction products,
+validates them through the runtime schema and HAL image loader, and attempts
+guarded Phoenix dispatch/readback with deterministic host oracles; it skips
+cleanly when a Phoenix context is unavailable. Hardware tests on a shared
+machine must run serially bounded (avoid concurrent submissions while the device
+is recovering from a TDR/SMU failure).
+
+Provenance: AIE2 data is owned by Python source rows under
+`loom/py/loom/target/arch/amd/xdna/aie2`, `array/npu1.py`, and
+`device/phoenix.py`; checked-in C headers own structs and invariants. Update
+these Python rows and regenerate through their Bazel generators rather than
+editing generated `.inl`/`.c` output. Pinned reference revisions and update
+rules live in `docs/reference/amd/sources.md` and
+`docs/reference/amd/xdna/aie2-transaction.md`; `aie-regdb` remains a
+cross-check only (no observed license file).
+
 ## AIE2P compilation path
 
 ```text

@@ -57,6 +57,35 @@ workers fit in one column. If the planner runs out of DMA queues, it
 reports the tile, direction, demand, and local capacity. A wider
 partition can provide additional shims.
 
+### Phoenix / AIE2 transaction targets
+
+Phoenix (`amd.xdna.phoenix.1502_00`) compiles to a non-ELF transaction product
+with format 0.1 and device generation 3. Its canonical artifact format is
+`xdna_transaction` (the `xdna` ELF emitter remains for AIE2P and AIE4). Select
+the exact offline partition and let the target derive the device profile:
+
+```sh
+loom-compile single.loom \
+  --target=amd.xdna.aie2:amd.xdna.phoenix.1502_00:1x6 \
+  --output=single.xdna_transaction
+```
+
+The initial AIE2 target covers scalar integer/index/control/local-memory and
+documented vector operations, core leaf emission, compute-tile SRAM with
+hardware locks, static external shim/compute DMA descriptors, stream-switch
+routes, and transaction load/binding/relocation execution. AIE2P-only FIFO,
+BFP, FP8, 2048-bit accumulator, NPU2 geometry, and ELF/PDI/preemption features
+are diagnosed as unsupported rather than borrowed. Channel fanout/copy,
+non-adjacent memory windows without a legal route, and some scalar/emission
+completeness features remain deferred; the
+[AIE2 transaction reference](https://github.com/ROCm/hrx-system/blob/main/docs/reference/amd/xdna/aie2-transaction.md)
+lists the supported subset and known limitations.
+
+Builds include the target with the ordinary `--config=loom-sdk` configuration.
+Compiler and schema/loader tests run without hardware; guarded Phoenix tests
+skip cleanly when the device context is unavailable. Run Phoenix hardware CTS
+serially, one target at a time with bounded timeouts.
+
 For AIE4, the controller target always specifies the partition size.
 
 | Partition | Compiler target | HAL device |
