@@ -41,6 +41,14 @@ iree_status_t iree_hal_amd_xdna_executable_lookup(
 iree_host_size_t iree_hal_amd_xdna_function_binding_count(
     const iree_hal_amd_xdna_function_t* function);
 
+// Returns true when the function belongs to an AIE2 transaction product.
+bool iree_hal_amd_xdna_function_is_aie2_transaction(
+    const iree_hal_amd_xdna_function_t* function);
+
+// Returns the maximum commands in one prepared invocation chain.
+uint32_t iree_hal_amd_xdna_function_maximum_command_count(
+    const iree_hal_amd_xdna_function_t* function);
+
 // Immutable native controller set shared by every invocation of the function.
 uint32_t iree_hal_amd_xdna_function_controller_mask(
     const iree_hal_amd_xdna_function_t* function);
@@ -113,6 +121,18 @@ typedef struct iree_hal_amd_xdna_invocation_info_t {
 
 // Returns immutable attribution without reflection lookup or allocation.
 iree_hal_amd_xdna_invocation_info_t iree_hal_amd_xdna_invocation_info(
+    const iree_hal_amd_xdna_invocation_t* invocation);
+
+// Returns true when the invocation has a PDI-managed entry form.
+bool iree_hal_amd_xdna_invocation_has_pdi_entry(
+    const iree_hal_amd_xdna_invocation_t* invocation);
+
+// Returns the number of ordered native commands in this prepared invocation.
+uint32_t iree_hal_amd_xdna_invocation_command_count(
+    const iree_hal_amd_xdna_invocation_t* invocation);
+
+// Borrows the invocation's contiguous command descriptors until release.
+const amdf_xdna_kernel_command_t* iree_hal_amd_xdna_invocation_commands(
     const iree_hal_amd_xdna_invocation_t* invocation);
 
 // Identifies which of the invocation's two prepared forms was submitted.

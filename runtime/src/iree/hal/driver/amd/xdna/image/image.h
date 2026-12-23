@@ -12,6 +12,7 @@
 #include "iree/base/byte_sequence.h"
 #include "iree/hal/driver/amd/xdna/image/tables.h"
 #include "iree/hal/driver/amd/xdna/image/target.h"
+#include "iree/schemas/xdna_transaction.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -34,6 +35,16 @@ void iree_hal_amd_xdna_image_free(iree_hal_amd_xdna_image_t* image);
 
 // Borrows validated tables for the lifetime of the image.
 const iree_hal_amd_xdna_image_tables_t* iree_hal_amd_xdna_image_tables(
+    const iree_hal_amd_xdna_image_t* image);
+
+// Returns true when the image is an AIE2 transaction product rather than a
+// native ELF image.
+bool iree_hal_amd_xdna_image_is_aie2_transaction(
+    const iree_hal_amd_xdna_image_t* image);
+
+// Borrows the validated AIE2 transaction product view, or NULL for an ELF
+// image. The view remains valid for the image lifetime.
+const iree_xdna_transaction_image_t* iree_hal_amd_xdna_image_aie2_transaction(
     const iree_hal_amd_xdna_image_t* image);
 
 // Loads the initialized ranges of an admitted allocation into caller-owned

@@ -411,8 +411,10 @@ static void iree_hal_amd_xdna_publisher_execute(
                           iree_memory_order_acquire)) {
     uint32_t command_count = 1;
     amdf_xdna_kernel_command_t* commands = &operation->native.command;
-    iree_hal_amd_xdna_invocation_t** invocations =
-        &operation->native.invocation;
+    iree_hal_amd_xdna_invocation_t* const* invocations =
+        (iree_hal_amd_xdna_invocation_t* const*)&operation->native.invocation;
+    iree_hal_amd_xdna_invocation_t*
+        dispatch_invocations[IREE_XDNA_TRANSACTION_MAX_CHAIN_COMMANDS] = {0};
     if (operation->kind == IREE_HAL_AMD_XDNA_OPERATION_EXECUTE) {
       operation->native.publication.status =
           iree_hal_amd_xdna_execution_prepare_batch(
@@ -420,7 +422,8 @@ static void iree_hal_amd_xdna_publisher_execute(
                                         operation->native.publication.count);
       command_count = operation->execution->batch.count;
       commands = operation->execution->batch.commands;
-      invocations = operation->execution->batch.invocations;
+      invocations = (iree_hal_amd_xdna_invocation_t* const*)
+                        operation->execution->batch.invocations;
     } else if (!operation->native.invocation) {
       operation->native.publication.status = iree_hal_amd_xdna_function_prepare(
           operation->dispatch.function, operation->dispatch.bindings,
@@ -430,10 +433,52 @@ static void iree_hal_amd_xdna_publisher_execute(
       break;
     }
     bool needs_pdi_entry = queue->needs_pdi_entry;
-    operation->native.publication.status =
-        iree_hal_amd_xdna_invocations_prepare_entry(command_count, invocations,
-                                                    commands, &needs_pdi_entry);
-    if (!iree_status_is_ok(operation->native.publication.status)) {
+    if (operation->kind == IREE_HAL_AMD_XDNA_OPERATION_DISPATCH &&
+        !iree_hal_amd_xdna_invocation_has_pdi_entry(
+            operation->native.invocation)) {
+      iree_hal_amd_xdna_invocation_t* invocation = operation->native.invocation;
+      command_count = iree_hal_amd_xdna_invocation_command_count(invocation);
+      commands =
+          (amdf_xdna_kernel_command_t*)iree_hal_amd_xdna_invocation_commands(
+              invocation);
+      if (command_count == 0 ||
+          command_count > IREE_XDNA_TRANSACTION_MAX_CHAIN_COMMANDS) {
+        operation->native.publication.status = iree_make_status(
+            IREE_STATUS_FAILED_PRECONDITION,
+            "AIE2 invocation chain has an invalid command count");
+        break;
+      }
+      for (uint32_t i = 0; i < command_count; ++i) {
+        dispatch_invocations[i] = invocation;
+      }
+      invocations =
+          (iree_hal_amd_xdna_invocation_t* const*)dispatch_invocations;
+      // A direct program configures the array outside firmware PDI tracking.
+      needs_pdi_entry = true;
+    } else {
+      operation->native.publication.status =
+          iree_hal_amd_xdna_invocations_prepare_entry(
+              command_count, invocations, commands, &needs_pdi_entry);
+      if (!iree_status_is_ok(operation->native.publication.status)) {
+        break;
+      }
+    }
+    if (command_count > queue->maximum_command_count ||
+        command_count > operation->native.publication.capacity) {
+      operation->native.publication.status = iree_make_status(
+          IREE_STATUS_OUT_OF_RANGE,
+          "XDNA invocation requires %u commands; queue admits at most %u",
+          command_count, queue->maximum_command_count);
+      break;
+    }
+    if (command_count > operation->native.publication.capacity -
+                            operation->native.publication.count) {
+      operation->native.publication.had_pending =
+          operation->native.publication.count ||
+          iree_atomic_load(&queue->pending.visible_count,
+                           iree_memory_order_acquire) > 0;
+      operation->native.publication.result =
+          IREE_HAL_AMD_XDNA_PUBLICATION_RESULT_RETRY;
       break;
     }
     if (operation->profile) {
@@ -475,14 +520,21 @@ static void iree_hal_amd_xdna_publisher_execute(
           operation, command_count, invocations, commands);
     }
     // Each invocation retains its own immutable instruction range, while one
-    // checked native point retires the complete accepted array.
+    // checked native point retires the complete accepted array. A multi-command
+    // AIE2 chain shares one invocation lease owned by its first pending row.
     for (uint32_t i = 0; i < command_count; ++i) {
       const uint32_t index = (operation->native.publication.start +
                               operation->native.publication.count + i) %
                              queue->pending.capacity;
+      iree_hal_amd_xdna_invocation_t* pending_invocation = NULL;
+      if (operation->kind == IREE_HAL_AMD_XDNA_OPERATION_EXECUTE) {
+        pending_invocation = invocations[i];
+      } else if (i == 0) {
+        pending_invocation = operation->native.invocation;
+      }
       queue->pending.entries[index] = (iree_hal_amd_xdna_pending_t){
           .operation = operation,
-          .invocation = invocations[i],
+          .invocation = pending_invocation,
           .submission = submission,
       };
     }

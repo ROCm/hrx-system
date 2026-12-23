@@ -6,9 +6,11 @@
 
 #include "iree/hal/driver/amd/xdna/image/image.h"
 
+#include <cstring>
 #include <functional>
 #include <vector>
 
+#include "iree/hal/driver/amd/xdna/image/testing/aie2_transaction_fixture.h"
 #include "iree/hal/driver/amd/xdna/image/testing/image_fixture.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
@@ -17,7 +19,9 @@ namespace {
 
 using iree::Status;
 using iree::StatusCode;
+using iree::hal::amd::xdna::testing::BuildAie2NoOpTransactionProduct;
 using iree::hal::amd::xdna::testing::ImageFixture;
+using iree::hal::amd::xdna::testing::MakeAie2ImageTarget;
 using iree::hal::amd::xdna::testing::MakeImageTarget;
 using iree::hal::amd::xdna::testing::MakeOwnedByteSequence;
 
@@ -76,6 +80,50 @@ TEST(ImageTest, AdmitsAie2TransactionProfile) {
   IREE_ASSERT_OK(Admit(fixture.Build(), target));
   IREE_EXPECT_STATUS_IS(StatusCode::kFailedPrecondition,
                         Admit(fixture.Build(), MakeImageTarget()));
+}
+
+TEST(ImageTest, AdmitsAie2TransactionProductAndBridgesTables) {
+  const std::vector<uint8_t> bytes = BuildAie2NoOpTransactionProduct(4, 5, 12);
+  auto source = MakeOwnedByteSequence(bytes);
+  const auto target = MakeAie2ImageTarget(4);
+  iree_hal_amd_xdna_image_t* image = nullptr;
+  IREE_ASSERT_OK(iree_hal_amd_xdna_image_allocate(
+      source.get(), &target, iree_allocator_system(), &image));
+  source.reset();
+  EXPECT_TRUE(iree_hal_amd_xdna_image_is_aie2_transaction(image));
+  const iree_xdna_transaction_image_t* product =
+      iree_hal_amd_xdna_image_aie2_transaction(image);
+  ASSERT_NE(product, nullptr);
+  EXPECT_EQ(product->payload_length, 64u);
+  const auto* tables = iree_hal_amd_xdna_image_tables(image);
+  ASSERT_EQ(tables->header.entry_count, 1u);
+  EXPECT_EQ(tables->header.native_encoding,
+            IREE_XDNA_ELF_NATIVE_TRANSACTION_0_1);
+  EXPECT_EQ(tables->header.target_generation, IREE_XDNA_TARGET_GENERATION_AIE2);
+  EXPECT_EQ(tables->allocations[0].domain,
+            IREE_XDNA_ELF_ALLOCATION_DOMAIN_COMMAND);
+  EXPECT_EQ(tables->loads[0].file_size, 64u);
+  EXPECT_EQ(tables->loads[0].source_offset,
+            static_cast<uint32_t>(product->payload - product->storage));
+  const auto entry = iree_hal_amd_xdna_image_tables_entry(tables, 0);
+  EXPECT_TRUE(iree_string_view_equal(
+      iree_hal_amd_xdna_image_tables_entry_name(tables, &entry),
+      IREE_SV("main")));
+  uint32_t ordinal = UINT32_MAX;
+  IREE_EXPECT_OK(
+      iree_hal_amd_xdna_image_find_entry(image, IREE_SV("main"), &ordinal));
+  EXPECT_EQ(ordinal, 0u);
+  std::vector<uint8_t> loaded(64, 0);
+  IREE_ASSERT_OK(
+      iree_hal_amd_xdna_image_load_allocation(image, 0, loaded.data()));
+  EXPECT_EQ(std::memcmp(loaded.data(), product->payload, 64), 0);
+  iree_hal_amd_xdna_image_free(image);
+}
+
+TEST(ImageTest, RejectsAie2TransactionProductOnWrongTarget) {
+  const std::vector<uint8_t> bytes = BuildAie2NoOpTransactionProduct(4, 5, 12);
+  IREE_EXPECT_STATUS_IS(StatusCode::kFailedPrecondition,
+                        Admit(bytes, MakeImageTarget()));
 }
 
 TEST(ImageTest, Aie2TargetMatchesPhoenixProfileAndGeometry) {

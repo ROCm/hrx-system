@@ -541,6 +541,14 @@ static iree_status_t iree_hal_amd_xdna_execution_prepare_dispatch(
                                                 execution->bindings,
                                                 out_invocation, out_command);
   }
+  if (iree_status_is_ok(status) &&
+      iree_hal_amd_xdna_invocation_command_count(*out_invocation) != 1) {
+    iree_hal_amd_xdna_invocation_release(*out_invocation);
+    *out_invocation = NULL;
+    status = iree_make_status(
+        IREE_STATUS_UNIMPLEMENTED,
+        "recorded XDNA execution does not support multi-command AIE2 chains");
+  }
   return status;
 }
 

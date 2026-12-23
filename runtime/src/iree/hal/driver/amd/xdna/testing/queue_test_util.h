@@ -563,6 +563,8 @@ struct NativeProvider {
     *out_submission = submission_ordinal * self->point_stride;
     self->last_accepted_submission.store(*out_submission,
                                          std::memory_order_release);
+    self->last_command_count.store(info->command_count,
+                                   std::memory_order_release);
     self->submission_count.fetch_add(1, std::memory_order_release);
     self->HoldSubmission(SubmissionGate::kBeforeReturn);
     return AMDF_STATUS_OK;
@@ -840,6 +842,8 @@ struct NativeProvider {
   std::atomic<size_t> live_memories{0};
   // Number of native submissions fully accepted by the controlled provider.
   std::atomic<uint64_t> submission_count{0};
+  // Command count in the most recently accepted native array.
+  std::atomic<uint32_t> last_command_count{0};
   // Number of native submission attempts used to assign opaque points.
   std::atomic<uint64_t> submission_attempt_count{0};
   // Exact attempt on which the provider returns one transient API BUSY result.
@@ -905,7 +909,7 @@ class QueueHarness {
   }
 
   void Initialize(iree_allocator_t allocator = iree_allocator_system(),
-                  uint16_t controller_columns = 0) {
+                  uint16_t controller_columns = 0, uint16_t aie2_columns = 0) {
     host_allocator = allocator;
     auto options = iree_async_proactor_pool_options_default();
     options.runner = {};  // This test owns the polling thread.
@@ -932,6 +936,17 @@ class QueueHarness {
       context->device_info.instruction.format = {
           AMDF_XDNA_BINARY_FORMAT_CONTROLLER,
           AMDF_XDNA_CONTROLLER_FORMAT_VERSION_1};
+    } else if (aie2_columns) {
+      context->target = iree_hal_amd_xdna_image_target_aie2(aie2_columns, 6);
+      context->target.instruction_alignment = 32u * 1024u;
+      context->target.instruction_granularity = 4;
+      context->device_info.instruction.format = {
+          AMDF_XDNA_BINARY_FORMAT_TRANSACTION,
+          AMDF_XDNA_TRANSACTION_FORMAT_VERSION_0_1};
+      context->device_info.array.column_count = 5;
+      context->device_info.array.row_count = 6;
+      context->endpoint_info.architecture = AMDF_XDNA_ARCHITECTURE_AIE2;
+      std::strcpy(context->endpoint_info.target_id, "amd.xdna.phoenix.1502_00");
     } else {
       context->target = iree::hal::amd::xdna::testing::MakeImageTarget();
       context->device_info.instruction.format = {
@@ -1075,11 +1090,9 @@ class QueueHarness {
     EXPECT_EQ(native.live_memories, expected_live_memories);
   }
 
-  void LoadExecutable(
-      const iree::hal::amd::xdna::testing::ImageFixture& fixture,
-      iree_hal_executable_t** out_executable,
-      iree_hal_executable_function_t* out_function) {
-    auto bytes = fixture.Build();
+  void LoadExecutableBytes(const std::vector<uint8_t>& bytes,
+                           iree_hal_executable_t** out_executable,
+                           iree_hal_executable_function_t* out_function) {
     const auto* targets =
         iree_hal_device_spec_executables(iree_hal_device_spec(device));
     iree_hal_executable_load_params_t params;
@@ -1091,6 +1104,13 @@ class QueueHarness {
         out_executable));
     IREE_ASSERT_OK(iree_hal_executable_lookup_function_by_name(
         *out_executable, IREE_SV("main"), out_function));
+  }
+
+  void LoadExecutable(
+      const iree::hal::amd::xdna::testing::ImageFixture& fixture,
+      iree_hal_executable_t** out_executable,
+      iree_hal_executable_function_t* out_function) {
+    LoadExecutableBytes(fixture.Build(), out_executable, out_function);
   }
 
   void MakeBuffer(iree_hal_memory_access_t allowed_access,

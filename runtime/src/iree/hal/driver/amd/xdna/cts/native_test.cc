@@ -13,6 +13,7 @@
 #include "iree/hal/cts/util/test_base.h"
 #include "iree/hal/driver/amd/registration/driver_module.h"
 #include "iree/hal/driver/amd/xdna/cts/native_test_base.h"
+#include "iree/hal/driver/amd/xdna/image/testing/aie2_transaction_fixture.h"
 #include "iree/hal/driver/amd/xdna/queue.h"
 #include "iree/hal/slab_pool.h"
 #include "iree/io/file_contents.h"
@@ -97,6 +98,9 @@ TEST_F(AmdDriverNativeTest, RejectsMalformedDevicePaths) {
 }
 
 TEST_F(XdnaNativeTest, ConsumerBeforeProducerCapturesArguments) {
+  if (!SupportsAie2pExecutables()) {
+    GTEST_SKIP() << "requires an AIE2P executable target";
+  }
   ASSERT_NO_FATAL_FAILURE(LoadMultiply());
   iree_hal_buffer_t *lhs_buffer = nullptr, *rhs_buffer = nullptr,
                     *output = nullptr;
@@ -150,7 +154,121 @@ TEST_F(XdnaNativeTest, ConsumerBeforeProducerCapturesArguments) {
   CheckOutput(output, expected_lhs, expected_rhs);
 }
 
+TEST_F(XdnaNativeTest, Aie2TransactionProductExecutesShimDmaLoopback) {
+  const std::string target_key(target_->target_key.data,
+                               target_->target_key.size);
+  if (target_key.find("amd.xdna.phoenix.") == std::string::npos) {
+    GTEST_SKIP() << "requires a Phoenix/AIE2 executable target, got "
+                 << target_key;
+  }
+  const std::vector<uint8_t> bytes =
+      iree::hal::amd::xdna::testing::BuildAie2DmaLoopbackTransactionProduct(
+          /*column_count=*/1, /*header_column_count=*/5);
+  iree_hal_executable_t* executable = nullptr;
+  iree_hal_executable_load_params_t params;
+  iree_hal_executable_load_params_initialize(&params);
+  params.executable_data =
+      iree_make_const_byte_span(bytes.data(), bytes.size());
+  IREE_ASSERT_OK(iree_hal_executable_load(iree_hal_queue_family(queue_),
+                                          target_, &params, &executable));
+  iree_hal_executable_function_t function =
+      iree_hal_executable_function_invalid();
+  IREE_ASSERT_OK(iree_hal_executable_lookup_function_by_name(
+      executable, IREE_SV("main"), &function));
+
+  constexpr size_t kBufferBytes = 512;
+  constexpr size_t kDataOffset = 128;
+  constexpr size_t kDataBytes = 64;
+  iree_hal_buffer_t* destination = nullptr;
+  iree_hal_buffer_t* source = nullptr;
+  ASSERT_NO_FATAL_FAILURE(MakeBuffer(kBufferBytes, &destination));
+  ASSERT_NO_FATAL_FAILURE(MakeBuffer(kBufferBytes, &source));
+  std::vector<uint8_t> source_bytes(kBufferBytes, 0xA5);
+  std::vector<uint8_t> destination_bytes(kBufferBytes, 0x5A);
+  for (size_t i = 0; i < kDataBytes; ++i) {
+    source_bytes[kDataOffset + i] = static_cast<uint8_t>(0x15 + i * 7u);
+  }
+  IREE_ASSERT_OK(iree_hal_buffer_map_write(source, 0, source_bytes.data(),
+                                           source_bytes.size()));
+  IREE_ASSERT_OK(iree_hal_buffer_map_write(
+      destination, 0, destination_bytes.data(), destination_bytes.size()));
+
+  iree_hal_semaphore_t* progress = nullptr;
+  ASSERT_NO_FATAL_FAILURE(MakeSemaphore(&progress));
+  iree_hal_transfer_operation_t uploads[2] = {};
+  iree_hal_transfer_region_t upload_regions[2] = {};
+  for (size_t i = 0; i < 2; ++i) {
+    uploads[i].type = IREE_HAL_TRANSFER_OPERATION_TYPE_UPDATE;
+    uploads[i].update.source_buffer =
+        i == 0 ? destination_bytes.data() : source_bytes.data();
+    uploads[i].update.target_buffer = i == 0 ? destination : source;
+    upload_regions[i] = {
+        .row_length = kBufferBytes,
+        .row_count = 1,
+        .slice_count = 1,
+    };
+    uploads[i].update.region = &upload_regions[i];
+  }
+  uint64_t uploaded = 1, dispatched = 2, downloaded = 3;
+  IREE_ASSERT_OK(iree_hal_queue_transfer(queue_, {}, {1, &progress, &uploaded},
+                                         IREE_ARRAYSIZE(uploads), uploads,
+                                         /*barriers=*/nullptr));
+  const iree_hal_buffer_ref_t bindings[] = {
+      iree_hal_make_buffer_ref(destination, 0, kBufferBytes),
+      iree_hal_make_buffer_ref(source, 0, kBufferBytes),
+  };
+  IREE_ASSERT_OK(iree_hal_queue_dispatch(
+      queue_, {1, &progress, &uploaded}, {1, &progress, &dispatched},
+      executable, function, iree_hal_make_static_dispatch_config(1, 1, 1), {},
+      {IREE_ARRAYSIZE(bindings), bindings}, /*barriers=*/nullptr,
+      IREE_HAL_DISPATCH_FLAG_NONE));
+  iree_hal_executable_release(executable);
+  std::vector<uint8_t> actual(kBufferBytes, 0);
+  IREE_ASSERT_OK(iree_hal_queue_download_linear(
+      queue_, {1, &progress, &dispatched}, {1, &progress, &downloaded},
+      destination, 0, actual.data(), actual.size(), /*barriers=*/nullptr));
+  IREE_ASSERT_OK(iree_hal_semaphore_wait(progress, downloaded,
+                                         iree_make_timeout_ms(10000),
+                                         IREE_ASYNC_WAIT_FLAG_NONE));
+  for (size_t i = 0; i < kDataOffset; ++i) {
+    EXPECT_EQ(actual[i], 0x5A) << "leading guard byte " << i;
+  }
+  for (size_t i = 0; i < kDataBytes; ++i) {
+    EXPECT_EQ(actual[kDataOffset + i], source_bytes[kDataOffset + i])
+        << "copied byte " << i;
+  }
+  for (size_t i = kDataOffset + kDataBytes; i < kBufferBytes; ++i) {
+    EXPECT_EQ(actual[i], 0x5A) << "trailing guard byte " << i;
+  }
+}
+
+TEST_F(XdnaNativeTest, Aie2TransactionProductRejectsMismatchedGeometry) {
+  const std::string target_key(target_->target_key.data,
+                               target_->target_key.size);
+  if (target_key.find("amd.xdna.phoenix.") == std::string::npos) {
+    GTEST_SKIP() << "requires a Phoenix/AIE2 executable target, got "
+                 << target_key;
+  }
+  // The default Phoenix device admits one logical column; this product
+  // requires four.
+  const std::vector<uint8_t> bytes =
+      iree::hal::amd::xdna::testing::BuildAie2NoOpTransactionProduct(4, 5, 1);
+  iree_hal_executable_load_params_t params;
+  iree_hal_executable_load_params_initialize(&params);
+  params.executable_data =
+      iree_make_const_byte_span(bytes.data(), bytes.size());
+  iree_hal_executable_t* executable = nullptr;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_FAILED_PRECONDITION,
+      iree_hal_executable_load(iree_hal_queue_family(queue_), target_, &params,
+                               &executable));
+  EXPECT_EQ(executable, nullptr);
+}
+
 TEST_F(XdnaNativeTest, ReplacesDeviceMappingsOverRetainedBacking) {
+  if (!SupportsAie2pExecutables()) {
+    GTEST_SKIP() << "requires an AIE2P executable target";
+  }
   using iree::hal::cts::Ref;
   auto pool_status = CreateMemoryPool(
       IREE_HAL_BUFFER_USAGE_STORAGE, IREE_HAL_MEMORY_ACCESS_ALL, nullptr,
@@ -265,6 +383,9 @@ TEST_F(XdnaNativeTest, ReplacesDeviceMappingsOverRetainedBacking) {
 }
 
 TEST_F(XdnaNativeTest, RecordedHostAndNativePhasesReplayWithIndirectBindings) {
+  if (!SupportsAie2pExecutables()) {
+    GTEST_SKIP() << "requires an AIE2P executable target";
+  }
   ASSERT_NO_FATAL_FAILURE(LoadMultiply());
   ASSERT_NO_FATAL_FAILURE(LoadAdd());
   std::array<std::array<iree_hal_buffer_t*, 5>, 2> buffers = {};
@@ -370,6 +491,9 @@ TEST_F(XdnaNativeTest, RecordedHostAndNativePhasesReplayWithIndirectBindings) {
 }
 
 TEST_F(XdnaNativeTest, RecordedArraysPreserveDependenciesAcrossPendingWindows) {
+  if (!SupportsAie2pExecutables()) {
+    GTEST_SKIP() << "requires an AIE2P executable target";
+  }
   ASSERT_NO_FATAL_FAILURE(LoadMultiply());
   ASSERT_NO_FATAL_FAILURE(LoadAdd());
   // Exceeds both native array and pending-ring capacity. The final arithmetic
@@ -463,6 +587,9 @@ class XdnaFirstWriterTest
 };
 
 TEST_P(XdnaFirstWriterTest, NativeConstructionPreparesFirstDeviceWrite) {
+  if (!SupportsAie2pExecutables()) {
+    GTEST_SKIP() << "requires an AIE2P executable target";
+  }
   ASSERT_NO_FATAL_FAILURE(LoadMultiply());
   const iree_hal_pool_import_class_t import_class = {
       .storage_class = {IREE_HAL_EXTERNAL_STORAGE_TYPE_HOST_POINTER, {0, 0}},
@@ -589,6 +716,9 @@ class XdnaNativeSlabTest
       public ::testing::WithParamInterface<iree_hal_external_storage_type_t> {};
 
 TEST_P(XdnaNativeSlabTest, ExecutesThroughPreparedBindings) {
+  if (!SupportsAie2pExecutables()) {
+    GTEST_SKIP() << "requires an AIE2P executable target";
+  }
   const iree_hal_external_storage_class_t storage_class = {GetParam(), {0, 0}};
   const bool exported = GetParam() != IREE_HAL_EXTERNAL_STORAGE_TYPE_NONE;
   iree_hal_slab_pool_options_t options;
@@ -1009,6 +1139,9 @@ TEST_F(XdnaNativeTest, FiniteFileGroupsCaptureAndRetireTheirLivePrefix) {
 }
 
 TEST_F(XdnaNativeTest, FilesRoundTripThroughDeferredDeviceOnlyBuffers) {
+  if (!SupportsAie2pExecutables()) {
+    GTEST_SKIP() << "requires an AIE2P executable target";
+  }
   IREE_ASSERT_OK(CreateMemoryPool(
       IREE_HAL_BUFFER_USAGE_TRANSFER | IREE_HAL_BUFFER_USAGE_STORAGE,
       IREE_HAL_MEMORY_ACCESS_NONE));
@@ -1227,6 +1360,9 @@ TEST_F(XdnaNativeTest, TruncatedFileFailsItsConsumerAndRetiresIo) {
 }
 
 TEST_F(XdnaNativeTest, RebindsExecutableAfterCheckedRetirement) {
+  if (!SupportsAie2pExecutables()) {
+    GTEST_SKIP() << "requires an AIE2P executable target";
+  }
   ASSERT_NO_FATAL_FAILURE(LoadMultiply());
   iree_hal_semaphore_t* done = nullptr;
   ASSERT_NO_FATAL_FAILURE(MakeSemaphore(&done));
@@ -1262,6 +1398,9 @@ TEST_F(XdnaNativeTest, RebindsExecutableAfterCheckedRetirement) {
 }
 
 TEST_F(XdnaNativeTest, ReusesIndependentBindingsAcrossPendingBatches) {
+  if (!SupportsAie2pExecutables()) {
+    GTEST_SKIP() << "requires an AIE2P executable target";
+  }
   ASSERT_NO_FATAL_FAILURE(LoadMultiply());
   struct Invocation {
     // Distinct logical input/output storage for each independent invocation.
@@ -1312,6 +1451,9 @@ TEST_F(XdnaNativeTest, ReusesIndependentBindingsAcrossPendingBatches) {
 }
 
 TEST_F(XdnaNativeTest, AlternatesExecutablesAcrossAcceptedChains) {
+  if (!SupportsAie2pExecutables()) {
+    GTEST_SKIP() << "requires an AIE2P executable target";
+  }
   ASSERT_NO_FATAL_FAILURE(LoadMultiply());
   ASSERT_NO_FATAL_FAILURE(LoadAdd());
   iree_hal_buffer_t *lhs_buffer = nullptr, *rhs_buffer = nullptr,

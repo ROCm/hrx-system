@@ -74,6 +74,10 @@ struct iree_hal_amd_xdna_invocation_t {
   } prepared_bindings;
   // Independent invocation establishing tile state on every submission.
   amdf_xdna_kernel_command_t command;
+  // Ordered native command chain for this invocation.
+  amdf_xdna_kernel_command_t* commands;
+  // Number of commands in |commands|.
+  uint32_t command_count;
   // Optional owned command copy with fixed timer instructions, allocated cold.
   iree_hal_amd_xdna_invocation_measurement_t* measurement;
   // Alternate entry prepared at construction only for a PDI-managed function.
@@ -98,6 +102,14 @@ struct iree_hal_amd_xdna_function_t {
   // First invocation establishing tile state, including optional timer
   // boundaries.
   iree_xdna_elf_invocation_record_t invocation;
+  // True when this function belongs to an AIE2 transaction product.
+  bool is_aie2_transaction;
+  // First product command row used by establishing invocation zero.
+  uint32_t aie2_command_offset;
+  // Number of product command rows in establishing invocation zero.
+  uint32_t aie2_command_count;
+  // Maximum commands in one prepared invocation chain.
+  uint32_t max_invocation_command_count;
   // True when the controller loads configuration from a relocated PDI address.
   bool loads_pdi;
   // Cold sharing and publication plan, with one row per allocation use.
@@ -326,6 +338,48 @@ static iree_status_t iree_hal_amd_xdna_executable_allocate_dma_storage(
   return iree_ok_status();
 }
 
+static iree_status_t iree_hal_amd_xdna_aie2_prepare_commands(
+    iree_hal_amd_xdna_invocation_t* invocation) {
+  iree_hal_amd_xdna_function_t* function = invocation->function;
+  const iree_xdna_transaction_image_t* product =
+      iree_hal_amd_xdna_image_aie2_transaction(function->image);
+  if (product == NULL || function->aie2_command_count == 0 ||
+      function->aie2_command_count > function->max_invocation_command_count) {
+    return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                            "AIE2 function has no establishing command chain");
+  }
+  for (uint32_t i = 0; i < function->aie2_command_count; ++i) {
+    const iree_xdna_transaction_command_record_t command =
+        iree_xdna_transaction_image_command(product,
+                                            function->aie2_command_offset + i);
+    if (command.allocation_use >= function->record.allocation_use_count) {
+      return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                              "AIE2 command %u has an invalid allocation use",
+                              i);
+    }
+    const iree_hal_amd_xdna_executable_storage_t* backing =
+        &invocation->storage[command.allocation_use];
+    if (backing->memory == NULL || backing->mapping.data == NULL ||
+        command.byte_offset > backing->mapping.data_length ||
+        command.byte_length >
+            backing->mapping.data_length - command.byte_offset) {
+      return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                              "AIE2 command %u exceeds its backing allocation",
+                              i);
+    }
+    invocation->commands[i] = (amdf_xdna_kernel_command_t){
+        .memory = backing->memory,
+        .access_ordinal = backing->access_ordinal,
+        .controller_mask = 0,
+        .byte_offset = backing->memory_byte_offset + command.byte_offset,
+        .byte_length = command.byte_length,
+    };
+  }
+  invocation->command_count = function->aie2_command_count;
+  invocation->command = invocation->commands[0];
+  return iree_ok_status();
+}
+
 // Creates storage only when the observed in-flight working set grows. Shared
 // views are already published and loading never writes them, even while another
 // invocation is reading them on the device.
@@ -336,7 +390,8 @@ static iree_status_t iree_hal_amd_xdna_invocation_allocate(
   *out_invocation = NULL;
   const uint32_t count = function->record.allocation_use_count;
   iree_host_size_t size = 0, allocations_offset = 0, storage_offset = 0;
-  iree_host_size_t binding_addresses_offset = 0, pdi_entry_offset = 0;
+  iree_host_size_t binding_addresses_offset = 0, commands_offset = 0;
+  iree_host_size_t pdi_entry_offset = 0;
   IREE_RETURN_AND_END_ZONE_IF_ERROR(
       z0,
       IREE_STRUCT_LAYOUT(
@@ -352,6 +407,10 @@ static iree_status_t iree_hal_amd_xdna_invocation_allocate(
           IREE_STRUCT_FIELD_ALIGNED(function->record.binding_count, uint64_t,
                                     iree_alignof(uint64_t),
                                     &binding_addresses_offset),
+          IREE_STRUCT_FIELD_ALIGNED(function->max_invocation_command_count,
+                                    amdf_xdna_kernel_command_t,
+                                    iree_alignof(amdf_xdna_kernel_command_t),
+                                    &commands_offset),
           IREE_STRUCT_FIELD_ALIGNED(
               function->loads_pdi, iree_hal_amd_xdna_pdi_entry_t,
               iree_alignof(iree_hal_amd_xdna_pdi_entry_t), &pdi_entry_offset)));
@@ -366,6 +425,9 @@ static iree_status_t iree_hal_amd_xdna_invocation_allocate(
   invocation->storage =
       (iree_hal_amd_xdna_executable_storage_t*)((uint8_t*)invocation +
                                                 storage_offset);
+  invocation->commands =
+      (amdf_xdna_kernel_command_t*)((uint8_t*)invocation + commands_offset);
+  invocation->command_count = 0;
   invocation->prepared_bindings.device_addresses =
       (uint64_t*)((uint8_t*)invocation + binding_addresses_offset);
   invocation->prepared_bindings.valid = false;
@@ -422,10 +484,16 @@ static iree_status_t iree_hal_amd_xdna_invocation_allocate(
           "host_mapping_cache_control(load)");
     }
   }
-  if (iree_status_is_ok(status)) {
+  if (iree_status_is_ok(status) && function->is_aie2_transaction) {
+    status = iree_hal_amd_xdna_aie2_prepare_commands(invocation);
+  } else if (iree_status_is_ok(status)) {
     status = iree_hal_amd_xdna_executable_storage_query_invocation(
         function->image, function->ordinal, count, invocation->storage,
-        &invocation->command);
+        &invocation->commands[0]);
+    if (iree_status_is_ok(status)) {
+      invocation->command = invocation->commands[0];
+      invocation->command_count = 1;
+    }
   }
   if (iree_status_is_ok(status) && invocation->pdi_entry) {
     status = iree_hal_amd_xdna_invocation_initialize_pdi_entry(invocation);
@@ -455,6 +523,41 @@ static iree_status_t iree_hal_amd_xdna_function_initialize(
   function->record = iree_hal_amd_xdna_image_tables_entry(tables, ordinal);
   function->invocation = iree_hal_amd_xdna_image_tables_invocation(
       tables, function->record.first_invocation);
+  function->is_aie2_transaction =
+      iree_hal_amd_xdna_image_is_aie2_transaction(executable->image);
+  function->max_invocation_command_count = 1;
+  if (function->is_aie2_transaction) {
+    const iree_xdna_transaction_image_t* product =
+        iree_hal_amd_xdna_image_aie2_transaction(executable->image);
+    if (product == NULL) {
+      return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                              "AIE2 transaction image view is missing");
+    }
+    const iree_xdna_transaction_entry_record_t product_entry =
+        iree_xdna_transaction_image_entry(product, ordinal);
+    if (product_entry.command_count == 0 ||
+        product_entry.invocation_count == 0) {
+      return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                              "AIE2 entry has no commands or invocations");
+    }
+    const iree_xdna_transaction_invocation_record_t invocation =
+        iree_xdna_transaction_image_invocation(product,
+                                               product_entry.first_invocation);
+    const uint64_t command_end = (uint64_t)product_entry.first_command +
+                                 invocation.first_command +
+                                 invocation.command_count;
+    if (invocation.command_count == 0 ||
+        invocation.command_count > IREE_XDNA_TRANSACTION_MAX_CHAIN_COMMANDS ||
+        command_end > product->header.command_count) {
+      return iree_make_status(
+          IREE_STATUS_FAILED_PRECONDITION,
+          "AIE2 establishing invocation chain is outside the product limits");
+    }
+    function->aie2_command_offset =
+        product_entry.first_command + invocation.first_command;
+    function->aie2_command_count = invocation.command_count;
+    function->max_invocation_command_count = invocation.command_count;
+  }
   if (function->record.binding_count > UINT16_MAX) {
     return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
                             "XDNA entry exceeds HAL binding count limit");
@@ -670,6 +773,31 @@ static iree_status_t iree_hal_amd_xdna_executable_capture_binding(
 iree_host_size_t iree_hal_amd_xdna_function_binding_count(
     const iree_hal_amd_xdna_function_t* function) {
   return function->record.binding_count;
+}
+
+bool iree_hal_amd_xdna_function_is_aie2_transaction(
+    const iree_hal_amd_xdna_function_t* function) {
+  return function->is_aie2_transaction;
+}
+
+uint32_t iree_hal_amd_xdna_function_maximum_command_count(
+    const iree_hal_amd_xdna_function_t* function) {
+  return function->max_invocation_command_count;
+}
+
+bool iree_hal_amd_xdna_invocation_has_pdi_entry(
+    const iree_hal_amd_xdna_invocation_t* invocation) {
+  return invocation->pdi_entry != NULL;
+}
+
+uint32_t iree_hal_amd_xdna_invocation_command_count(
+    const iree_hal_amd_xdna_invocation_t* invocation) {
+  return invocation->command_count;
+}
+
+const amdf_xdna_kernel_command_t* iree_hal_amd_xdna_invocation_commands(
+    const iree_hal_amd_xdna_invocation_t* invocation) {
+  return invocation->commands;
 }
 
 uint32_t iree_hal_amd_xdna_function_controller_mask(

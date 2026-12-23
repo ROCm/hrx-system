@@ -60,6 +60,7 @@ iree_runtime_cc_test(
         "//runtime/src/iree/hal/cts/util:test_base",
         "//runtime/src/iree/hal/driver/amd/registration",
         "//runtime/src/iree/hal/driver/amd/xdna:queue",
+        "//runtime/src/iree/hal/driver/amd/xdna/image/testing:aie2_transaction_fixture",
         "//runtime/src/iree/hal/driver/amd/xdna/image/testdata:arithmetic",
         "//runtime/src/iree/hal/driver/amd/xdna/image/testdata/aie:full_elf_42",
         "//runtime/src/iree/hal/driver/amd/xdna/image/testdata/aie:vector_scalar_add",
