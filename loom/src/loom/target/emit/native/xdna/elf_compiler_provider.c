@@ -132,9 +132,10 @@ static const loom_xdna_target_profile_t* loom_xdna_lookup_profile(
   }
 #endif  // LOOM_XDNA_HAVE_AIE4
 #if LOOM_XDNA_HAVE_AIE2P
-  if (const loom_xdna_target_profile_t* profile =
-          loom_aie2p_lookup_profile(key)) {
-    return profile;
+  const loom_xdna_target_profile_t* aie2p_profile =
+      loom_aie2p_lookup_profile(key);
+  if (aie2p_profile != NULL) {
+    return aie2p_profile;
   }
 #endif  // LOOM_XDNA_HAVE_AIE2P
 #if LOOM_XDNA_HAVE_AIE2
