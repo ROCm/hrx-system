@@ -345,6 +345,37 @@ TEST(LoomcXdnaIreeHalTargetTest, ForcedProfilePreservesExactPair) {
   ExpectSucceededResult(result_ptr.get());
 }
 
+TEST(LoomcXdnaIreeHalTargetTest, SelectsPhoenixTransactionTarget) {
+  const iree_string_view_t kTargetKey = IREE_SV("amd.xdna.phoenix.1502_00:1x6");
+  const TestTarget targets[] = {
+      {kTargetKey, 1, IREE_HAL_EXECUTABLE_TARGET_KIND_EXACT},
+  };
+  DeviceSpecPtr device_spec;
+  IREE_ASSERT_OK(
+      CreateXdnaDeviceSpec(targets, IREE_ARRAYSIZE(targets), &device_spec));
+  FakeHalDevice device = {};
+  InitializeFakeDevice(device_spec.get(), &device);
+  TargetEnvironmentPtr target_environment = CreateXdnaTargetEnvironment();
+  loomc_target_profile_t* requested_profile = nullptr;
+  LOOMC_ASSERT_OK(loomc_target_profile_create_xdna(
+      target_environment.get(),
+      loomc_make_string_view(kTargetKey.data, kTargetKey.size),
+      loomc_allocator_system(), &requested_profile));
+  TargetProfilePtr requested_profile_ptr(requested_profile);
+  loomc_result_t* result = nullptr;
+  const iree_hal_executable_target_t* executable_target = nullptr;
+  TargetProfilePtr selected_profile = SelectTargetFromHal(
+      target_environment.get(), &device, /*physical_device_affinity=*/1,
+      requested_profile_ptr.get(), &result, &executable_target);
+  ResultPtr result_ptr(result);
+
+  EXPECT_EQ(selected_profile.get(), requested_profile_ptr.get());
+  ASSERT_NE(executable_target, nullptr);
+  EXPECT_TRUE(
+      iree_string_view_equal(executable_target->target_key, kTargetKey));
+  ExpectSucceededResult(result_ptr.get());
+}
+
 TEST(LoomcXdnaIreeHalTargetTest, ProviderMissLetsRouterReportUnsupported) {
   DeviceSpecPtr device_spec;
   IREE_ASSERT_OK(

@@ -46,10 +46,13 @@ typedef struct loom_xdna_artifact_backend_t {
   iree_host_size_t contract_count;
   // Canonical deployment constraint, or NULL for a generic entry.
   const loom_xdna_deployment_t* (*deployment)(const loom_target_facts_t* facts);
-  // Builds one ELF, borrowing the invocation and its indexed workers.
+  // Builds one artifact, borrowing the invocation and its indexed workers.
   iree_status_t (*compile)(const loom_target_emit_request_t* request,
                            loom_xdna_sources_t* sources, bool* out_emitted,
                            iree_byte_sequence_t** out_contents);
+  // Target-neutral artifact format of the emitted contents; zero denotes the
+  // historical ELF format used by AIE2P/AIE4 backends.
+  loom_target_artifact_format_t artifact_format;
 } loom_xdna_artifact_backend_t;
 
 // Resolves entries and their owning backend in the same pass over the module.

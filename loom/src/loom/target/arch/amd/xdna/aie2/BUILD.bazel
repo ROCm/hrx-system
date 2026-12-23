@@ -5,6 +5,10 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 load(
+    "//build_tools/bazel:test_resources.bzl",
+    "GPU_DEVICE_RESOURCE_GROUP",
+)
+load(
     "//loom/build_tools/bazel:build_defs.bzl",
     "loom_cc_library",
     "loom_cc_test",
@@ -60,7 +64,10 @@ loom_cc_library(
     name = "facts",
     srcs = ["facts.c"],
     hdrs = ["facts.h"],
-    visibility = ["//loom/src/loom/target/arch/amd/xdna/aie2:__subpackages__"],
+    visibility = [
+        "//loom/src/loom/target/arch/amd/xdna/aie2:__subpackages__",
+        "//loom/src/loom/target/emit/native/xdna:__pkg__",
+    ],
     deps = [
         "//loom/src/loom/target:facts",
         "//loom/src/loom/target:facts_builder",
@@ -313,6 +320,31 @@ loom_cc_library(
     ],
 )
 
+loom_cc_library(
+    name = "artifact",
+    srcs = ["emit/artifact.c"],
+    hdrs = ["emit/artifact.h"],
+    visibility = [
+        "//loom/src/loom/target/arch/amd/xdna/aie2:implementation",
+        "//loom/src/loom/target/emit/native/xdna:__pkg__",
+    ],
+    deps = [
+        ":array_descriptors",
+        ":facts",
+        ":product",
+        ":profile",
+        "//loom/src/loom/error:parameter",
+        "//loom/src/loom/target:profile",
+        "//loom/src/loom/target/arch/amd/xdna:error_defs",
+        "//loom/src/loom/target/arch/amd/xdna/aie2/array:plan",
+        "//loom/src/loom/target/arch/amd/xdna/aie2/records:target_records",
+        "//loom/src/loom/target/arch/amd/xdna/array:artifact",
+        "//loom/src/loom/target/reporting:report",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/io:stream",
+    ],
+)
+
 loom_cc_test(
     name = "product_test",
     srcs = ["emit/product_test.cc"],
@@ -490,6 +522,43 @@ loom_cc_test(
         "//loom/src/loom/target/arch/amd/xdna/aie2/encoding",
         "//loom/src/loom/target/arch/amd/xdna/aie2/machine",
         "//runtime/src/iree/base/internal:arena",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
+loom_cc_test(
+    name = "e2e_test",
+    srcs = ["e2e_test.cc"],
+    resource_group = GPU_DEVICE_RESOURCE_GROUP,
+    tags = ["iree-run-requirement=libamdf.resource.xdna"],
+    target_compatible_with = loom_config_compatible_with([
+        "//loom/config/execute:xdna_hal",
+    ]),
+    deps = [
+        ":artifact",
+        ":product",
+        ":provider",
+        "//loom/src/loom/codegen/low:text_asm",
+        "//loom/src/loom/format/text:parser",
+        "//loom/src/loom/ir",
+        "//loom/src/loom/ops:op_registry",
+        "//loom/src/loom/target:low_descriptor_registry",
+        "//loom/src/loom/target/arch/amd/xdna/aie2/descriptors:registry",
+        "//loom/src/loom/target/arch/amd/xdna/aie2/ops",
+        "//loom/src/loom/target/arch/amd/xdna/array:artifact",
+        "//loom/src/loom/target/emit/native/xdna:elf_compiler_provider",
+        "//loom/src/loom/target/reporting:report",
+        "//loom/src/loom/testing:diagnostic_matchers",
+        "//runtime/src/iree/async",
+        "//runtime/src/iree/async/util:proactor_pool",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal:arena",
+        "//runtime/src/iree/hal",
+        "//runtime/src/iree/hal/driver/amd/registration",
+        "//runtime/src/iree/hal/driver/amd/xdna/image",
+        "//runtime/src/iree/hal/driver/amd/xdna/image:target",
+        "//runtime/src/iree/schemas:xdna_transaction",
         "//runtime/src/iree/testing:gtest",
         "//runtime/src/iree/testing:gtest_main",
     ],
