@@ -76,6 +76,43 @@ def test_generated_tables_are_deterministic_and_scoped_to_aie2(tmp_path: Path) -
     assert "static const uint16_t kLoomAie2RegisterEncodingValues[]" in machine
 
 
+def test_generated_descriptors_and_register_tables_are_deterministic(tmp_path: Path) -> None:
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    for directory in (first, second):
+        assert (
+            encoding_tables.main(
+                [
+                    "--descriptor-header-output",
+                    str(directory / "core_descriptors.h"),
+                    "--descriptor-source-output",
+                    str(directory / "core_descriptors.c"),
+                    "--register-output",
+                    str(directory / "register_tables.inl"),
+                ]
+            )
+            == 0
+        )
+    for filename in ("core_descriptors.h", "core_descriptors.c", "register_tables.inl"):
+        assert (first / filename).read_bytes() == (second / filename).read_bytes()
+        assert (first / filename).stat().st_size > 0
+    header = (first / "core_descriptors.h").read_text()
+    source = (first / "core_descriptors.c").read_text()
+    register = (first / "register_tables.inl").read_text()
+    assert "loom_aie2_core_descriptor_set" in header
+    assert "AIE2_CORE_DESCRIPTOR_REF_ADD" in header
+    assert "AIE2_CORE_DESCRIPTOR_REF_VMOV_MV_W_BANK_DST_MQQM_SRC_EWL" in header
+    assert "kAie2CoreDescriptors" in source
+    assert "amd.xdna.aie2.add" in source
+    assert "amd.xdna.aie2p" not in header
+    assert "amd.xdna.aie2p" not in source
+    assert "kRegisterPartAtomicUnitMasks" in register
+    assert "kSplitRegisterEncodings" in register
+    assert len(register.splitlines()) > 10
+
+
 def test_generated_tables_cover_pinned_aie2_fixtures() -> None:
     assert len(CORE_ENCODING_TABLE.instructions) == 608
     assert len(CORE_ENCODING_TABLE.bundle_formats) == 78

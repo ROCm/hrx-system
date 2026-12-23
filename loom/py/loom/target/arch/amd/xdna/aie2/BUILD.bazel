@@ -68,6 +68,37 @@ iree_py_library(
     ],
 )
 
+iree_py_library(
+    name = "descriptors",
+    srcs = ["core_descriptors.py"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":encoding_data",
+        ":machine_data",
+        ":schedule_data",
+        "//loom/py/loom/target:low_descriptors",
+        "//loom/py/loom/target/arch/amd/xdna/aie:descriptor",
+        "//loom/py/loom/target/arch/amd/xdna/aie:machine",
+        "//loom/py/loom/target/arch/amd/xdna/aie:schedule",
+    ],
+)
+
+iree_py_test(
+    name = "descriptors_test",
+    size = "small",
+    srcs = [
+        "core_descriptors_test.py",
+        "//loom/py/loom/tools:pytest_style_runner.py",
+    ],
+    args = ["loom.target.arch.amd.xdna.aie2.core_descriptors_test"],
+    main = "pytest_style_runner.py",
+    deps = [
+        ":descriptors",
+        ":machine_data",
+        "//loom/py/loom/target/arch/amd/xdna/aie:encoding",
+    ],
+)
+
 iree_py_test(
     name = "machine_test",
     size = "small",

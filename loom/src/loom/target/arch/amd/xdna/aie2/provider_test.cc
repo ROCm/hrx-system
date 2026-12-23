@@ -8,7 +8,10 @@
 
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
+#include "loom/target/arch/amd/xdna/aie2/descriptors/core_descriptors.h"
+#include "loom/target/arch/amd/xdna/aie2/descriptors/low_registry.h"
 #include "loom/target/arch/amd/xdna/aie2/facts.h"
+#include "loom/target/arch/amd/xdna/aie2/ir_provider.h"
 #include "loom/target/arch/amd/xdna/aie2/profile.h"
 #include "loom/target/arch/amd/xdna/aie2/records/target_records.h"
 #include "loom/target/selection.h"
@@ -58,6 +61,22 @@ TEST(Aie2ProviderTest, SelectsNamedPhoenixProfileFromProviderEnvironment) {
                 &environment, &loom_aie2_target_fact_type),
             &loom_aie2_target_provider);
   loom_target_environment_deinitialize(&environment);
+}
+
+TEST(Aie2ProviderTest, RegistersOwnedLowDescriptorSet) {
+  EXPECT_NE(loom_aie2_target_provider.initialize_low_descriptor_registry,
+            nullptr);
+  EXPECT_NE(loom_aie2_ir_target_provider.initialize_low_descriptor_registry,
+            nullptr);
+  loom_target_low_descriptor_registry_t target_registry = {};
+  loom_aie2_low_descriptor_registry_initialize(&target_registry);
+  EXPECT_EQ(target_registry.descriptor_set_provider_count, 1u);
+  const loom_low_descriptor_set_t* descriptor_set =
+      loom_low_descriptor_registry_lookup(&target_registry.registry,
+                                          IREE_SV("amd.xdna.aie2.core"));
+  ASSERT_NE(descriptor_set, nullptr);
+  EXPECT_EQ(descriptor_set, loom_aie2_core_descriptor_set());
+  EXPECT_EQ(loom_aie2_low_structural_schedule_models().count, 0u);
 }
 
 TEST(Aie2ProviderTest, RejectsUnknownSelectorAndMissingFamily) {

@@ -6,6 +6,7 @@
 
 #include "loom/target/arch/amd/xdna/aie2/provider.h"
 
+#include "loom/target/arch/amd/xdna/aie2/descriptors/low_registry.h"
 #include "loom/target/arch/amd/xdna/aie2/facts.h"
 #include "loom/target/arch/amd/xdna/aie2/ops/registry.h"
 #include "loom/target/arch/amd/xdna/aie2/ops/target.h"
@@ -15,6 +16,8 @@ const loom_target_provider_t loom_aie2_target_provider = {
     .profile_type = &loom_aie2_target_profile_type,
     .materialize_definition = loom_aie2_target_materialize_definition,
     .register_context = loom_aie2_register_context,
+    .initialize_low_descriptor_registry =
+        loom_aie2_low_descriptor_registry_initialize,
     .select_profile = loom_aie2_select_profile,
     .target_fact_type = &loom_aie2_target_fact_type,
 };

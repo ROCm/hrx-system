@@ -215,6 +215,31 @@ def register_schedule(
 
 
 @cache
+def schedule_variants(
+    form_name: str,
+) -> tuple[tuple[tuple[tuple[int, str], ...], Itinerary], ...]:
+    """Returns each register-bank selection and its exact machine itinerary.
+
+    Static forms yield one empty selection. Register-bank-partitioned forms
+    yield the ordered product of native bank names on the operand indices that
+    schedule from each register's encoding.
+    """
+
+    indices, itineraries = _choices(form_name)
+    if not indices:
+        return (((), itineraries[0]),)
+    operands = (*_FORMS[form_name].outputs, *_FORMS[form_name].inputs)
+    choices = product(*(_BANKS[operands[index].type_name] for index in indices))
+    return tuple(
+        (
+            tuple(zip(indices, selection, strict=True)),
+            itinerary,
+        )
+        for selection, itinerary in zip(choices, itineraries, strict=True)
+    )
+
+
+@cache
 def static_itinerary(
     form_name: str,
     storage_overrides: tuple[tuple[str, str], ...],

@@ -17,11 +17,17 @@ from loom.gen.support.c import c_string_literal
 from loom.gen.support.files import write_text_file
 from loom.gen.support.generated_file import line_comment_header
 from loom.gen.target.arch.amd.xdna.aie2 import machine_tables
+from loom.gen.target.low.compiler import compile_descriptor_set
+from loom.gen.target.low.low_descriptors import generate_descriptor_set
 from loom.target.arch.amd.xdna.aie.encoding import (
     InstructionEncoding,
     encode_witness,
     instruction_fixed_pattern_overlaps,
     validate_encoding_table,
+)
+from loom.target.arch.amd.xdna.aie2.core_descriptors import (
+    AIE2_CORE_DESCRIPTOR_SET,
+    REGISTER_PART_PATHS,
 )
 from loom.target.arch.amd.xdna.aie2.core_encoding_data import (
     CORE_ENCODING_TABLE,
@@ -374,6 +380,102 @@ def _emit_encoding_tables() -> str:
     return "\n".join(lines)
 
 
+def _emit_register_tables() -> str:
+    """Emits AIE2 register-part unit masks and split register encodings."""
+    compiled = compile_descriptor_set(AIE2_CORE_DESCRIPTOR_SET)
+    machine_registers = {row.name: row for row in CORE_MACHINE_TABLE.physical_registers}
+    classes = {row.name: row for row in AIE2_CORE_DESCRIPTOR_SET.reg_classes}
+    if any(len(row.atomic_units) > 32 for row in machine_registers.values()):
+        raise ValueError("AIE2 register units exceed uint32 ordinal masks")
+    part_masks: list[int] = []
+    for part in compiled.register_parts:
+        paths = REGISTER_PART_PATHS.get(part.reg_class)
+        if paths is None:
+            raise ValueError(f"{part.name}: register part has no physical path set")
+        if part.mask >> len(paths):
+            raise ValueError(f"{part.name}: register part has no physical projection")
+        masks = set()
+        for name in classes[part.reg_class].physical_registers:
+            register = machine_registers[name]
+            selected_units = set()
+            for index, path in enumerate(paths):
+                if not part.mask & (1 << index):
+                    continue
+                selected = name
+                for step in path:
+                    selected_register = machine_registers[selected]
+                    try:
+                        sub_index = selected_register.subregister_indices.index(step)
+                    except ValueError as exc:
+                        raise ValueError(f"{part.name}: {name} has no subregister path {path}") from exc
+                    selected = selected_register.subregisters[sub_index]
+                selected_units.update(machine_registers[selected].atomic_units)
+            if not selected_units or not selected_units <= set(register.atomic_units):
+                raise ValueError(f"{part.name}: invalid unit projection for {name}")
+            masks.add(sum(1 << index for index, unit in enumerate(register.atomic_units) if unit in selected_units))
+        if len(masks) != 1 or max(masks) > 0xFF:
+            raise ValueError(f"{part.name}: candidates require distinct or wider unit masks")
+        part_masks.append(masks.pop())
+
+    # Register fields with a disjoint-bits encoding keep their complete range
+    # list here; Low descriptors carry only the primary placement.
+    sorted_instructions = tuple(sorted(CORE_ENCODING_TABLE.instructions, key=lambda item: item.name))
+    split_rows: list[tuple[int, int, int, int]] = []
+    split_ranges: list[tuple[int, int, int]] = []
+    for descriptor_ordinal, descriptor in enumerate(compiled.descriptors):
+        instruction = sorted_instructions[descriptor.encoding_id - 1]
+        fields = {field.name: field for field in instruction.fields}
+        for operand_index, operand in enumerate(descriptor.operands):
+            if operand.encoding_field_id == 0:
+                continue
+            field = fields.get(operand.field_name)
+            if field is None or len(field.ranges) <= 1:
+                continue
+            range_offset = len(split_ranges)
+            split_rows.append(
+                (
+                    descriptor_ordinal,
+                    operand_index,
+                    range_offset,
+                    len(field.ranges),
+                )
+            )
+            split_ranges.extend((part.target_bit, part.value_bit, part.bit_count) for part in field.ranges)
+    if len(split_rows) > 0xFFFF:
+        raise ValueError("AIE2 split-register descriptions exceed uint16 ordinals")
+    lines = [
+        *line_comment_header("//", generator="loom.gen.target.arch.amd.xdna.aie2.encoding_tables"),
+        "static const uint32_t kRegisterPartAtomicUnitMasks[] = {",
+        *(f"    0x{value:02x}," for value in part_masks),
+        "};",
+        "",
+        "typedef struct loom_aie2_split_register_range_t {",
+        "  uint8_t target_bit;",
+        "  uint8_t value_bit;",
+        "  uint8_t bit_count;",
+        "} loom_aie2_split_register_range_t;",
+        "",
+        "typedef struct loom_aie2_split_register_encoding_t {",
+        "  uint16_t descriptor_ordinal;",
+        "  uint8_t operand_index;",
+        "  uint8_t range_count;",
+        "  uint16_t range_offset;",
+        "} loom_aie2_split_register_encoding_t;",
+        "",
+        "static const loom_aie2_split_register_range_t",
+        "    kSplitRegisterRanges[] = {",
+        *(f"    {{{target_bit}, {value_bit}, {bit_count}}}," for target_bit, value_bit, bit_count in split_ranges),
+        "};",
+        "",
+        "static const loom_aie2_split_register_encoding_t",
+        "    kSplitRegisterEncodings[] = {",
+        *(f"    {{{descriptor_ordinal}, {operand_index}, {range_count}, {range_offset}}}," for descriptor_ordinal, operand_index, range_offset, range_count in split_rows),
+        "};",
+        "",
+    ]
+    return "\n".join(lines)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Generate AIE2 target tables.")
     parser.add_argument(
@@ -387,12 +489,33 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Path to write the native AIE2 machine table include.",
     )
     parser.add_argument(
+        "--descriptor-header-output",
+        type=Path,
+        help="Path to write the AIE2 core Low descriptor header.",
+    )
+    parser.add_argument(
+        "--descriptor-source-output",
+        type=Path,
+        help="Path to write the AIE2 core Low descriptor source.",
+    )
+    parser.add_argument(
+        "--register-output",
+        type=Path,
+        help="Path to write AIE2 register projection and encoding tables.",
+    )
+    parser.add_argument(
         "--check",
         action="store_true",
         help="Validate generation inputs without writing an output file.",
     )
     args = parser.parse_args(argv)
-    output_paths = (args.encoding_output, args.machine_output)
+    output_paths = (
+        args.encoding_output,
+        args.machine_output,
+        args.descriptor_header_output,
+        args.descriptor_source_output,
+        args.register_output,
+    )
     if args.check and any(path is not None for path in output_paths):
         parser.error("--check cannot be combined with output paths")
     if not args.check and all(path is None for path in output_paths):
@@ -404,11 +527,18 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.machine_output,
             lambda: machine_tables.emit_tables(CORE_MACHINE_TABLE, CORE_ENCODING_TABLE, CORE_REGISTER_ENCODINGS),
         ),
+        (args.register_output, _emit_register_tables),
     ):
         if args.check or path is not None:
             contents = generate()
             if path is not None:
                 write_text_file(path, contents)
+    if args.check or args.descriptor_header_output is not None or args.descriptor_source_output is not None:
+        generated = generate_descriptor_set(AIE2_CORE_DESCRIPTOR_SET)
+        if args.descriptor_header_output is not None:
+            write_text_file(args.descriptor_header_output, generated.header)
+        if args.descriptor_source_output is not None:
+            write_text_file(args.descriptor_source_output, generated.source)
     return 0
 
 

@@ -23,8 +23,10 @@ iree_py_binary(
     deps = [
         "//loom/py/loom/gen/support",
         "//loom/py/loom/gen/target/arch/amd/xdna:package",
+        "//loom/py/loom/gen/target/low:low_descriptors",
         "//loom/py/loom/target/arch/amd/xdna/aie:encoding",
         "//loom/py/loom/target/arch/amd/xdna/aie:machine",
+        "//loom/py/loom/target/arch/amd/xdna/aie2:descriptors",
         "//loom/py/loom/target/arch/amd/xdna/aie2:encoding_data",
         "//loom/py/loom/target/arch/amd/xdna/aie2:machine_data",
     ],

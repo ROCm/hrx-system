@@ -22,6 +22,7 @@ package_group(
     name = "implementation",
     packages = [
         "//loom/src/loom/target/arch/amd/xdna/aie2",
+        "//loom/src/loom/target/arch/amd/xdna/aie2/descriptors",
         "//loom/src/loom/target/arch/amd/xdna/aie2/encoding",
         "//loom/src/loom/target/arch/amd/xdna/aie2/machine",
         "//loom/src/loom/target/arch/amd/xdna/aie2/ops",
@@ -74,6 +75,7 @@ loom_cc_library(
         ":facts",
         ":profile",
         "//loom/src/loom/target:provider",
+        "//loom/src/loom/target/arch/amd/xdna/aie2/descriptors:registry",
         "//loom/src/loom/target/arch/amd/xdna/aie2/ops",
         "//runtime/src/iree/base",
     ],
@@ -87,6 +89,7 @@ loom_cc_library(
     deps = [
         ":facts",
         "//loom/src/loom/target:provider",
+        "//loom/src/loom/target/arch/amd/xdna/aie2/descriptors:registry",
         "//loom/src/loom/target/arch/amd/xdna/aie2/ops",
         "//runtime/src/iree/base",
     ],
@@ -114,10 +117,14 @@ loom_cc_test(
     srcs = ["provider_test.cc"],
     deps = [
         ":facts",
+        ":ir_provider",
         ":profile",
         ":provider",
+        "//loom/src/loom/target:low_descriptor_registry",
         "//loom/src/loom/target:provider",
         "//loom/src/loom/target:selection",
+        "//loom/src/loom/target/arch/amd/xdna/aie2/descriptors:core",
+        "//loom/src/loom/target/arch/amd/xdna/aie2/descriptors:registry",
         "//loom/src/loom/target/arch/amd/xdna/aie2/records:record_defs",
         "//runtime/src/iree/testing:gtest",
         "//runtime/src/iree/testing:gtest_main",
