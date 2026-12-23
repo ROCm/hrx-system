@@ -89,66 +89,81 @@ static iree_status_t loom_aie2_compile_entries(
         loom_aie2_target_profile_type.name;
     request->compile_report->target_key = deployment->key;
   }
-  if (sources->count != 1) {
-    const loom_op_t* op = sources->count ? sources->entries[1].function_op
-                                         : sources->entries[0].function_op;
+  if (sources->count == 0) {
     const loom_diagnostic_param_t params[] = {loom_param_string(
-        IREE_SV("one AIE2 transaction product entry per artifact"))};
+        IREE_SV("at least one AIE2 transaction product entry"))};
     const loom_diagnostic_emission_t emission = {
-        .op = op,
+        .op = NULL,
         .error = LOOM_ERR_XDNA_051,
         .params = params,
         .param_count = IREE_ARRAYSIZE(params),
     };
     return iree_diagnostic_emit(request->diagnostic_emitter, &emission);
   }
-  const loom_xdna_entry_t* entry = &sources->entries[0];
   const loom_xdna_array_family_t* family =
       loom_aie2_deployment_array(deployment);
   if (!family) {
     const loom_diagnostic_param_t params[] = {
         loom_param_string(IREE_SV("an admitted AIE2/Phoenix array family"))};
     const loom_diagnostic_emission_t emission = {
-        .op = entry->function_op,
+        .op = sources->entries[0].function_op,
         .error = LOOM_ERR_XDNA_051,
         .params = params,
         .param_count = IREE_ARRAYSIZE(params),
     };
     return iree_diagnostic_emit(request->diagnostic_emitter, &emission);
   }
-
-  loom_aie2_array_plan_t plan = {};
-  bool plan_valid = false;
-  IREE_RETURN_IF_ERROR(loom_aie2_array_plan_build(
-      request->module, (loom_op_t*)entry->function_op, family,
-      request->scratch_arena, request->diagnostic_emitter, &plan, &plan_valid));
-  if (!plan_valid) {
-    return iree_ok_status();
+  const uint32_t entry_count = (uint32_t)sources->count;
+  loom_aie2_array_plan_t* plans = NULL;
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+      request->scratch_arena, entry_count, sizeof(*plans), (void**)&plans));
+  memset(plans, 0, entry_count * sizeof(*plans));
+  loom_aie2_program_set_t* programs = NULL;
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(request->scratch_arena,
+                                                 entry_count, sizeof(*programs),
+                                                 (void**)&programs));
+  memset(programs, 0, entry_count * sizeof(*programs));
+  loom_aie2_transaction_product_entry_t* product_entries = NULL;
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+      request->scratch_arena, entry_count, sizeof(*product_entries),
+      (void**)&product_entries));
+  memset(product_entries, 0, entry_count * sizeof(*product_entries));
+  const loom_xdna_entry_t* first_entry = &sources->entries[0];
+  for (uint32_t i = 0; i < entry_count; ++i) {
+    const loom_xdna_entry_t* entry = &sources->entries[i];
+    bool plan_valid = false;
+    IREE_RETURN_IF_ERROR(loom_aie2_array_plan_build(
+        request->module, (loom_op_t*)entry->function_op, family,
+        request->scratch_arena, request->diagnostic_emitter, &plans[i],
+        &plan_valid));
+    if (!plan_valid) {
+      return iree_ok_status();
+    }
+    loom_aie2_leaf_compile_options_t leaf_options = {};
+    leaf_options.descriptor_registry = request->low_descriptor_registry;
+    leaf_options.diagnostic_emitter = request->diagnostic_emitter;
+    const loom_target_profile_t* core_profile = NULL;
+    IREE_RETURN_IF_ERROR(
+        loom_aie2_select_profile(IREE_SV("core"), &core_profile));
+    loom_target_facts_t* core_facts = NULL;
+    IREE_RETURN_IF_ERROR(loom_target_profile_project_facts(
+        core_profile, request->scratch_arena, &core_facts));
+    leaf_options.function_target_facts = core_facts;
+    bool assembled = false;
+    loom_aie2_product_issue_t issue = {};
+    IREE_RETURN_IF_ERROR(loom_aie2_program_assemble(
+        request->module, &plans[i], &leaf_options, request->scratch_arena,
+        &assembled, &programs[i], &issue));
+    if (!assembled) {
+      return loom_aie2_emit_product_issue(request, entry->function_op, &issue);
+    }
+    product_entries[i] = (loom_aie2_transaction_product_entry_t){
+        .plan = &plans[i],
+        .programs = &programs[i],
+        .entry_name = entry->name,
+    };
   }
-
-  loom_aie2_leaf_compile_options_t leaf_options = {};
-  leaf_options.descriptor_registry = request->low_descriptor_registry;
-  leaf_options.diagnostic_emitter = request->diagnostic_emitter;
-  const loom_target_profile_t* core_profile = NULL;
-  IREE_RETURN_IF_ERROR(
-      loom_aie2_select_profile(IREE_SV("core"), &core_profile));
-  loom_target_facts_t* core_facts = NULL;
-  IREE_RETURN_IF_ERROR(loom_target_profile_project_facts(
-      core_profile, request->scratch_arena, &core_facts));
-  leaf_options.function_target_facts = core_facts;
-
-  loom_aie2_program_set_t programs = {};
-  bool assembled = false;
-  loom_aie2_product_issue_t issue = {};
-  IREE_RETURN_IF_ERROR(loom_aie2_program_assemble(
-      request->module, &plan, &leaf_options, request->scratch_arena, &assembled,
-      &programs, &issue));
-  if (!assembled) {
-    return loom_aie2_emit_product_issue(request, entry->function_op, &issue);
-  }
-
   loom_aie2_transaction_product_options_t product_options = {
-      .entry_name = entry->name,
       .column_count = family->column_count,
       .header_column_count =
           deployment->device
@@ -158,13 +173,14 @@ static iree_status_t loom_aie2_compile_entries(
   };
   loom_aie2_transaction_product_t product = {};
   bool product_emitted = false;
-  IREE_RETURN_IF_ERROR(loom_aie2_transaction_product_emit(
-      &plan, &programs, &product_options, request->scratch_arena,
+  loom_aie2_product_issue_t issue = {};
+  IREE_RETURN_IF_ERROR(loom_aie2_transaction_product_emit_entries(
+      product_entries, entry_count, &product_options, request->scratch_arena,
       &product_emitted, &product, &issue));
   if (!product_emitted) {
-    return loom_aie2_emit_product_issue(request, entry->function_op, &issue);
+    return loom_aie2_emit_product_issue(request, first_entry->function_op,
+                                        &issue);
   }
-
   iree_io_stream_t* stream = NULL;
   IREE_RETURN_IF_ERROR(iree_io_vec_stream_create(
       IREE_IO_STREAM_MODE_READABLE | IREE_IO_STREAM_MODE_WRITABLE |

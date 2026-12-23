@@ -461,6 +461,86 @@ low.func.def public retain target<amd.xdna.aie2.array>(@array) abi(array_program
 }
 )";
 
+TEST_F(Aie2EndToEndTest, CompilesMultipleEntryTransactionProduct) {
+  constexpr char kSource[] = R"(
+aie2.target<core> @core
+aie2.target<array> @array {device_profile = "amd.xdna.phoenix.1502_00:1x6"}
+low.func.def target<amd.xdna.aie2.core>(@core) @worker_a() asm {
+  return
+}
+low.func.def target<amd.xdna.aie2.core>(@core) @worker_b() asm {
+  return
+}
+low.func.def public retain target<amd.xdna.aie2.array>(@array) abi(array_program) abi_layout({binding_count = 0}) @entry_a() asm {
+  group 1
+  program.run @worker_a, 0, 2
+  return
+}
+low.func.def public retain target<amd.xdna.aie2.array>(@array) abi(array_program) abi_layout({binding_count = 0}) @entry_b() asm {
+  group 1
+  program.run @worker_b, 0, 2
+  return
+}
+)";
+  loom_text_parse_options_t parse_options = {.max_errors = 20};
+  loom_low_descriptor_text_asm_environment_initialize(
+      &low_registry_.registry, &parse_options.low_asm_environment);
+  loom_module_t* module = nullptr;
+  IREE_ASSERT_OK(loom_text_parse(iree_make_cstring_view(kSource),
+                                 IREE_SV("aie2_e2e.loom"), &context_,
+                                 &block_pool_, &parse_options, &module));
+  DiagnosticEmissionCapture capture;
+  loom_target_emit_request_t request = {};
+  request.module = module;
+  request.low_descriptor_registry = &low_registry_.registry;
+  request.flags = LOOM_TARGET_EMIT_REQUEST_FLAG_RETAIN_TARGET_BUNDLE;
+  request.diagnostic_emitter = capture.emitter();
+  request.scratch_arena = &arena_;
+  request.allocator = iree_allocator_system();
+  const loom_xdna_artifact_backend_t* backends[] = {
+      &loom_aie2_artifact_backend};
+  bool emitted = false;
+  loom_target_emit_artifact_t artifact = {};
+  IREE_ASSERT_OK(loom_xdna_emit_artifact(
+      &request, backends, IREE_ARRAYSIZE(backends), &emitted, &artifact));
+  ASSERT_TRUE(capture.emissions.empty());
+  ASSERT_TRUE(emitted);
+  ASSERT_TRUE(artifact.contents != nullptr);
+  std::vector<uint8_t> bytes = CloneByteSequence(artifact.contents);
+  iree_xdna_transaction_target_t target = {};
+  iree_xdna_transaction_target_initialize_phoenix(1, &target);
+  iree_xdna_transaction_image_t image = {};
+  iree_xdna_transaction_issue_t issue = {};
+  IREE_ASSERT_OK(iree_xdna_transaction_image_parse(
+      iree_make_const_byte_span(bytes.data(), bytes.size()), &target, &image,
+      &issue));
+  EXPECT_EQ(image.header.entry_count, 2u);
+  EXPECT_EQ(image.header.command_count, 2u);
+  EXPECT_EQ(image.header.invocation_count, 2u);
+  const auto entry0 = iree_xdna_transaction_image_entry(&image, 0);
+  const auto entry1 = iree_xdna_transaction_image_entry(&image, 1);
+  EXPECT_TRUE(iree_string_view_equal(
+      iree_xdna_transaction_image_entry_name(&image, &entry0),
+      IREE_SV("entry_a")));
+  EXPECT_TRUE(iree_string_view_equal(
+      iree_xdna_transaction_image_entry_name(&image, &entry1),
+      IREE_SV("entry_b")));
+  EXPECT_EQ(entry0.first_command, 0u);
+  EXPECT_EQ(entry0.command_count, 1u);
+  EXPECT_EQ(entry1.first_command, 1u);
+  EXPECT_EQ(entry1.command_count, 1u);
+  iree_hal_amd_xdna_image_t* loaded_image = nullptr;
+  const auto hal_target = iree_hal_amd_xdna_image_target_aie2(1, 6);
+  IREE_EXPECT_OK(iree_hal_amd_xdna_image_allocate(
+      artifact.contents, &hal_target, iree_allocator_system(), &loaded_image));
+  if (loaded_image) {
+    EXPECT_TRUE(iree_hal_amd_xdna_image_is_aie2_transaction(loaded_image));
+  }
+  iree_hal_amd_xdna_image_free(loaded_image);
+  loom_target_emit_artifact_release(&artifact);
+  loom_module_free(module);
+}
+
 TEST_F(Aie2EndToEndTest, SelectsPhoenixOfflineProfile) {
   const loom_target_profile_t* profile = nullptr;
   IREE_ASSERT_OK(loom_xdna_select_profile(

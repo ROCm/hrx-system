@@ -59,7 +59,8 @@ class Aie2SpillTest : public ::testing::Test {
   void PlanTransfer(uint16_t reg_class_id, uint32_t units, uint32_t bytes,
                     uint32_t alignment, uint64_t initial_stack_bytes,
                     bool expect_accepted, uint32_t expect_diagnostics,
-                    bool inspect_ops, int64_t expect_immediate) {
+                    bool inspect_ops, int64_t expect_immediate,
+                    bool expect_far = false) {
     const loom_low_descriptor_set_t* descriptors =
         loom_aie2_core_descriptor_set();
     const loom_type_t type =
@@ -124,21 +125,28 @@ class Aie2SpillTest : public ::testing::Test {
                              LOOM_VALUE_ID_INVALID, value,
                              LOOM_LOCATION_UNKNOWN, &arena_, &emitted));
     bool saw_store = false;
+    uint32_t low_op_count = 0;
     loom_op_t* first =
         anchor ? anchor->next_op : loom_module_block(module_)->first_op;
     for (loom_op_t* op = first; op != NULL; op = op->next_op) {
       if (loom_low_op_isa(op)) {
         saw_store = true;
-        const loom_low_descriptor_t* descriptor =
-            &descriptors->descriptors[loom_low_op_descriptor(op)];
-        const loom_low_descriptor_layout_t* descriptor_layout =
-            loom_low_descriptor_layout(descriptors, descriptor);
-        ASSERT_EQ(descriptor_layout->immediate_count, 1u);
-        EXPECT_EQ(loom_attr_as_i64(loom_low_op_attrs(op).entries[0].value),
-                  expect_immediate);
+        ++low_op_count;
+        if (!expect_far) {
+          const loom_low_descriptor_t* descriptor =
+              &descriptors->descriptors[loom_low_op_descriptor(op)];
+          const loom_low_descriptor_layout_t* descriptor_layout =
+              loom_low_descriptor_layout(descriptors, descriptor);
+          ASSERT_EQ(descriptor_layout->immediate_count, 1u);
+          EXPECT_EQ(loom_attr_as_i64(loom_low_op_attrs(op).entries[0].value),
+                    expect_immediate);
+        }
       }
     }
     EXPECT_TRUE(saw_store);
+    if (expect_far) {
+      EXPECT_EQ(low_op_count, 3u);
+    }
     anchor = loom_module_block(module_)->last_op;
     IREE_ASSERT_OK(plan.emit(plan.user_data, 1, &builder_,
                              LOOM_VALUE_ID_INVALID, value,
@@ -161,12 +169,36 @@ TEST_F(Aie2SpillTest, AcceptsDeepestScalarSpillImmediate) {
   PlanTransfer(AIE2_CORE_REG_CLASS_ID_ER, 1, 4, 4, 8188, true, 0, true, -8192);
 }
 
-TEST_F(Aie2SpillTest, RejectsScalarSpillBeyondImmediateRange) {
-  PlanTransfer(AIE2_CORE_REG_CLASS_ID_ER, 1, 4, 4, 8192, false, 1, false, 0);
+TEST_F(Aie2SpillTest, EmitsFarScalarStackStoreAndReloadThroughPointer) {
+  PlanTransfer(AIE2_CORE_REG_CLASS_ID_ER, 1, 4, 4, 8192, true, 0, true, 0,
+               /*expect_far=*/true);
 }
 
-TEST_F(Aie2SpillTest, RejectsUnsupportedMultiPieceCarrier) {
+TEST_F(Aie2SpillTest, EmitsVector256StackStoreAndReload) {
+  PlanTransfer(AIE2_CORE_REG_CLASS_ID_VEC256, 1, 32, 32, 0, true, 0, true, -32);
+}
+
+TEST_F(Aie2SpillTest, EmitsFarPointerStackStoreAndReloadThroughPointer) {
+  PlanTransfer(AIE2_CORE_REG_CLASS_ID_EP, 1, 4, 4, 8192, true, 0, true, 0,
+               /*expect_far=*/true);
+}
+
+TEST_F(Aie2SpillTest, EmitsFarVector128StackStoreAndReloadThroughPointer) {
+  PlanTransfer(AIE2_CORE_REG_CLASS_ID_VEC128, 1, 16, 16, 70000, true, 0, true,
+               0,
+               /*expect_far=*/true);
+}
+
+TEST_F(Aie2SpillTest, RejectsUnsupportedMultiPieceCarriers) {
   PlanTransfer(AIE2_CORE_REG_CLASS_ID_VEC512, 1, 64, 32, 0, false, 1, false, 0);
+  PlanTransfer(AIE2_CORE_REG_CLASS_ID_VEC1024, 1, 128, 32, 0, false, 1, false,
+               0);
+  PlanTransfer(AIE2_CORE_REG_CLASS_ID_ACC512, 1, 64, 32, 0, false, 1, false, 0);
+  PlanTransfer(AIE2_CORE_REG_CLASS_ID_ACC1024, 1, 128, 32, 0, false, 1, false,
+               0);
+  PlanTransfer(AIE2_CORE_REG_CLASS_ID_EL, 1, 8, 4, 0, false, 1, false, 0);
+  PlanTransfer(AIE2_CORE_REG_CLASS_ID_ED, 1, 8, 4, 0, false, 1, false, 0);
+  PlanTransfer(AIE2_CORE_REG_CLASS_ID_EDS, 1, 8, 4, 0, false, 1, false, 0);
 }
 
 }  // namespace

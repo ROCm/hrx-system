@@ -108,6 +108,9 @@ typedef struct loom_aie2_leaf_builder_t {
   bool is_entry;
   // True when a diagnostic was already emitted.
   bool rejected;
+  // Saved link-register slot offset for helpers containing nested calls.
+  bool saves_link_register;
+  int64_t link_save_offset;
 } loom_aie2_leaf_builder_t;
 
 static iree_status_t loom_aie2_leaf_bad(loom_aie2_leaf_builder_t* builder,
@@ -250,7 +253,8 @@ static void loom_aie2_align_block(loom_aie2_leaf_builder_t* builder) {
 static uint16_t loom_aie2_descriptor_register(
     loom_aie2_leaf_builder_t* builder, const loom_low_packet_view_t* packet,
     const loom_low_descriptor_t* descriptor, uint16_t operand_index,
-    const loom_low_allocation_assignment_t** out_assignment) {
+    const loom_low_allocation_assignment_t** out_assignment,
+    loom_low_allocation_assignment_t* implicit_storage) {
   const loom_low_descriptor_set_t* set = builder->descriptors;
   const loom_low_operand_t* operand =
       loom_low_descriptor_operand(set, descriptor, operand_index);
@@ -258,7 +262,21 @@ static uint16_t loom_aie2_descriptor_register(
     *out_assignment = NULL;
   }
   if (operand->role == LOOM_LOW_OPERAND_ROLE_IMPLICIT) {
-    return loom_aie2_first_candidate_register(set, operand);
+    const uint16_t physical_register =
+        loom_aie2_first_candidate_register(set, operand);
+    if (implicit_storage != NULL) {
+      const uint16_t reg_class_id =
+          set->reg_class_alts[operand->reg_class_alt_start].reg_class_id;
+      *implicit_storage = (loom_low_allocation_assignment_t){
+          .descriptor_reg_class_id = reg_class_id,
+          .unit_count = 1,
+          .location_kind = LOOM_LOW_ALLOCATION_LOCATION_PHYSICAL_REGISTER,
+          .location_base = physical_register,
+          .location_count = 1,
+      };
+      *out_assignment = implicit_storage;
+    }
+    return physical_register;
   }
   const loom_low_allocation_assignment_t* assignment =
       packet ? loom_low_packet_descriptor_operand_assignment(
@@ -488,6 +506,8 @@ static iree_status_t loom_aie2_encode_descriptor_packet(
     int64_t* immediates) {
   const loom_low_descriptor_set_t* set = builder->descriptors;
   const loom_low_descriptor_t* descriptor = packet->descriptor;
+  loom_low_allocation_assignment_t implicit_storage[16];
+  IREE_ASSERT_LE(descriptor->operand_count, IREE_ARRAYSIZE(implicit_storage));
   const loom_low_descriptor_layout_t* layout =
       loom_low_descriptor_layout(set, descriptor);
   for (uint16_t i = 0; i < descriptor->operand_count; ++i) {
@@ -495,7 +515,8 @@ static iree_status_t loom_aie2_encode_descriptor_packet(
         loom_low_descriptor_operand(set, descriptor, i);
     const loom_low_allocation_assignment_t* assignment = NULL;
     const uint16_t reg = loom_aie2_descriptor_register(
-        builder, packet, descriptor, i, &assignment);
+        builder, packet, descriptor, i, &assignment,
+        i < IREE_ARRAYSIZE(implicit_storage) ? &implicit_storage[i] : NULL);
     registers[i] = reg;
     assignments[i] = operand->encoding_field_id != 0 ? assignment : NULL;
   }
@@ -539,6 +560,50 @@ static iree_status_t loom_aie2_emit_descriptor_packet(
   loom_low_physical_issue_commit_source(&builder->issue,
                                         (uint32_t)packet->packet_index,
                                         builder->last_native_cycle);
+  return iree_ok_status();
+}
+
+static iree_status_t loom_aie2_emit_link_slot(loom_aie2_leaf_builder_t* builder,
+                                              iree_string_view_t key,
+                                              int64_t offset,
+                                              uint32_t block_index) {
+  const loom_low_descriptor_set_t* set = builder->descriptors;
+  const uint32_t ordinal = loom_low_descriptor_set_lookup_descriptor(set, key);
+  if (ordinal == LOOM_LOW_DESCRIPTOR_ORDINAL_NONE) {
+    return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                            "missing AIE2 link spill descriptor");
+  }
+  const loom_low_descriptor_t* descriptor = &set->descriptors[ordinal];
+  IREE_ASSERT_LE(descriptor->operand_count, 4);
+  const loom_low_allocation_assignment_t* assignments[4] = {NULL};
+  loom_low_allocation_assignment_t storage[4] = {0};
+  uint16_t registers[4] = {0};
+  for (uint16_t i = 0; i < descriptor->operand_count; ++i) {
+    const loom_low_operand_t* operand =
+        loom_low_descriptor_operand(set, descriptor, i);
+    registers[i] = loom_aie2_first_candidate_register(set, operand);
+    if (operand->encoding_field_id != 0) {
+      storage[i] = (loom_low_allocation_assignment_t){
+          .descriptor_reg_class_id =
+              set->reg_class_alts[operand->reg_class_alt_start].reg_class_id,
+          .unit_count = 1,
+          .location_kind = LOOM_LOW_ALLOCATION_LOCATION_PHYSICAL_REGISTER,
+          .location_base = registers[i],
+          .location_count = 1,
+      };
+      assignments[i] = &storage[i];
+    }
+  }
+  const int64_t immediates[] = {offset};
+  const loom_aie2_encoded_slot_t slot =
+      loom_aie2_descriptor_encode(set, ordinal, assignments, immediates);
+  uint32_t cycle_index = 0;
+  IREE_RETURN_IF_ERROR(loom_aie2_emit_instruction_slot(
+      builder, ordinal, slot, registers, LOOM_AIE2_EMIT_PACKET_NONE, 0,
+      &cycle_index));
+  if (builder->cycle_count > 0) {
+    builder->cycles[cycle_index].block_index = block_index;
+  }
   return iree_ok_status();
 }
 
@@ -825,6 +890,11 @@ static iree_status_t loom_aie2_emit_block(
     }
     loom_low_physical_issue_commit_source(
         &builder->issue, (uint32_t)terminator.packet_index, last_cycle);
+    if (builder->saves_link_register) {
+      IREE_RETURN_IF_ERROR(loom_aie2_emit_link_slot(
+          builder, IREE_SV("amd.xdna.aie2.stack.load.link"),
+          builder->link_save_offset, block_index));
+    }
     if (builder->envelope != NULL) {
       IREE_RETURN_IF_ERROR(loom_aie2_emit_envelope_sequence(
           builder, &builder->envelope->exit, block_index));
@@ -985,6 +1055,16 @@ iree_status_t loom_aie2_leaf_compile(
       &stack_layout, &scratch_arena, &frame, &frame_accepted);
   loom_aie2_stack_frame_t stack = {0};
   bool stack_accepted = false;
+  bool saves_link_register = false;
+  uint64_t link_save_depth = 0;
+  if (iree_status_is_ok(status) && frame_accepted && !options->is_entry &&
+      frame.schedule.call_node_count != 0) {
+    link_save_depth = stack_layout.byte_length + 4;
+    stack_layout.byte_length = link_save_depth;
+    stack_layout.minimum_alignment =
+        iree_max(stack_layout.minimum_alignment, (uint64_t)4);
+    saves_link_register = true;
+  }
   if (iree_status_is_ok(status) && frame_accepted) {
     status = loom_aie2_stack_frame_build(
         module, function_op, &frame.schedule.requirements.storage_layout,
@@ -993,15 +1073,7 @@ iree_status_t loom_aie2_leaf_compile(
   }
   if (iree_status_is_ok(status) && stack_accepted &&
       frame.schedule.call_node_count != 0) {
-    if (!options->is_entry) {
-      loom_aie2_leaf_builder_t reject_builder = {
-          .emitter = options->diagnostic_emitter};
-      status = loom_aie2_leaf_bad(
-          &reject_builder,
-          frame.schedule.nodes[frame.schedule.call_node_indices[0]].op,
-          IREE_SV("RET helper functions without nested direct calls"));
-      stack_accepted = false;
-    } else if (options->call_contracts.query == NULL) {
+    if (options->call_contracts.query == NULL) {
       loom_aie2_leaf_builder_t reject_builder = {
           .emitter = options->diagnostic_emitter};
       status = loom_aie2_leaf_bad(
@@ -1020,6 +1092,8 @@ iree_status_t loom_aie2_leaf_compile(
       .scratch = &scratch_arena,
       .cycle_capacity = 0,
       .is_entry = options->is_entry,
+      .saves_link_register = saves_link_register,
+      .link_save_offset = -(int64_t)link_save_depth,
   };
   if (iree_status_is_ok(status) && stack_accepted) {
     status = loom_low_physical_issue_initialize(&frame.schedule, &scratch_arena,
@@ -1047,6 +1121,11 @@ iree_status_t loom_aie2_leaf_compile(
                                       &envelope);
     builder.envelope = &envelope;
     status = loom_aie2_emit_envelope_sequence(&builder, &envelope.entry, 0);
+    if (iree_status_is_ok(status) && builder.saves_link_register) {
+      status = loom_aie2_emit_link_slot(
+          &builder, IREE_SV("amd.xdna.aie2.stack.store.link"),
+          builder.link_save_offset, 0);
+    }
   }
   if (iree_status_is_ok(status) && stack_accepted && !builder.rejected) {
     status = loom_aie2_emit_move_range(

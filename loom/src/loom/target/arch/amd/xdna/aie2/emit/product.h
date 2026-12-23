@@ -39,7 +39,7 @@ typedef enum loom_aie2_product_issue_kind_e {
   LOOM_AIE2_PRODUCT_ISSUE_PROGRAM_ENTRY = 8,
   // Leaf compilation rejected a planned core program.
   LOOM_AIE2_PRODUCT_ISSUE_PROGRAM_COMPILE = 9,
-  // Direct call fixups are not yet assembled by this product emitter.
+  // A direct call fixup is unresolved, cyclic, or cannot be patched.
   LOOM_AIE2_PRODUCT_ISSUE_PROGRAM_CALL_FIXUP = 10,
   // Native code does not fit the destination core program memory.
   LOOM_AIE2_PRODUCT_ISSUE_PROGRAM_CODE = 11,
@@ -120,6 +120,16 @@ typedef struct loom_aie2_transaction_product_options_t {
   uint32_t max_chain_commands;
 } loom_aie2_transaction_product_options_t;
 
+// One independently dispatched entry in a multi-entry transaction product.
+typedef struct loom_aie2_transaction_product_entry_t {
+  // Planned array program whose commands implement this entry.
+  const loom_aie2_array_plan_t* plan;
+  // Assembled core programs referenced by |plan|.
+  const loom_aie2_program_set_t* programs;
+  // Export name stored in this entry's transaction entry row.
+  iree_string_view_t entry_name;
+} loom_aie2_transaction_product_entry_t;
+
 // Serialized AIE2 transaction product and exact layout metrics.
 typedef struct loom_aie2_transaction_product_t {
   // Arena-owned complete serialized transaction image bytes.
@@ -139,6 +149,16 @@ typedef struct loom_aie2_transaction_product_t {
 // failures return a status.
 iree_status_t loom_aie2_transaction_product_emit(
     const loom_aie2_array_plan_t* plan, const loom_aie2_program_set_t* programs,
+    const loom_aie2_transaction_product_options_t* options,
+    iree_arena_allocator_t* arena, bool* out_emitted,
+    loom_aie2_transaction_product_t* out_product,
+    loom_aie2_product_issue_t* out_issue);
+
+// Serializes multiple independently dispatched planned array programs into
+// one AIE2 transaction product. Each entry keeps its own binding, relocation,
+// command, and invocation ranges while sharing the command allocation.
+iree_status_t loom_aie2_transaction_product_emit_entries(
+    const loom_aie2_transaction_product_entry_t* entries, uint32_t entry_count,
     const loom_aie2_transaction_product_options_t* options,
     iree_arena_allocator_t* arena, bool* out_emitted,
     loom_aie2_transaction_product_t* out_product,

@@ -103,10 +103,10 @@ Explicitly unsupported or diagnosed (never silently emulated):
 - Channel.copy, fanout/fanout replay, indexed transport, loop-carried slot
   cursors, dynamic channel transport, memory-tile channel storage, and
   non-adjacent windows without a legal load window/route.
-- Scalar lowering completeness follow-ups (multi-piece spills, nested helper
-  calls, and multi-entry transaction products) are handled with explicit
-  diagnostics or tracked follow-up work; unsupported scalar forms produce
-  target diagnostics.
+- ZOL hardware-loop auto-repeat setup (`LC`/`LS`/`LE`) is not emitted yet;
+  loops lower to structural branch control flow. Unsupported multi-piece spill
+  carriers and unsupported scalar/vector forms produce structured target
+  diagnostics.
 
 ## Verification
 
@@ -120,8 +120,8 @@ cleanly when the driver context cannot be created. See the target README and
 - Signed/unsigned i32 and logical index `div`/`rem`/`divrem` lower through
   native AIE2 `divs` register-step chains using r31 as the architectural
   quotient state, with signed magnitude/sign correction and explicit canonical
-  result guards. Unsupported scalar division types produce target diagnostics
-  (no AIE2P fallback).
+  result guards. Unsupported scalar division types produce target
+  diagnostics (no AIE2P fallback).
 - Scalar `i64` constants, add/subtract with carry/borrow chains, wrapping
   multiply, bitwise operations, comparisons, `scf.select`, and integer/address
   conversions are authored against AIE2 descriptors. General i64 shifts and i64
@@ -136,3 +136,24 @@ cleanly when the driver context cannot be created. See the target README and
   `low.br` CFG) lowers and is covered by fixtures. ZOL hardware-loop register
   setup (`LC`/`LS`/`LE` auto-repeat) is not emitted yet; branches preserve loop
   semantics and this remains a documented optimization limitation.
+
+## Core emission and product completeness (ws-w97, ws-sxs.1)
+
+- Far-stack spill/reload recipes use the SP-to-pointer move, modifier constant,
+  `padda` pointer increment and pointer-relative scalar/vector memory forms when
+  a slot offset exceeds the native SP-relative immediate range. This covers
+  scalar/pointer slots below -8192 bytes and VEC128 slots below -65536 bytes;
+  VEC256/ACC256 native immediate ranges already cover the full 131040-byte
+  frame limit. Multi-piece carriers without a single native AIE2 spill form
+  (`VEC512`, `VEC1024`, `ACC512`, `ACC1024`, `eL`, `eD`, `eDS`) are explicitly
+  rejected with a structured XDNA/051 diagnostic.
+- RET helpers containing nested direct calls save the link register to a
+  dedicated 4-byte frame slot at entry and restore it before every return;
+  direct-call helper closures are recursively compiled and linked into each
+  entry program with 16-byte-aligned helper placement and patched branch/call
+  immediates. Unresolved/cyclic call fixups still reject with the product
+  call-fixup issue.
+- `loom_aie2_transaction_product_emit_entries` serializes multiple
+  independently dispatched array entries into one transaction product with
+  entry-local binding, relocation, command and invocation ranges over a shared
+  command allocation; the artifact backend now compiles multi-entry sources.

@@ -478,6 +478,263 @@ low.func.def target<amd.xdna.aie2.array>(@array) abi(array_program) abi_layout({
       0u);
 }
 
+TEST_F(Aie2ProductTest, AssemblesDirectCallHelperClosure) {
+  constexpr char kSource[] = R"(
+aie2.target<core> @core
+aie2.target<array> @array {device_profile = "amd.xdna.phoenix.1502_00:1x6"}
+low.func.def target<amd.xdna.aie2.core>(@core) @helper() asm {
+  return
+}
+low.func.def target<amd.xdna.aie2.core>(@core) @worker() asm {
+  low.func.call @helper() : ()
+  return
+}
+low.func.def target<amd.xdna.aie2.array>(@array) abi(array_program) abi_layout({binding_count = 0}) @entry() asm {
+  group 1
+  program.run @worker, 0, 2 {storage_bytes = 0}
+  return
+}
+)";
+  DiagnosticEmissionCapture capture;
+  loom_module_t* module = Parse(kSource);
+  loom_aie2_array_plan_t plan = {};
+  ASSERT_TRUE(Plan(module, &plan, &capture));
+  loom_aie2_program_set_t programs = {};
+  ASSERT_TRUE(Assemble(module, plan, &programs));
+  ASSERT_EQ(programs.program_count, 1u);
+  // Entry(20 bytes JL+delays+DONE), 16-byte aligned helper(14 bytes RET).
+  EXPECT_EQ(programs.programs[0].code_length, 46u);
+  EXPECT_GT(programs.programs[0].issue_cycle_count, 0u);
+}
+
+TEST_F(Aie2ProductTest, RejectsCyclicDirectCallClosure) {
+  constexpr char kSource[] = R"(
+aie2.target<core> @core
+aie2.target<array> @array {device_profile = "amd.xdna.phoenix.1502_00:1x6"}
+low.func.def target<amd.xdna.aie2.core>(@core) @recurse() asm {
+  low.func.call @recurse() : ()
+  return
+}
+low.func.def target<amd.xdna.aie2.array>(@array) abi(array_program) abi_layout({binding_count = 0}) @entry() asm {
+  group 1
+  program.run @recurse, 0, 2
+  return
+}
+)";
+  DiagnosticEmissionCapture capture;
+  loom_module_t* module = Parse(kSource);
+  loom_aie2_array_plan_t plan = {};
+  ASSERT_TRUE(Plan(module, &plan, &capture));
+  bool assembled = false;
+  loom_aie2_program_set_t programs = {};
+  loom_aie2_product_issue_t issue = {};
+  IREE_ASSERT_OK(loom_aie2_program_assemble(
+      module, &plan, nullptr, &product_arena_, &assembled, &programs, &issue));
+  EXPECT_FALSE(assembled);
+  EXPECT_EQ(issue.kind, LOOM_AIE2_PRODUCT_ISSUE_PROGRAM_CALL_FIXUP);
+}
+
+TEST_F(Aie2ProductTest, AssemblesTransitiveDirectCallClosure) {
+  constexpr char kSource[] = R"(
+aie2.target<core> @core
+aie2.target<array> @array {device_profile = "amd.xdna.phoenix.1502_00:1x6"}
+low.func.def target<amd.xdna.aie2.core>(@core) @leaf() asm {
+  return
+}
+low.func.def target<amd.xdna.aie2.core>(@core) @middle() asm {
+  low.func.call @leaf() : ()
+  return
+}
+low.func.def target<amd.xdna.aie2.core>(@core) @worker() asm {
+  low.func.call @middle() : ()
+  return
+}
+low.func.def target<amd.xdna.aie2.array>(@array) abi(array_program) abi_layout({binding_count = 0}) @entry() asm {
+  group 1
+  program.run @worker, 0, 2
+  return
+}
+)";
+  DiagnosticEmissionCapture capture;
+  loom_module_t* module = Parse(kSource);
+  loom_aie2_array_plan_t plan = {};
+  ASSERT_TRUE(Plan(module, &plan, &capture));
+  loom_aie2_program_set_t programs = {};
+  ASSERT_TRUE(Assemble(module, plan, &programs));
+  ASSERT_EQ(programs.program_count, 1u);
+  // Root worker, link-preserving middle helper, and leaf helper are all laid
+  // out in one program; each helper call target is patched after layout.
+  EXPECT_EQ(programs.programs[0].code_length, 104u);
+}
+
+TEST_F(Aie2ProductTest, EmitsMultipleIndependentEntriesInOneProduct) {
+  constexpr char kSource[] = R"(
+aie2.target<core> @core
+aie2.target<array> @array {device_profile = "amd.xdna.phoenix.1502_00:1x6"}
+low.func.def target<amd.xdna.aie2.core>(@core) @worker() asm {
+  return
+}
+low.func.def target<amd.xdna.aie2.array>(@array) abi(array_program) abi_layout({binding_count = 0}) @entry_a() asm {
+  group 1
+  program.run @worker, 0, 2
+  return
+}
+low.func.def public target<amd.xdna.aie2.array>(@array) abi(array_program) abi_layout({binding_count = 0}) @entry_b() asm {
+  group 1
+  program.run @worker, 0, 2
+  return
+}
+)";
+  DiagnosticEmissionCapture capture;
+  loom_module_t* module = Parse(kSource);
+  loom_aie2_array_plan_t plans[2] = {};
+  loom_aie2_program_set_t programs[2] = {};
+  const char* names[2] = {"entry_a", "entry_b"};
+  for (int i = 0; i < 2; ++i) {
+    loom_op_t* entry = FindFunction(module, names[i]);
+    ASSERT_NE(entry, nullptr);
+    bool valid = false;
+    IREE_ASSERT_OK(loom_aie2_array_plan_build(
+        module, entry, loom_xdna_npu1_array_family(), &plan_arena_,
+        capture.emitter(), &plans[i], &valid));
+    ASSERT_TRUE(valid);
+    ASSERT_TRUE(Assemble(module, plans[i], &programs[i]));
+  }
+  const loom_aie2_transaction_product_entry_t entries[2] = {
+      {&plans[0], &programs[0], IREE_SV("entry_a")},
+      {&plans[1], &programs[1], IREE_SV("entry_b")},
+  };
+  const loom_aie2_transaction_product_options_t options = {
+      .column_count = 4,
+      .header_column_count = 5,
+      .max_chain_commands = 32,
+  };
+  loom_aie2_transaction_product_t product = {};
+  bool emitted = false;
+  loom_aie2_product_issue_t issue = {};
+  IREE_ASSERT_OK(loom_aie2_transaction_product_emit_entries(
+      entries, 2, &options, &product_arena_, &emitted, &product, &issue));
+  ASSERT_TRUE(emitted) << "issue " << issue.kind;
+  EXPECT_EQ(product.command_count, 2u);
+  EXPECT_EQ(product.invocation_count, 2u);
+  const iree_xdna_transaction_image_t schema = ParseProduct(product);
+  EXPECT_EQ(schema.header.entry_count, 2u);
+  EXPECT_EQ(schema.header.command_count, 2u);
+  EXPECT_EQ(schema.header.invocation_count, 2u);
+  for (uint32_t i = 0; i < 2; ++i) {
+    const auto entry = iree_xdna_transaction_image_entry(&schema, i);
+    EXPECT_TRUE(iree_string_view_equal(
+        iree_xdna_transaction_image_entry_name(&schema, &entry),
+        iree_make_cstring_view(names[i])));
+    EXPECT_EQ(entry.first_command, i);
+    EXPECT_EQ(entry.command_count, 1u);
+    EXPECT_EQ(entry.first_invocation, i);
+    EXPECT_EQ(entry.invocation_count, 1u);
+    const auto invocation = iree_xdna_transaction_image_invocation(&schema, i);
+    EXPECT_EQ(invocation.first_command, 0u);
+    EXPECT_EQ(invocation.command_count, 1u);
+    EXPECT_EQ(invocation.next_invocation, 0u);
+  }
+}
+
+TEST_F(Aie2ProductTest, EmitsMultipleEntriesWithBindingsAndRelocations) {
+  constexpr char kSource[] = R"(
+aie2.target<core> @core
+aie2.target<array> @array {device_profile = "amd.xdna.phoenix.1502_00:1x6"}
+low.func.def target<amd.xdna.aie2.core>(@core) @worker() asm {
+  return
+}
+low.func.def target<amd.xdna.aie2.array>(@array) abi(array_program) abi_layout({binding_count = 1}) @entry_a() asm {
+  lock.init 0, 2, 0, 1
+  lock.init 0, 2, 1, 0
+  group 2
+  program.run @worker, 0, 2 {storage_bytes = 64}
+  dma.load 0, 0, 0, 2, 0, 16 {acquire_lock = 0, release_lock = 1}
+  group 1
+  dma.store 0, 0, 0, 2, 64, 64 {acquire_lock = 1, release_lock = 0, word_d0_wrap = 4, word_d1_step = 12}
+  return
+}
+low.func.def public target<amd.xdna.aie2.array>(@array) abi(array_program) abi_layout({binding_count = 1}) @entry_b() asm {
+  lock.init 0, 2, 0, 1
+  lock.init 0, 2, 1, 0
+  group 2
+  program.run @worker, 0, 2 {storage_bytes = 64}
+  dma.load 0, 0, 0, 2, 0, 16 {acquire_lock = 0, release_lock = 1}
+  group 1
+  dma.store 0, 0, 0, 2, 64, 64 {acquire_lock = 1, release_lock = 0, word_d0_wrap = 4, word_d1_step = 12}
+  return
+}
+)";
+  DiagnosticEmissionCapture capture;
+  loom_module_t* module = Parse(kSource);
+  loom_aie2_array_plan_t plans[2] = {};
+  loom_aie2_program_set_t programs[2] = {};
+  const char* names[2] = {"entry_a", "entry_b"};
+  for (int i = 0; i < 2; ++i) {
+    loom_op_t* entry = FindFunction(module, names[i]);
+    ASSERT_NE(entry, nullptr);
+    bool valid = false;
+    IREE_ASSERT_OK(loom_aie2_array_plan_build(
+        module, entry, loom_xdna_npu1_array_family(), &plan_arena_,
+        capture.emitter(), &plans[i], &valid));
+    ASSERT_TRUE(valid);
+    ASSERT_TRUE(Assemble(module, plans[i], &programs[i]));
+  }
+  const loom_aie2_transaction_product_entry_t entries[2] = {
+      {&plans[0], &programs[0], IREE_SV("entry_a")},
+      {&plans[1], &programs[1], IREE_SV("entry_b")},
+  };
+  const loom_aie2_transaction_product_options_t options = {
+      .column_count = 4,
+      .header_column_count = 5,
+      .max_chain_commands = 32,
+  };
+  loom_aie2_transaction_product_t product = {};
+  bool emitted = false;
+  loom_aie2_product_issue_t issue = {};
+  IREE_ASSERT_OK(loom_aie2_transaction_product_emit_entries(
+      entries, 2, &options, &product_arena_, &emitted, &product, &issue));
+  ASSERT_TRUE(emitted) << "issue " << issue.kind << " ordinal "
+                       << issue.ordinal;
+  EXPECT_EQ(product.command_count, 4u);
+  EXPECT_EQ(product.invocation_count, 2u);
+  EXPECT_EQ(product.binding_count, 2u);
+  EXPECT_EQ(product.relocation_count, 4u);
+  const iree_xdna_transaction_image_t schema = ParseProduct(product);
+  ASSERT_EQ(schema.header.entry_count, 2u);
+  ASSERT_EQ(schema.header.binding_count, 2u);
+  ASSERT_EQ(schema.header.relocation_count, 4u);
+  for (uint32_t i = 0; i < 2; ++i) {
+    const auto entry = iree_xdna_transaction_image_entry(&schema, i);
+    EXPECT_TRUE(iree_string_view_equal(
+        iree_xdna_transaction_image_entry_name(&schema, &entry),
+        iree_make_cstring_view(names[i])));
+    EXPECT_EQ(entry.first_binding, i);
+    EXPECT_EQ(entry.binding_count, 1u);
+    const auto binding = iree_xdna_transaction_image_binding(&schema, i);
+    EXPECT_EQ(binding.kind, IREE_XDNA_TRANSACTION_BINDING_KIND_BUFFER);
+    EXPECT_EQ(entry.first_dynamic_relocation, i * 2u);
+    EXPECT_EQ(entry.dynamic_relocation_count, 2u);
+    for (uint32_t r = 0; r < 2; ++r) {
+      const auto relocation =
+          iree_xdna_transaction_image_relocation(&schema, i * 2u + r);
+      EXPECT_EQ(relocation.source_ordinal, 0u);
+      EXPECT_GE(relocation.byte_offset, entry.first_command * 32768u);
+      EXPECT_LT(relocation.byte_offset,
+                (entry.first_command + entry.command_count) * 32768u);
+    }
+    const auto invocation = iree_xdna_transaction_image_invocation(&schema, i);
+    EXPECT_EQ(invocation.first_command, 0u);
+    EXPECT_EQ(invocation.command_count, 2u);
+    EXPECT_EQ(invocation.next_invocation, 0u);
+    EXPECT_EQ(entry.first_command, i * 2u);
+    EXPECT_EQ(entry.command_count, 2u);
+  }
+  // HAL image admission and relocation patching accept the merged product.
+  std::vector<uint8_t> allocation = LoadCommandAllocation(product);
+  ASSERT_GE(allocation.size(), 32768u + 16u);
+}
+
 TEST_F(Aie2ProductTest, SplitsInvocationChainsAtExactBoundaries) {
   std::string source = R"(
 aie2.target<core> @core

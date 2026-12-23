@@ -389,6 +389,35 @@ TEST_F(Aie2LeafCompileTest, CompilesDirectCallWithFixup) {
   EXPECT_EQ(contribution.issue_cycle_count, 7u);
 }
 
+TEST_F(Aie2LeafCompileTest, CompilesNestedHelperWithLinkSaveRestore) {
+  loom_op_t* inner = BuildFunction(IREE_SV("inner"), nullptr, 0, nullptr, 0);
+  loom_builder_t inner_body = EnterBody(inner);
+  loom_op_t* inner_ret = nullptr;
+  IREE_ASSERT_OK(loom_low_return_build(&inner_body, nullptr, 0,
+                                       LOOM_LOCATION_UNKNOWN, &inner_ret));
+  loom_op_t* outer = BuildFunction(IREE_SV("outer"), nullptr, 0, nullptr, 0);
+  loom_builder_t body = EnterBody(outer);
+  loom_op_t* call = nullptr;
+  IREE_ASSERT_OK(loom_low_func_call_build(
+      &body, 0, 0, 0, 0, loom_low_func_def_callee(inner), nullptr, 0, nullptr,
+      0, nullptr, 0, LOOM_LOCATION_UNKNOWN, &call));
+  loom_op_t* ret = nullptr;
+  IREE_ASSERT_OK(
+      loom_low_return_build(&body, nullptr, 0, LOOM_LOCATION_UNKNOWN, &ret));
+  loom_aie2_leaf_compile_options_t options = {};
+  options.call_contracts.query = EmptyCallContract;
+  DiagnosticCapture capture;
+  bool compiled = false;
+  loom_aie2_leaf_contribution_t contribution = {};
+  Compile(outer, false, options, &compiled, &contribution, &capture);
+  ASSERT_TRUE(compiled);
+  EXPECT_EQ(capture.count, 0u);
+  ASSERT_EQ(contribution.call_fixup_count, 1u);
+  EXPECT_EQ(contribution.stack_frame_byte_length, 32u);
+  // Prologue stack adjust, link store, JL+delays, link load, exit adjust, RET.
+  EXPECT_GT(contribution.code_length, 32u);
+}
+
 TEST_F(Aie2LeafCompileTest, CompilesConditionalBranchWithResolvedTargets) {
   const loom_type_t scalar = loom_low_register_type(
       AIE2_CORE_DESCRIPTOR_SET_ID, AIE2_CORE_REG_CLASS_ID_ER, 1);
