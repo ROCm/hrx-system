@@ -24,6 +24,7 @@ package_group(
     name = "implementation",
     packages = [
         "//loom/src/loom/target/arch/amd/xdna/aie2",
+        "//loom/src/loom/target/arch/amd/xdna/aie2/array",
         "//loom/src/loom/target/arch/amd/xdna/aie2/descriptors",
         "//loom/src/loom/target/arch/amd/xdna/aie2/encoding",
         "//loom/src/loom/target/arch/amd/xdna/aie2/lower",
