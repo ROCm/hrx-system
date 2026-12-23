@@ -40,6 +40,7 @@ loom_check_test_suite(
         "refinement_family.cxx-test",
         "refinement_invalid.cxx-test",
         "typed_view_composition.cxx-test",
+        "vector_math_intrinsics.cxx-test",
         "view_allocations.cxx-test",
         "view_allocations_invalid.cxx-test",
         "view_allocations_native.cxx-test",

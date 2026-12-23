@@ -48,6 +48,9 @@ class ShapedIntrinsic {
     TableLookup,
     AbsoluteFloat,
     AbsoluteInteger,
+    ExponentialFloat,
+    SiluFloat,
+    FusedMultiplyAdd,
     MinimumFloat,
     MaximumFloat,
     MinNumber,
@@ -134,6 +137,16 @@ class ShapedIntrinsic {
     uint8_t flags;
     bool operator==(const Absolute&) const = default;
   };
+  struct FloatingUnary {
+    enum class Kind { Exponential, Silu };
+    Kind kind;
+    uint8_t flags;
+    bool operator==(const FloatingUnary&) const = default;
+  };
+  struct FusedMultiplyAdd {
+    uint8_t flags;
+    bool operator==(const FusedMultiplyAdd&) const = default;
+  };
   struct FloatExtremum {
     enum class Kind { Minimum, Maximum, MinNumber, MaxNumber };
 
@@ -174,8 +187,8 @@ class ShapedIntrinsic {
   using Operation =
       std::variant<Splat, Slice, Iota, Concat, Transpose, Interleave, Bitcast,
                    BitFields, Extract, Select, Comparison, TableLookup,
-                   Absolute, FloatExtremum, Dot4i, IntegerExtremum, Dot2f, Dotf,
-                   Reduction>;
+                   Absolute, FloatingUnary, FusedMultiplyAdd, FloatExtremum,
+                   Dot4i, IntegerExtremum, Dot2f, Dotf, Reduction>;
 
   // Admits semantic selectors once. Templates retain this operation until a
   // concrete specialization supplies the signature.

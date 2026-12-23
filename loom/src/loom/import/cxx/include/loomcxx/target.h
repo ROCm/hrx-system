@@ -7,6 +7,8 @@
 #ifndef LOOMCXX_TARGET_H_
 #define LOOMCXX_TARGET_H_
 
+#include <loomcxx/index.h>
+
 namespace loom::target {
 
 // Link-time target identity whose concrete record is supplied by another
@@ -51,6 +53,15 @@ namespace subgroup {
 [[loom::op("target.subgroup.size")]] unsigned size();
 
 }  // namespace subgroup
+
+namespace execution {
+
+// Reads the available execution-unit count of the current deployment scope in
+// launch configuration code. This is a capacity fact, not loaded-kernel
+// occupancy or a throughput guarantee.
+[[loom::op("target.execution.unit.count")]] loom::type::index unit_count();
+
+}  // namespace execution
 
 }  // namespace loom::target
 

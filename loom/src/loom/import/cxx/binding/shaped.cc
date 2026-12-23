@@ -320,6 +320,17 @@ ShapedIntrinsic::Operation ShapedIntrinsic::admit(
     case Member::AbsoluteInteger:
       require_plain("integer vector absolute value has no semantic arguments");
       return Absolute{Absolute::Kind::Integer, 0};
+    case Member::ExponentialFloat:
+      return FloatingUnary{
+          FloatingUnary::Kind::Exponential,
+          math_permissions(unit, diagnostics, attribute, 1, owner)};
+    case Member::SiluFloat:
+      return FloatingUnary{
+          FloatingUnary::Kind::Silu,
+          math_permissions(unit, diagnostics, attribute, 1, owner)};
+    case Member::FusedMultiplyAdd:
+      return FusedMultiplyAdd{
+          math_permissions(unit, diagnostics, attribute, 1, owner)};
     case Member::MinimumFloat:
       return float_extremum(FloatExtremum::Kind::Minimum);
     case Member::MaximumFloat:
@@ -903,6 +914,39 @@ ShapedIntrinsic ShapedIntrinsic::resolve(Operation operation,
     }
     return ShapedIntrinsic(std::move(operation), types.get(result, owner));
   }
+  if (std::holds_alternative<FloatingUnary>(operation)) {
+    if (signature->isVariadic() || signature->parameterTypes().size() != 1) {
+      diagnostics.reject(
+          unit, owner, "floating vector unary operation requires one operand");
+    }
+    const auto* result = types.native_vector(signature->returnType());
+    const auto* input = types.native_vector(signature->parameterTypes()[0]);
+    if (!result || !input || result != input ||
+        !types.is_float(result->elementType())) {
+      diagnostics.reject(
+          unit, owner,
+          "floating vector unary operation requires one floating-point vector "
+          "type for its operand and result");
+    }
+    return ShapedIntrinsic(std::move(operation), types.get(result, owner));
+  }
+  if (std::holds_alternative<FusedMultiplyAdd>(operation)) {
+    if (signature->isVariadic() || signature->parameterTypes().size() != 3) {
+      diagnostics.reject(unit, owner, "vector fma requires three operands");
+    }
+    const auto* result = types.native_vector(signature->returnType());
+    const auto* a = types.native_vector(signature->parameterTypes()[0]);
+    const auto* b = types.native_vector(signature->parameterTypes()[1]);
+    const auto* c = types.native_vector(signature->parameterTypes()[2]);
+    if (!result || result != a || result != b || result != c ||
+        !types.is_float(result->elementType())) {
+      diagnostics.reject(
+          unit, owner,
+          "vector fma requires one floating-point vector type for its "
+          "operands and result");
+    }
+    return ShapedIntrinsic(std::move(operation), types.get(result, owner));
+  }
   if (std::holds_alternative<FloatExtremum>(operation)) {
     if (signature->isVariadic() || signature->parameterTypes().size() != 2) {
       diagnostics.reject(unit, owner,
@@ -1244,6 +1288,17 @@ Value ShapedIntrinsic::call(std::span<const Value> arguments, ValueArena& arena,
           }
           return loom_vector_absi_build(builder, arguments[0].ssa(),
                                         result_type_, location, &op);
+        } else if constexpr (std::is_same_v<T, FloatingUnary>) {
+          auto build = operation.kind == FloatingUnary::Kind::Exponential
+                           ? loom_vector_expf_build
+                           : loom_vector_siluf_build;
+          return build(builder, operation.flags | math_flags,
+                       arguments[0].ssa(), result_type_, location, &op);
+        } else if constexpr (std::is_same_v<T, FusedMultiplyAdd>) {
+          return loom_vector_fmaf_build(builder, operation.flags | math_flags,
+                                        arguments[0].ssa(), arguments[1].ssa(),
+                                        arguments[2].ssa(), result_type_,
+                                        location, &op);
         } else if constexpr (std::is_same_v<T, FloatExtremum>) {
           auto build = operation.kind == FloatExtremum::Kind::Minimum
                            ? loom_vector_minimumf_build

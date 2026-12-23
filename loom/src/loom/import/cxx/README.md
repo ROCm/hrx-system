@@ -446,6 +446,30 @@ intrinsics combine their declared flags with the lexical contract. Float
 precision conversions continue to use their independent `daz` and `ftz`
 subnormal contract.
 
+## Vector transcendental and fused arithmetic
+
+`<loomcxx/vector.h>` exposes lane-wise exponential, SiLU, and fused
+multiply-add operations on native C++ vectors:
+
+```cpp
+using Float4 = float __attribute__((ext_vector_type(4)));
+using Float8 = float __attribute__((ext_vector_type(8)));
+
+Float4 gate(Float4 x) {
+  return loom::vector::approximate::siluf(x);
+}
+
+Float8 accumulate(Float8 a, Float8 b, Float8 c) {
+  return loom::vector::fmaf(a, b, c);
+}
+```
+
+Root-namespace `loom::vector::expf`, `siluf`, and `fmaf` retain strict
+semantics. The `loom::vector::approximate` namespace supplies matching
+permissions with `afn`, which is required for target-native exponential and
+SiLU forms. Operands and results must share one floating-point native vector
+type.
+
 ## Vector dots and reductions
 
 `<loomcxx/vector.h>` exposes seeded dots and reductions without including other
@@ -936,6 +960,30 @@ and AIE2P cores. Large or frequently called helpers can remain shared without
 annotations. The compiler keeps those decisions compatible with the target:
 oversized physical argument lists and unsupported helper storage force
 expansion. `loom::noinline` instead diagnoses an incompatible boundary.
+
+Effect contracts use Loom's existing `pure` and `readonly` vocabulary on
+ordinary functions, template family declarations, and template providers:
+
+```cpp
+[[loom::pure]] unsigned hash_index(unsigned value);
+[[loom::readonly]] int load_value(const int* input);
+
+[[loom::pure]]
+LOOM_TEMPLATE_DECL("guide.dimensions") unsigned dimensions();
+
+[[loom::pure]]
+LOOM_TEMPLATE_DEF(dimensions)
+unsigned dimensions_provider() { return 48u; }
+```
+
+`pure` promises no memory, convergent, or observable effects; `readonly`
+permits deterministic memory reads. The two annotations are mutually
+exclusive. Calls to bodyless declarations, template applications, and
+cross-translation-unit helpers receive the declared contract during call-effect
+inference, so launch configurations and pure callers can use them without
+losing effect information. Definitions are still verified against their
+declared contract. Pure and readonly template families propagate the contract to
+`template.apply`; provider definitions may repeat the same contract.
 
 Stable kernel coordinates and dimensions also work inside ordinary helpers:
 
@@ -2299,6 +2347,27 @@ preprocessor branch or runtime comparison. An exact subgroup condition can
 also appear on the family declaration when every provider and application has
 that requirement. Other comparisons diagnose because the current target
 condition represents exact subgroup size, not a range or exclusion.
+
+Target capacity queries are available to launch configuration code through
+`<loomcxx/target.h>`. `loom::target::execution::unit_count()` returns
+`loom::type::index` and imports as `target.execution.unit.count`, the
+deployment's available execution-unit count:
+
+```cpp
+#include <loomcxx/kernel.h>
+#include <loomcxx/target.h>
+
+static loom::kernel::configuration configure(loom::type::index rows) {
+  loom::type::index units = loom::target::execution::unit_count();
+  loom::type::index workers = loom::index::min(rows, units);
+  return {{loom::index::cast<unsigned>(workers), 1u, 1u}, {64u, 1u, 1u}};
+}
+
+[[loom::kernel(configure)]] void work(loom::type::index rows) {}
+```
+
+Unlike `loom::kernel::subgroup::size()`, this is an immutable launch
+configuration and deployment-capacity fact, not an executing-kernel query.
 
 Providers compose across translation units. A header-only library can publish
 them with its callers, while a provider-only `.cxx` file can import to its own

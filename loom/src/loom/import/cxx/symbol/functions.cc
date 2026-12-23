@@ -270,6 +270,16 @@ uint8_t source_temperature(cxx::FunctionSymbol* function) {
   return 0;
 }
 
+uint8_t source_effect_contract(cxx::FunctionSymbol* function) {
+  if (annotated(function, "pure")) {
+    return LOOM_CALLABLE_EFFECT_CONTRACT_PURE;
+  }
+  if (annotated(function, "readonly")) {
+    return LOOM_CALLABLE_EFFECT_CONTRACT_READONLY;
+  }
+  return LOOM_CALLABLE_EFFECT_CONTRACT_UNSPECIFIED;
+}
+
 bool has_source_visibility(cxx::FunctionSymbol* function,
                            std::string_view visibility) {
   const auto* attribute = semantic_attribute(function, "gnu", "visibility");
@@ -1100,6 +1110,11 @@ bool Functions::admit_declaration(
                 unit_, attribute,
                 "fastmath requires a function declaration or statement");
           }
+          if (name == "pure" || name == "readonly") {
+            diagnostics_.reject(
+                unit_, attribute,
+                "effect contract requires a function declaration");
+          }
         });
   }
   if (function) {
@@ -1107,6 +1122,7 @@ bool Functions::admit_declaration(
     bool found_inline_policy = false;
     bool found_temperature = false;
     bool found_retain = false;
+    bool found_effect_contract = false;
     visit_loom_attributes(
         unit_, attributes,
         [&](std::string_view name, cxx::AttributeAST* attribute) {
@@ -1114,6 +1130,39 @@ bool Functions::admit_declaration(
             diagnostics_.reject(
                 unit_, attribute,
                 "function where contracts must follow the parameter list");
+          }
+          if (name == "pure" || name == "readonly") {
+            if (found_effect_contract) {
+              diagnostics_.reject(
+                  unit_, attribute,
+                  "one effect contract is allowed per declaration");
+            }
+            found_effect_contract = true;
+            if (attribute->attributeArgumentClause) {
+              diagnostics_.reject(unit_, attribute,
+                                  "effect contract takes no argument clause");
+            }
+            if (annotated(function, "pure") &&
+                annotated(function, "readonly")) {
+              diagnostics_.reject(unit_, attribute,
+                                  "pure and readonly cannot be combined");
+            }
+            if (is_kernel_function(function) || annotated(function, "assume") ||
+                annotated(function, "check_case") ||
+                annotated(function, "check_scenario") ||
+                annotated(function, "check_benchmark") ||
+                annotated(function, "command_program") ||
+                annotated(function, "pipeline") ||
+                launches_.is_configuration(function) ||
+                (annotated(function, "op") && ![](const cxx::Attribute* op) {
+                  return op && op->arguments.size() == 2 &&
+                         op->arguments[0]->name() == "template.apply";
+                }(annotation(function, "op")))) {
+              diagnostics_.reject(
+                  unit_, attribute,
+                  "effect contract requires an ordinary source callable or "
+                  "template family");
+            }
           }
           if (name == "inline" || name == "noinline") {
             if (found_inline_policy) {
@@ -2209,6 +2258,10 @@ void Functions::build_declarations(Types& types, Locations& locations,
     if (annotated(symbol, "retain")) {
       flags |= LOOM_FUNC_DECL_BUILD_FLAG_HAS_RETAIN;
     }
+    const uint8_t effect_contract = source_effect_contract(symbol);
+    if (effect_contract != LOOM_CALLABLE_EFFECT_CONTRACT_UNSPECIFIED) {
+      flags |= LOOM_FUNC_DECL_BUILD_FLAG_HAS_EFFECT_CONTRACT;
+    }
     const loom_inline_policy_t inline_policy = source_inline_policy(symbol);
     if (inline_policy != LOOM_INLINE_POLICY_UNSPECIFIED) {
       flags |= LOOM_FUNC_DECL_BUILD_FLAG_HAS_INLINE_POLICY;
@@ -2231,10 +2284,10 @@ void Functions::build_declarations(Types& types, Locations& locations,
         builder, flags, /*visibility=*/0,
         annotated(symbol, "retain") ? LOOM_FUNC_RETAIN_RETAIN : 0,
         import_module, import_symbol,
-        annotated(symbol, "device") ? LOOM_FUNC_CC_DEVICE : 0,
-        /*effect_contract=*/0, temperature, inline_policy, target,
-        source_signature, /*abi=*/0, {}, LOOM_STRING_ID_INVALID, {},
-        callees_.at(instance), arguments.data(), arguments.size(),
+        annotated(symbol, "device") ? LOOM_FUNC_CC_DEVICE : 0, effect_contract,
+        temperature, inline_policy, target, source_signature, /*abi=*/0, {},
+        LOOM_STRING_ID_INVALID, {}, callees_.at(instance), arguments.data(),
+        arguments.size(),
         iree_make_const_byte_span(bound_signature.signature_flags.data(),
                                   bound_signature.signature_flags.size()),
         results.data(), results.size(), nullptr, 0,
@@ -2555,9 +2608,13 @@ DefinedFunction Functions::define(FunctionInstance instance, Types& types,
     const auto& family = *template_family;
     auto target = target_definitions_.reference(symbol);
     bool is_device = annotated(family.function, "device");
+    const uint8_t effect_contract = source_effect_contract(symbol);
     loom_template_def_build_flags_t flags = 0;
     if (is_device) {
       flags |= LOOM_TEMPLATE_DEF_BUILD_FLAG_HAS_CC;
+    }
+    if (effect_contract != LOOM_CALLABLE_EFFECT_CONTRACT_UNSPECIFIED) {
+      flags |= LOOM_TEMPLATE_DEF_BUILD_FLAG_HAS_EFFECT_CONTRACT;
     }
     if (annotated(symbol, "retain")) {
       flags |= LOOM_TEMPLATE_DEF_BUILD_FLAG_HAS_RETAIN;
@@ -2577,8 +2634,8 @@ DefinedFunction Functions::define(FunctionInstance instance, Types& types,
     check(loom_template_def_build(
         builder, flags, family.reference, /*visibility=*/0,
         annotated(symbol, "retain") ? LOOM_TEMPLATE_RETAIN_RETAIN : 0,
-        is_device ? LOOM_TEMPLATE_CC_DEVICE : 0,
-        /*effect_contract=*/0, /*temperature=*/0, target,
+        is_device ? LOOM_TEMPLATE_CC_DEVICE : 0, effect_contract,
+        /*temperature=*/0, target,
         loom_make_parameterized_attr_array(requirements.data(),
                                            requirements.size()),
         template_definition->priority.value_or(0),
@@ -2597,6 +2654,7 @@ DefinedFunction Functions::define(FunctionInstance instance, Types& types,
         requires_inline ? LOOM_INLINE_POLICY_INLINE
                         : source_inline_policy(symbol);
     const uint8_t temperature = source_temperature(symbol);
+    const uint8_t effect_contract = source_effect_contract(symbol);
     const loom_attribute_t source_signature =
         requires_inline ? loom_attr_absent()
                         : build_c_source_signature(unit_, diagnostics_, module_,
@@ -2613,6 +2671,9 @@ DefinedFunction Functions::define(FunctionInstance instance, Types& types,
                  ? LOOM_FUNC_DEF_BUILD_FLAG_HAS_INLINE_POLICY
                  : 0) |
             (temperature != 0 ? LOOM_FUNC_DEF_BUILD_FLAG_HAS_TEMPERATURE : 0) |
+            (effect_contract != LOOM_CALLABLE_EFFECT_CONTRACT_UNSPECIFIED
+                 ? LOOM_FUNC_DEF_BUILD_FLAG_HAS_EFFECT_CONTRACT
+                 : 0) |
             (link_once ? LOOM_FUNC_DEF_BUILD_FLAG_HAS_LINKAGE : 0) |
             (loom_symbol_ref_is_valid(target)
                  ? LOOM_FUNC_DEF_BUILD_FLAG_HAS_TARGET
@@ -2625,9 +2686,8 @@ DefinedFunction Functions::define(FunctionInstance instance, Types& types,
         exported_.contains(symbol) ? LOOM_FUNC_VISIBILITY_PUBLIC : 0,
         link_once ? LOOM_SYMBOL_LINKAGE_LINK_ONCE : 0,
         annotated(symbol, "retain") ? LOOM_FUNC_RETAIN_RETAIN : 0,
-        annotated(symbol, "device") ? LOOM_FUNC_CC_DEVICE : 0,
-        /*effect_contract=*/0, temperature, inline_policy, target,
-        source_signature, 0, {}, 0, {},
+        annotated(symbol, "device") ? LOOM_FUNC_CC_DEVICE : 0, effect_contract,
+        temperature, inline_policy, target, source_signature, 0, {}, 0, {},
         callees_.at({symbol->canonical(), instance.receiver_abi}),
         arguments.data(), arguments.size(),
         iree_make_const_byte_span(callable_signature.signature_flags.data(),

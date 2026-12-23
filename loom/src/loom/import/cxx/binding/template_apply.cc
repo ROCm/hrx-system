@@ -27,6 +27,19 @@
 #include "loom/ops/template/ops.h"
 
 namespace loom::cxx_import {
+namespace {
+
+uint8_t source_effect_contract(cxx::FunctionSymbol* function) {
+  if (annotated(function, "pure")) {
+    return LOOM_CALLABLE_EFFECT_CONTRACT_PURE;
+  }
+  if (annotated(function, "readonly")) {
+    return LOOM_CALLABLE_EFFECT_CONTRACT_READONLY;
+  }
+  return LOOM_CALLABLE_EFFECT_CONTRACT_UNSPECIFIED;
+}
+
+}  // namespace
 
 cxx::FunctionSymbol* TemplateApplyIntrinsic::resolve_family_argument(
     cxx::TranslationUnit& unit, Diagnostics& diagnostics,
@@ -145,9 +158,13 @@ loom_symbol_ref_t TemplateApplyIntrinsic::materialize(
     const size_t result_count = signature.types.size() - argument_count;
     const loom_type_t* result_types =
         result_count ? signature.types.data() + argument_count : nullptr;
+    const uint8_t effect_contract = source_effect_contract(family_->function);
     auto build_flags = annotated(family_->function, "device")
                            ? LOOM_TEMPLATE_DECL_BUILD_FLAG_HAS_CC
                            : 0;
+    if (effect_contract != LOOM_CALLABLE_EFFECT_CONTRACT_UNSPECIFIED) {
+      build_flags |= LOOM_TEMPLATE_DECL_BUILD_FLAG_HAS_EFFECT_CONTRACT;
+    }
     auto predicates =
         contracts_->bind(family_->function, types, signature.identities,
                          FunctionContractSignature::Flattened, owner);
@@ -166,7 +183,7 @@ loom_symbol_ref_t TemplateApplyIntrinsic::materialize(
         &declaration_builder, build_flags, /*visibility=*/0,
         /*retain=*/0,
         annotated(family_->function, "device") ? LOOM_TEMPLATE_CC_DEVICE : 0,
-        /*effect_contract=*/0, /*temperature=*/0, loom_symbol_ref_null(),
+        effect_contract, /*temperature=*/0, loom_symbol_ref_null(),
         loom_make_parameterized_attr_array(requirements.data(),
                                            requirements.size()),
         reference, argument_types, argument_count,
@@ -197,12 +214,16 @@ std::optional<Value> TemplateApplyIntrinsic::call(
     std::array<const cxx::Type*, 1> sources = {family_->result_type};
     results = bind_signature(types, sources, owner, builder);
   }
+  const uint8_t effect_contract = source_effect_contract(family_->function);
   loom_op_t* op;
   check(loom_template_apply_build(
-      builder, /*build_flags=*/0, family, operands.data(), operands.size(),
-      /*effect_contract=*/0, /*temperature=*/0, results.types.data(),
-      results.types.size(), /*tied_results=*/nullptr, /*tied_result_count=*/0,
-      location, &op));
+      builder,
+      effect_contract != LOOM_CALLABLE_EFFECT_CONTRACT_UNSPECIFIED
+          ? LOOM_TEMPLATE_APPLY_BUILD_FLAG_HAS_EFFECT_CONTRACT
+          : 0,
+      family, operands.data(), operands.size(), effect_contract,
+      /*temperature=*/0, results.types.data(), results.types.size(),
+      /*tied_results=*/nullptr, /*tied_result_count=*/0, location, &op));
   if (!family_->result_type) {
     return std::nullopt;
   }
