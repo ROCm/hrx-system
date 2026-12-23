@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from loom.target.arch.amd.xdna.array.model import (
+    Architecture,
     ArrayFamily,
     Provenance,
     validate_array_family,
@@ -123,6 +124,15 @@ def validate_device_profile(profile: DeviceProfile) -> None:
     required_provenance = Provenance.XDNA_DRIVER | Provenance.HARDWARE
     if profile.provenance & required_provenance != required_provenance:
         raise ValueError(f"{profile.key}: profile provenance is incomplete")
+
+
+def profiles_for_architecture(
+    profiles: tuple[DeviceProfile, ...], architecture: Architecture
+) -> tuple[DeviceProfile, ...]:
+    """Returns deployment profiles bound to |architecture| in declaration order."""
+    return tuple(
+        profile for profile in profiles if profile.array_family.architecture is architecture
+    )
 
 
 def resolve_pci_profile(

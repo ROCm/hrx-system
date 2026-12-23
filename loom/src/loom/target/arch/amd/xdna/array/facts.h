@@ -17,6 +17,8 @@ extern "C" {
 
 // Independent AIE instruction-set identity selected by an array family.
 typedef enum loom_xdna_architecture_e {
+  // Values are a stable native ABI; existing enumerators never renumber.
+  LOOM_XDNA_ARCHITECTURE_AIE2 = 2,
   LOOM_XDNA_ARCHITECTURE_AIE2P = 3,
   LOOM_XDNA_ARCHITECTURE_AIE4 = 4,
 } loom_xdna_architecture_t;
@@ -275,6 +277,7 @@ typedef struct loom_xdna_tile_row_t {
 } loom_xdna_tile_row_t;
 
 // Complete materialized physical-array facts shared by device profiles.
+// Multiple families may coexist in one build, keyed by architecture identity.
 typedef struct loom_xdna_array_family_t {
   // Stable semantic family key.
   const char* key;
@@ -379,6 +382,11 @@ extern const loom_xdna_array_family_t loom_xdna_npu2_partitions[];
 
 // Returns the complete immutable NPU2 physical-array family.
 const loom_xdna_array_family_t* loom_xdna_npu2_array_family(void);
+
+// Returns the complete immutable array family registered for |architecture|,
+// or NULL when that architecture has no materialized family in this build.
+const loom_xdna_array_family_t* loom_xdna_array_family_for_architecture(
+    loom_xdna_architecture_t architecture);
 
 // Returns the tile facts at an admitted physical coordinate. Generated family
 // rows cover every physical row exactly once.

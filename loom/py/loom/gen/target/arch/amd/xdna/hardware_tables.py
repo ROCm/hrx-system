@@ -18,6 +18,8 @@ from loom.gen.support.files import write_text_file
 from loom.gen.support.generated_file import line_comment_header
 from loom.target.arch.amd.xdna.array.model import (
     Architecture,
+    ArrayFamily,
+    ArrayFamilyRegistry,
     RegisterAccess,
     RegisterField,
     RegisterModule,
@@ -36,7 +38,10 @@ from loom.target.arch.amd.xdna.array.npu2 import (
     NPU2_ARRAY_FAMILY,
     REGISTER_DATABASE_VERSION,
 )
-from loom.target.arch.amd.xdna.device.model import validate_device_profile
+from loom.target.arch.amd.xdna.device.model import (
+    profiles_for_architecture,
+    validate_device_profile,
+)
 from loom.target.arch.amd.xdna.device.strix import DEVICE_PROFILES
 
 
@@ -54,6 +59,21 @@ def _header() -> list[str]:
         ),
     ]
 
+
+# Stable C ABI architecture values; existing enumerators must never renumber.
+_ARCHITECTURE_IDS = {
+    Architecture.AIE2: "LOOM_XDNA_ARCHITECTURE_AIE2",
+    Architecture.AIE2P: "LOOM_XDNA_ARCHITECTURE_AIE2P",
+    Architecture.AIE4: "LOOM_XDNA_ARCHITECTURE_AIE4",
+}
+# Complete family-table partitions symbol registered for each family key.
+_FAMILY_PARTITIONS_SYMBOLS = {
+    NPU2_ARRAY_FAMILY.key: "loom_xdna_npu2_partitions",
+}
+# Registered source families. Only existing NPU2 facts are materialized; a
+# future NPU1 family adds its Python source and extends this registry without
+# parameterizing or cloning the NPU2/AIE2P backend.
+ARRAY_FAMILIES = ArrayFamilyRegistry((NPU2_ARRAY_FAMILY,))
 
 _TILE_KIND_IDS = {
     TileKind.SHIM_NOC: "LOOM_XDNA_TILE_KIND_SHIM_NOC",
@@ -89,9 +109,8 @@ _REGISTER_ACCESS_IDS = {
 }
 
 
-def emit_array_facts() -> str:
-    """Emits compact native NPU2 topology and resource facts."""
-    family = NPU2_ARRAY_FAMILY
+def emit_array_facts(family: ArrayFamily = NPU2_ARRAY_FAMILY) -> str:
+    """Emits compact native topology and resource facts for one family."""
     validate_array_family(family)
 
     rows = tile_address_rows(family)
@@ -236,7 +255,7 @@ def emit_array_facts() -> str:
     partition_fields = [
         f'    .key = "{c_string_literal(family.key)}",',
         f"    .revision = {family.revision},",
-        "    .architecture = LOOM_XDNA_ARCHITECTURE_AIE2P,",
+        f"    .architecture = {_ARCHITECTURE_IDS[family.architecture]},",
         f"    .row_count = {family.row_count},",
         f"    .address_row_count = {len(last_rows)},",
         f"    .dma_channels_per_column = {{{sender_count}, {receiver_count}}},",
@@ -388,7 +407,7 @@ def emit_device_profiles() -> str:
                 f"        .identity = UINT64_C(0x{profile.identity:016x}),",
                 f"        .firmware_abi_identity = UINT64_C(0x{firmware.identity:016x}),",
                 f"        .available_column_mask = UINT64_C(0x{profile.available_column_mask:016x}),",
-                f"        .array_family = &loom_xdna_npu2_partitions[{profile.array_family.column_count - 1}],",
+                f"        .array_family = &{_FAMILY_PARTITIONS_SYMBOLS[profile.array_family.key]}[{profile.array_family.column_count - 1}],",
                 f"        .revision = UINT32_C({profile.revision}),",
                 f"        .provenance_bits = UINT32_C(0x{int(profile.provenance):08x}),",
                 f"        .pci_vendor_id = UINT16_C(0x{profile.pci.vendor_id:04x}),",
@@ -422,16 +441,22 @@ def emit_device_profiles() -> str:
 def emit_aie2p_target_profiles() -> str:
     """Emits immutable AIE2P compiler-profile rows over device profiles."""
     profile_lines: list[str] = []
+    aie2p_profile_keys = {
+        profile.key
+        for profile in profiles_for_architecture(
+            DEVICE_PROFILES, Architecture.AIE2P
+        )
+    }
     for index, profile in enumerate(DEVICE_PROFILES):
         validate_device_profile(profile)
-        if profile.array_family.architecture is not Architecture.AIE2P:
+        if profile.key not in aie2p_profile_keys:
             continue
         # Each device profile describes a contiguous array. Only the bare
         # endpoint lets offline compilation infer the occupied columns.
         family = profile.array_family
         for columns in (0, *range(profile.minimum_partition_column_count, family.column_count + 1)):
             key = f"{profile.key}:{columns}x{family.row_count}" if columns else profile.key
-            partition = f"&loom_xdna_npu2_partitions[{columns - 1}]" if columns else "NULL"
+            partition = f"&{_FAMILY_PARTITIONS_SYMBOLS[family.key]}[{columns - 1}]" if columns else "NULL"
             profile_lines.extend(
                 [
                     "    {",

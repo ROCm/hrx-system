@@ -74,6 +74,23 @@ TEST(XdnaArrayFactsTest, IndexesAllDmaQueuesDenselyInEachDirection) {
   }
 }
 
+TEST(XdnaArrayFactsTest, ArchitectureIdentityIsStableAndMultiFamilyLookupWorks) {
+  // Existing native values remain stable; AIE2 is registered for the future
+  // NPU1 family without inventing NPU1 facts in this change.
+  EXPECT_EQ(LOOM_XDNA_ARCHITECTURE_AIE2, 2);
+  EXPECT_EQ(LOOM_XDNA_ARCHITECTURE_AIE2P, 3);
+  EXPECT_EQ(LOOM_XDNA_ARCHITECTURE_AIE4, 4);
+  EXPECT_EQ(loom_xdna_array_family_for_architecture(
+                LOOM_XDNA_ARCHITECTURE_AIE2P),
+            loom_xdna_npu2_array_family());
+  EXPECT_EQ(loom_xdna_array_family_for_architecture(
+                LOOM_XDNA_ARCHITECTURE_AIE2),
+            nullptr);
+  EXPECT_EQ(
+      loom_xdna_array_family_for_architecture(LOOM_XDNA_ARCHITECTURE_AIE4),
+      nullptr);
+}
+
 TEST(XdnaArrayFactsTest, ExposesCompleteNpu2Topology) {
   const loom_xdna_array_family_t* family = loom_xdna_npu2_array_family();
   EXPECT_STREQ(family->key, "amd.xdna.npu2");

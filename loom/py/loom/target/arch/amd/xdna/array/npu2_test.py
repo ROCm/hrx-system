@@ -11,6 +11,8 @@ from dataclasses import replace
 import pytest
 
 from loom.target.arch.amd.xdna.array.model import (
+    Architecture,
+    ArrayFamilyRegistry,
     Provenance,
     RegisterAccess,
     RegisterModule,
@@ -989,3 +991,25 @@ def test_validator_rejects_invalid_connection_masks(change: str) -> None:
     rows[index] = replace(row, connections=connections)
     with pytest.raises(ValueError, match="invalid stream connection masks"):
         validate_array_family(replace(NPU2_ARRAY_FAMILY, stream_ports=tuple(rows)))
+
+
+def test_architecture_identity_and_multi_family_registry() -> None:
+    assert Architecture.AIE2.value == "aie2"
+    assert Architecture.AIE2P.value == "aie2p"
+    registry = ArrayFamilyRegistry((NPU2_ARRAY_FAMILY,))
+    assert registry.for_architecture(Architecture.AIE2P) is NPU2_ARRAY_FAMILY
+    assert registry.for_architecture(Architecture.AIE2) is None
+    assert registry.for_key(NPU2_ARRAY_FAMILY.key) is NPU2_ARRAY_FAMILY
+    synthetic_npu1 = replace(
+        NPU2_ARRAY_FAMILY,
+        key="test.npu1",
+        architecture=Architecture.AIE2,
+    )
+    multi = ArrayFamilyRegistry((NPU2_ARRAY_FAMILY, synthetic_npu1))
+    assert multi.for_architecture(Architecture.AIE2P) is NPU2_ARRAY_FAMILY
+    assert multi.for_architecture(Architecture.AIE2) is synthetic_npu1
+    with pytest.raises(ValueError, match="duplicate array family architecture"):
+        ArrayFamilyRegistry((NPU2_ARRAY_FAMILY, replace(synthetic_npu1, key="test.other", architecture=Architecture.AIE2P)))
+    duplicate_key = replace(synthetic_npu1, architecture=Architecture.AIE4)
+    with pytest.raises(ValueError, match="duplicate array family key"):
+        ArrayFamilyRegistry((synthetic_npu1, duplicate_key))

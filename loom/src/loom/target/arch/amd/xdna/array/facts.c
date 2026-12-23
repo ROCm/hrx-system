@@ -13,6 +13,19 @@ const loom_xdna_array_family_t* loom_xdna_npu2_array_family(void) {
                                     1];
 }
 
+const loom_xdna_array_family_t* loom_xdna_array_family_for_architecture(
+    loom_xdna_architecture_t architecture) {
+  switch (architecture) {
+    case LOOM_XDNA_ARCHITECTURE_AIE2P:
+      return loom_xdna_npu2_array_family();
+    case LOOM_XDNA_ARCHITECTURE_AIE2:
+    case LOOM_XDNA_ARCHITECTURE_AIE4:
+      return NULL;
+    default:
+      return NULL;
+  }
+}
+
 uint64_t loom_xdna_array_tile_address_extent(
     const loom_xdna_array_family_t* family, uint16_t column_count,
     uint32_t address) {

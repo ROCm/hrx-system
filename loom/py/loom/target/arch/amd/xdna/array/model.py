@@ -32,7 +32,10 @@ class Provenance(IntFlag):
 class Architecture(Enum):
     """Independent AIE instruction-set identity."""
 
+    # Existing member spellings/values are part of the Python schema ABI.
+    AIE2 = "aie2"
     AIE2P = "aie2p"
+    AIE4 = "aie4"
 
 
 class TileKind(Enum):
@@ -252,6 +255,50 @@ class ArrayFamily:
     stream_ports: tuple[StreamPortRange, ...]
     registers: tuple[RegisterPattern, ...]
     provenance: Provenance
+
+
+class ArrayFamilyRegistry:
+    """Validated immutable registry of materialized array families.
+
+    Families remain distinct source records keyed by their stable key and
+    instruction-set architecture. The C ABI carries the architecture identity
+    independently, so each architecture maps to at most one complete family.
+    """
+
+    def __init__(self, families: tuple[ArrayFamily, ...] = ()) -> None:
+        validated: list[ArrayFamily] = []
+        keys: set[str] = set()
+        architectures: set[Architecture] = set()
+        for family in families:
+            validate_array_family(family)
+            if family.key in keys:
+                raise ValueError(f"duplicate array family key: {family.key}")
+            if family.architecture in architectures:
+                raise ValueError(
+                    f"duplicate array family architecture: {family.architecture.value}"
+                )
+            keys.add(family.key)
+            architectures.add(family.architecture)
+            validated.append(family)
+        self._families = tuple(validated)
+
+    @property
+    def families(self) -> tuple[ArrayFamily, ...]:
+        return self._families
+
+    def for_architecture(self, architecture: Architecture) -> ArrayFamily | None:
+        """Returns the registered family for |architecture|, or None."""
+        for family in self._families:
+            if family.architecture is architecture:
+                return family
+        return None
+
+    def for_key(self, key: str) -> ArrayFamily | None:
+        """Returns the registered family for |key|, or None."""
+        for family in self._families:
+            if family.key == key:
+                return family
+        return None
 
 
 def tile_resource_totals(family: ArrayFamily, tile: TileFacts) -> TileResourceTotals:

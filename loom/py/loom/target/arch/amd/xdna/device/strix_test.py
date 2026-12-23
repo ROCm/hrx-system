@@ -10,8 +10,10 @@ from dataclasses import replace
 
 import pytest
 
+from loom.target.arch.amd.xdna.array.model import Architecture
 from loom.target.arch.amd.xdna.device.model import (
     DeviceProfile,
+    profiles_for_architecture,
     resolve_pci_profile,
     validate_device_profile,
 )
@@ -70,3 +72,8 @@ def test_physical_array_coordinates_must_fit_the_profile_encoding() -> None:
     invalid_profile = replace(STRIX_HALO_PROFILE, physical_column_origin=0xFFFF)
     with pytest.raises(ValueError, match="physical columns overflow coordinates"):
         validate_device_profile(invalid_profile)
+
+
+def test_profiles_are_filtered_by_architecture_with_other_families_supported() -> None:
+    assert profiles_for_architecture(DEVICE_PROFILES, Architecture.AIE2P) == DEVICE_PROFILES
+    assert profiles_for_architecture(DEVICE_PROFILES, Architecture.AIE2) == ()
