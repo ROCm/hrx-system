@@ -4,12 +4,29 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-load("//loom/build_tools/bazel:build_defs.bzl", "loom_cc_library", "loom_cc_test")
+load(
+    "//loom/build_tools/bazel:build_defs.bzl",
+    "loom_cc_library",
+    "loom_cc_test",
+    "loom_config_compatible_with",
+)
+load("//loom/build_tools/bazel:loom_check.bzl", "loom_check_test_suite")
 
 package(
     default_visibility = ["//visibility:private"],
     features = ["layering_check"],
-    licenses = ["notice"],  # Apache 2.0
+    licenses = ["notice"],
+)
+
+package_group(
+    name = "implementation",
+    packages = [
+        "//loom/src/loom/target/arch/amd/xdna/aie2",
+        "//loom/src/loom/target/arch/amd/xdna/aie2/encoding",
+        "//loom/src/loom/target/arch/amd/xdna/aie2/machine",
+        "//loom/src/loom/target/arch/amd/xdna/aie2/ops",
+        "//loom/src/loom/target/arch/amd/xdna/aie2/records",
+    ],
 )
 
 loom_cc_library(
@@ -19,6 +36,9 @@ loom_cc_library(
     visibility = ["//loom/src/loom/target/arch/amd/xdna/aie2:__subpackages__"],
     deps = [
         "//loom/src/loom/target:facts",
+        "//loom/src/loom/target:facts_builder",
+        "//loom/src/loom/target/arch/amd/xdna/aie2/records:record_defs",
+        "//loom/src/loom/target/arch/amd/xdna/aie2/records:target_records",
         "//loom/src/loom/target/arch/amd/xdna/array:facts",
         "//loom/src/loom/target/arch/amd/xdna/device:deployment",
         "//loom/src/loom/target/arch/amd/xdna/device:profile",
@@ -37,9 +57,37 @@ loom_cc_library(
     deps = [
         ":facts",
         "//loom/src/loom/target:profile",
+        "//loom/src/loom/target/arch/amd/xdna/aie2/records:target_records",
         "//loom/src/loom/target/arch/amd/xdna/array:facts",
         "//loom/src/loom/target/arch/amd/xdna/device:deployment",
         "//loom/src/loom/target/arch/amd/xdna/device:profile",
+        "//runtime/src/iree/base",
+    ],
+)
+
+loom_cc_library(
+    name = "provider",
+    srcs = ["provider.c"],
+    hdrs = ["provider.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":facts",
+        ":profile",
+        "//loom/src/loom/target:provider",
+        "//loom/src/loom/target/arch/amd/xdna/aie2/ops",
+        "//runtime/src/iree/base",
+    ],
+)
+
+loom_cc_library(
+    name = "ir_provider",
+    srcs = ["ir_provider.c"],
+    hdrs = ["ir_provider.h"],
+    visibility = ["//loom/src/loom/target/configured:__pkg__"],
+    deps = [
+        ":facts",
+        "//loom/src/loom/target:provider",
+        "//loom/src/loom/target/arch/amd/xdna/aie2/ops",
         "//runtime/src/iree/base",
     ],
 )
@@ -52,10 +100,34 @@ loom_cc_test(
         ":profile",
         "//loom/src/loom/target:facts_builder",
         "//loom/src/loom/target:profile",
+        "//loom/src/loom/target/arch/amd/xdna/aie2/records:record_defs",
         "//loom/src/loom/target/arch/amd/xdna/array:facts",
         "//loom/src/loom/target/arch/amd/xdna/device:profile",
         "//runtime/src/iree/base/internal:arena",
         "//runtime/src/iree/testing:gtest",
         "//runtime/src/iree/testing:gtest_main",
     ],
+)
+
+loom_cc_test(
+    name = "provider_test",
+    srcs = ["provider_test.cc"],
+    deps = [
+        ":facts",
+        ":profile",
+        ":provider",
+        "//loom/src/loom/target:provider",
+        "//loom/src/loom/target:selection",
+        "//loom/src/loom/target/arch/amd/xdna/aie2/records:record_defs",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
+loom_check_test_suite(
+    name = "test",
+    srcs = ["target_record.loom-test"],
+    target_compatible_with = loom_config_compatible_with([
+        "//loom/config/arch:aie2",
+    ]),
 )

@@ -19,11 +19,6 @@ extern "C" {
 // AIE2 target profile identity.
 extern const loom_target_profile_type_t loom_aie2_target_profile_type;
 
-// AIE2 target bundles.
-extern const loom_target_bundle_t loom_aie2_core_target_bundle;
-extern const loom_target_bundle_t loom_aie2_array_target_bundle;
-extern const loom_target_bundle_table_t loom_aie2_target_bundles;
-
 // Non-allocating selector lookup. Unknown selectors return NULL.
 const loom_xdna_target_profile_t* loom_aie2_lookup_profile(
     iree_string_view_t selector);

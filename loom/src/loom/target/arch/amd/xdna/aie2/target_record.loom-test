@@ -1,0 +1,16 @@
+// RUN: roundtrip
+
+aie2.target<core> @tile
+
+aie2.target<array> @array {device_profile = "amd.xdna.phoenix.1502_00:2x6"}
+
+// ====
+
+// RUN: verify
+
+aie2.target<core> @tile
+aie2.target<array> @array {device_profile = "amd.xdna.phoenix.1502_00"}
+
+func.def target(@tile) @identity(%value: i32) -> (i32) {
+  func.return %value : i32
+}

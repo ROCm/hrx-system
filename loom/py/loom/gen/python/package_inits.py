@@ -78,6 +78,10 @@ PACKAGE_INITS = (
         "Representation utilities shared by independent AMD XDNA AIE targets.",
     ),
     PackageInit(
+        "loom/py/loom/target/arch/amd/xdna/aie2/__init__.py",
+        "AMD XDNA AIE2 (Phoenix/NPU1) target descriptor inputs.",
+    ),
+    PackageInit(
         "loom/py/loom/target/arch/amd/xdna/aie2p/__init__.py",
         "AMD XDNA AIE2P target descriptor inputs.",
     ),

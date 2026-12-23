@@ -9,6 +9,7 @@
 #ifndef LOOM_TARGET_ARCH_AMD_XDNA_AIE2_FACTS_H_
 #define LOOM_TARGET_ARCH_AMD_XDNA_AIE2_FACTS_H_
 
+#include "loom/target/arch/amd/xdna/aie2/records/target_records.h"
 #include "loom/target/arch/amd/xdna/device/deployment.h"
 #include "loom/target/arch/amd/xdna/device/profile.h"
 #include "loom/target/facts.h"
@@ -16,13 +17,6 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-// Program contract selected by an AIE2 target profile.
-typedef enum loom_aie2_target_kind_e {
-  LOOM_AIE2_TARGET_KIND_CORE = 1,
-  LOOM_AIE2_TARGET_KIND_ARRAY = 2,
-  LOOM_AIE2_TARGET_KIND_COUNT_ = 3,
-} loom_aie2_target_kind_t;
 
 typedef struct loom_aie2_target_facts_t {
   // Target-neutral facts shared by all target families.

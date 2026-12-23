@@ -16,6 +16,7 @@ GENERATOR_VISIBILITY = [
     "//loom/src/loom/ops:__pkg__",
     "//loom/src/loom/ops:__subpackages__",
     "//loom/src/loom/target/arch/amdgpu/ops:__pkg__",
+    "//loom/src/loom/target/arch/amd/xdna/aie2/ops:__pkg__",
     "//loom/src/loom/target/arch/amd/xdna/aie2p/ops:__pkg__",
     "//loom/src/loom/target/arch/spirv/ops:__pkg__",
     "//loom/src/loom/target/arch/vm/ops:__pkg__",
@@ -106,6 +107,13 @@ iree_py_binary(
     main_module = "loom.gen.ops.c_tables",
     visibility = GENERATOR_VISIBILITY,
     deps = C_TABLES_BASE_DEPS + ["//loom/py/loom/target/arch/amdgpu:dialect"],
+)
+
+iree_py_binary(
+    name = "c_tables_aie2_generator",
+    main_module = "loom.gen.ops.c_tables",
+    visibility = GENERATOR_VISIBILITY,
+    deps = C_TABLES_BASE_DEPS + ["//loom/py/loom/target/arch/amd/xdna/aie2:dialect"],
 )
 
 iree_py_binary(

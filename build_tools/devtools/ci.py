@@ -890,7 +890,7 @@ def xdna_steps(targets: tuple[str, ...], config: str | None) -> list[CiStep]:
     )
     return [
         bazel_configure_step(
-            enabled_loom_architectures=("aie2p", "vm"),
+            enabled_loom_architectures=("aie2", "aie2p", "vm"),
             enabled_loom_artifact_formats=("elf", "vm"),
             enabled_loom_execution_substrates=("iree_hal", "iree_vm"),
             extra_options=options,
@@ -1316,7 +1316,7 @@ def cmake_xdna_steps(command_name: str, sanitizer: str | None) -> list[CiStep]:
         cmake_configure_step(
             command_name,
             enabled_drivers=("amd-xdna",),
-            enabled_loom_architectures=("aie2p", "vm"),
+            enabled_loom_architectures=("aie2", "aie2p", "vm"),
             enabled_loom_artifact_formats=("elf", "vm"),
             enabled_loom_execution_substrates=("iree_hal", "iree_vm"),
             sanitizer=sanitizer,

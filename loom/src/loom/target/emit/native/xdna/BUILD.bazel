@@ -22,6 +22,9 @@ loom_cc_library(
     srcs = ["elf_compiler_provider.c"],
     hdrs = ["elf_compiler_provider.h"],
     copts = iree_select({
+        "//loom/config/arch:aie2": ["-DLOOM_XDNA_HAVE_AIE2=1"],
+        "//conditions:default": [],
+    }) + iree_select({
         "//loom/config/emit:aie2p_elf": ["-DLOOM_XDNA_HAVE_AIE2P=1"],
         "//conditions:default": [],
     }) + iree_select({
@@ -37,6 +40,12 @@ loom_cc_library(
         "//loom/src/loom/target:provider",
         "//loom/src/loom/target/arch/amd/xdna/array:artifact",
     ] + iree_select({
+        "//loom/config/arch:aie2": [
+            "//loom/src/loom/target/arch/amd/xdna/aie2:provider",
+            "//loom/src/loom/target/arch/amd/xdna/aie2:profile",
+        ],
+        "//conditions:default": [],
+    }) + iree_select({
         "//loom/config/emit:aie2p_elf": [
             "//loom/src/loom/target/arch/amd/xdna/aie2p:provider",
             "//loom/src/loom/target/arch/amd/xdna/aie2p:target_facts",

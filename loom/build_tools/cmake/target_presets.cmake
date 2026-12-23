@@ -4,6 +4,7 @@
 # Data only: loom_project.cmake owns preset resolution.
 
 set(_LOOM_CAPABILITY_ARCHITECTURES
+  "aie2"
   "aie2p"
   "aie4"
   "amdgpu"
@@ -90,6 +91,7 @@ set(_LOOM_TARGET_PRESET_AMD_GPU_EXECUTION
 set(_LOOM_TARGET_PRESET_AMD_NPU_OPTION "LOOM_TARGET_ALL_AMD_NPU")
 set(_LOOM_TARGET_PRESET_AMD_NPU_DESCRIPTION "Build Loom AMD NPU and supporting VM capabilities.")
 set(_LOOM_TARGET_PRESET_AMD_NPU_ARCHITECTURES
+  "aie2"
   "aie2p"
   "aie4"
   "vm"
@@ -106,6 +108,7 @@ set(_LOOM_TARGET_PRESET_AMD_NPU_EXECUTION
 set(_LOOM_TARGET_PRESET_AMD_OPTION "LOOM_TARGET_ALL_AMD")
 set(_LOOM_TARGET_PRESET_AMD_DESCRIPTION "Build Loom AMD GPU, NPU, and supporting VM capabilities.")
 set(_LOOM_TARGET_PRESET_AMD_ARCHITECTURES
+  "aie2"
   "aie2p"
   "aie4"
   "amdgpu"
@@ -153,6 +156,7 @@ set(_LOOM_TARGET_PRESET_WASM_EXECUTION
 set(_LOOM_TARGET_PRESET_DEFAULT_OPTION "LOOM_TARGET_DEFAULT")
 set(_LOOM_TARGET_PRESET_DEFAULT_DESCRIPTION "Build the ordinary non-WebAssembly Loom target set.")
 set(_LOOM_TARGET_PRESET_DEFAULT_ARCHITECTURES
+  "aie2"
   "aie2p"
   "aie4"
   "amdgpu"
@@ -173,6 +177,7 @@ set(_LOOM_TARGET_PRESET_DEFAULT_EXECUTION
 set(_LOOM_TARGET_PRESET_ALL_OPTION "LOOM_TARGET_ALL")
 set(_LOOM_TARGET_PRESET_ALL_DESCRIPTION "Build every Loom target capability.")
 set(_LOOM_TARGET_PRESET_ALL_ARCHITECTURES
+  "aie2"
   "aie2p"
   "aie4"
   "amdgpu"

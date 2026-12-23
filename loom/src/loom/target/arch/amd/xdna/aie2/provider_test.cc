@@ -1,0 +1,84 @@
+// Copyright 2026 The IREE Authors
+//
+// Licensed under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+#include "loom/target/arch/amd/xdna/aie2/provider.h"
+
+#include "iree/testing/gtest.h"
+#include "iree/testing/status_matchers.h"
+#include "loom/target/arch/amd/xdna/aie2/facts.h"
+#include "loom/target/arch/amd/xdna/aie2/profile.h"
+#include "loom/target/arch/amd/xdna/aie2/records/target_records.h"
+#include "loom/target/selection.h"
+
+namespace loom {
+namespace {
+
+TEST(Aie2ProviderTest, SelectsNamedPhoenixProfileFromProviderEnvironment) {
+  EXPECT_NE(loom_aie2_target_provider.profile_type, nullptr);
+  EXPECT_NE(loom_aie2_target_provider.select_profile, nullptr);
+  EXPECT_NE(loom_aie2_target_provider.target_fact_type, nullptr);
+  EXPECT_NE(loom_aie2_target_provider.register_context, nullptr);
+  EXPECT_NE(loom_aie2_target_provider.materialize_definition, nullptr);
+  EXPECT_EQ(loom_aie2_target_provider_set.provider_count, 1u);
+  EXPECT_EQ(loom_aie2_target_provider_set.providers[0],
+            &loom_aie2_target_provider);
+
+  loom_target_environment_t environment = {};
+  IREE_ASSERT_OK(loom_target_environment_initialize(
+      &loom_aie2_target_provider_set, &environment));
+  loom_target_specification_t specification = {};
+  IREE_ASSERT_OK(loom_target_specification_parse(
+      IREE_SV("amd.xdna.aie2:amd.xdna.phoenix.1502_00:2x6"), &specification));
+  const loom_target_profile_t* profile = nullptr;
+  IREE_ASSERT_OK(loom_target_environment_select_profile(
+      &environment, &specification, &profile));
+  ASSERT_NE(profile, nullptr);
+  EXPECT_EQ(profile->type, &loom_aie2_target_profile_type);
+  EXPECT_EQ(profile->target_bundle, &loom_aie2_array_target_bundle);
+  const auto* target =
+      reinterpret_cast<const loom_xdna_target_profile_t*>(profile);
+  ASSERT_NE(target->deployment, nullptr);
+  EXPECT_STREQ(target->deployment->key.data, "amd.xdna.phoenix.1502_00:2x6");
+  ASSERT_NE(target->deployment->partition, nullptr);
+  EXPECT_EQ(target->deployment->partition->column_count, 2u);
+
+  IREE_ASSERT_OK(loom_target_specification_parse(IREE_SV("amd.xdna.aie2:core"),
+                                                 &specification));
+  IREE_ASSERT_OK(loom_target_environment_select_profile(
+      &environment, &specification, &profile));
+  ASSERT_NE(profile, nullptr);
+  EXPECT_EQ(profile->target_bundle, &loom_aie2_core_target_bundle);
+  EXPECT_EQ(loom_target_environment_lookup_profile_provider(
+                &environment, &loom_aie2_target_profile_type),
+            &loom_aie2_target_provider);
+  EXPECT_EQ(loom_target_environment_lookup_fact_provider(
+                &environment, &loom_aie2_target_fact_type),
+            &loom_aie2_target_provider);
+  loom_target_environment_deinitialize(&environment);
+}
+
+TEST(Aie2ProviderTest, RejectsUnknownSelectorAndMissingFamily) {
+  loom_target_environment_t environment = {};
+  IREE_ASSERT_OK(loom_target_environment_initialize(
+      &loom_aie2_target_provider_set, &environment));
+  loom_target_specification_t specification = {};
+  IREE_ASSERT_OK(loom_target_specification_parse(
+      IREE_SV("amd.xdna.aie2:amd.xdna.phoenix.1502_00:5x6"), &specification));
+  const loom_target_profile_t* profile = nullptr;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        loom_target_environment_select_profile(
+                            &environment, &specification, &profile));
+  EXPECT_EQ(profile, nullptr);
+  IREE_ASSERT_OK(loom_target_specification_parse(IREE_SV("amd.xdna.aie2p:core"),
+                                                 &specification));
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        loom_target_environment_select_profile(
+                            &environment, &specification, &profile));
+  loom_target_environment_deinitialize(&environment);
+}
+
+}  // namespace
+}  // namespace loom

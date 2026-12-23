@@ -113,6 +113,12 @@ ARCH_VM = build_requirement(
     enabled_by = Label("//loom/config/arch:vm"),
 )
 
+ARCH_AIE2 = build_requirement(
+    id = "loom.arch.aie2",
+    label = Label("//loom/requirements:arch_aie2"),
+    enabled_by = Label("//loom/config/arch:aie2"),
+)
+
 ARCH_AIE2P = build_requirement(
     id = "loom.arch.aie2p",
     label = Label("//loom/requirements:arch_aie2p"),
@@ -138,6 +144,7 @@ ARCH_X86 = build_requirement(
 )
 
 REQUIREMENTS = [
+    ARCH_AIE2,
     ARCH_AIE2P,
     ARCH_XDNA,
     ARCH_AIE4,

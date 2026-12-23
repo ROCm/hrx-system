@@ -7,6 +7,10 @@
 #include "loom/target/emit/native/xdna/elf_compiler_provider.h"
 
 #include "loom/target/arch/amd/xdna/array/artifact.h"
+#if LOOM_XDNA_HAVE_AIE2
+#include "loom/target/arch/amd/xdna/aie2/profile.h"
+#include "loom/target/arch/amd/xdna/aie2/provider.h"
+#endif  // LOOM_XDNA_HAVE_AIE2
 #if LOOM_XDNA_HAVE_AIE4
 #include "loom/target/arch/amd/xdna/aie4/artifact.h"
 #include "loom/target/arch/amd/xdna/aie4/profile.h"
@@ -60,13 +64,14 @@ const loom_target_provider_t loom_aie4_xdna_artifact_provider = {
 #endif  // LOOM_XDNA_HAVE_AIE4
 
 static const loom_target_provider_t* const kXdnaCompilerProviders[] = {
+#if LOOM_XDNA_HAVE_AIE2
+    &loom_aie2_target_provider,
+#endif  // LOOM_XDNA_HAVE_AIE2
 #if LOOM_XDNA_HAVE_AIE2P
-    &loom_aie2p_target_provider,
-    &loom_aie2p_xdna_artifact_provider,
+    &loom_aie2p_target_provider, &loom_aie2p_xdna_artifact_provider,
 #endif  // LOOM_XDNA_HAVE_AIE2P
 #if LOOM_XDNA_HAVE_AIE4
-    &loom_aie4_target_provider,
-    &loom_aie4_xdna_artifact_provider,
+    &loom_aie4_target_provider,  &loom_aie4_xdna_artifact_provider,
 #endif  // LOOM_XDNA_HAVE_AIE4
 };
 
@@ -83,10 +88,16 @@ static const loom_xdna_target_profile_t* loom_xdna_lookup_profile(
   }
 #endif  // LOOM_XDNA_HAVE_AIE4
 #if LOOM_XDNA_HAVE_AIE2P
-  return loom_aie2p_lookup_profile(key);
+  if (const loom_xdna_target_profile_t* profile =
+          loom_aie2p_lookup_profile(key)) {
+    return profile;
+  }
+#endif  // LOOM_XDNA_HAVE_AIE2P
+#if LOOM_XDNA_HAVE_AIE2
+  return loom_aie2_lookup_profile(key);
 #else
   return NULL;
-#endif  // LOOM_XDNA_HAVE_AIE2P
+#endif  // LOOM_XDNA_HAVE_AIE2
 }
 
 iree_status_t loom_xdna_select_profile(
@@ -106,6 +117,9 @@ iree_status_t loom_xdna_select_profile(
 static const loom_xdna_deployment_t* loom_xdna_profile_deployment(
     const loom_target_profile_t* profile) {
   static const loom_target_profile_type_t* const kTypes[] = {
+#if LOOM_XDNA_HAVE_AIE2
+      &loom_aie2_target_profile_type,
+#endif  // LOOM_XDNA_HAVE_AIE2
 #if LOOM_XDNA_HAVE_AIE2P
       &loom_aie2p_target_profile_type,
 #endif  // LOOM_XDNA_HAVE_AIE2P
@@ -135,6 +149,14 @@ const loom_target_profile_t* loom_xdna_match_partition(
       !candidate->deployment->partition) {
     return NULL;
   }
+#if LOOM_XDNA_HAVE_AIE2
+  // AIE2 products use the transaction backend rather than the XDNA ELF
+  // artifact emitter. Do not claim a live partition until that backend is
+  // linked into this provider set.
+  if (candidate->base.type == &loom_aie2_target_profile_type) {
+    return NULL;
+  }
+#endif  // LOOM_XDNA_HAVE_AIE2
   if (requirement) {
     if (requirement->type != candidate->base.type) {
       return NULL;

@@ -14,6 +14,9 @@
 #ifndef LOOM_CONFIG_TARGET_HAVE_AMDGPU
 #define LOOM_CONFIG_TARGET_HAVE_AMDGPU 0
 #endif  // LOOM_CONFIG_TARGET_HAVE_AMDGPU
+#ifndef LOOM_CONFIG_TARGET_HAVE_AIE2
+#define LOOM_CONFIG_TARGET_HAVE_AIE2 0
+#endif  // LOOM_CONFIG_TARGET_HAVE_AIE2
 #ifndef LOOM_CONFIG_TARGET_HAVE_AIE2P
 #define LOOM_CONFIG_TARGET_HAVE_AIE2P 0
 #endif  // LOOM_CONFIG_TARGET_HAVE_AIE2P
@@ -37,6 +40,9 @@
 #if LOOM_CONFIG_TARGET_HAVE_AMDGPU
 #include "loom/target/arch/amdgpu/provider.h"
 #endif  // LOOM_CONFIG_TARGET_HAVE_AMDGPU
+#if LOOM_CONFIG_TARGET_HAVE_AIE2
+#include "loom/target/arch/amd/xdna/aie2/provider.h"
+#endif  // LOOM_CONFIG_TARGET_HAVE_AIE2
 #if LOOM_CONFIG_TARGET_HAVE_AIE2P
 #include "loom/target/arch/amd/xdna/aie2p/provider.h"
 #endif  // LOOM_CONFIG_TARGET_HAVE_AIE2P
@@ -61,6 +67,9 @@ static const loom_target_provider_t* const kConfiguredTargetProviders[] = {
 #if LOOM_CONFIG_TARGET_HAVE_AMDGPU
     &loom_amdgpu_target_provider,
 #endif  // LOOM_CONFIG_TARGET_HAVE_AMDGPU
+#if LOOM_CONFIG_TARGET_HAVE_AIE2
+    &loom_aie2_target_provider,
+#endif  // LOOM_CONFIG_TARGET_HAVE_AIE2
 #if LOOM_CONFIG_TARGET_HAVE_AIE2P
     &loom_aie2p_target_provider,
 #endif  // LOOM_CONFIG_TARGET_HAVE_AIE2P

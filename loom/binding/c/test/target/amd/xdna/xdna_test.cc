@@ -165,6 +165,17 @@ TEST_F(XdnaTest, RejectsMissingProfileOutput) {
           loomc_allocator_system(), nullptr));
 }
 
+TEST_F(XdnaTest, AcceptsPhoenixOfflineProfileSelector) {
+  loomc_target_profile_t* raw_profile = nullptr;
+  LOOMC_ASSERT_OK(loomc_target_profile_create_xdna(
+      environment_.get(),
+      loomc_make_cstring_view("amd.xdna.phoenix.1502_00:2x6"),
+      loomc_allocator_system(), &raw_profile));
+  HandlePtr<loomc_target_profile_t, loomc_target_profile_release> profile(
+      raw_profile);
+  ASSERT_NE(profile.get(), nullptr);
+}
+
 TEST_F(XdnaTest, RejectsMissingEnvironment) {
   loomc_target_profile_t* profile = nullptr;
   LOOMC_EXPECT_STATUS_IS(
