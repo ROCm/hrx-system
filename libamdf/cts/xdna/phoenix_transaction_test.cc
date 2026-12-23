@@ -65,7 +65,7 @@ void WriteU32(std::vector<uint8_t>& bytes, size_t offset, uint32_t value) {
   }
 }
 
-void BeginTransaction(std::vector<uint8_t>& bytes) {
+void BeginTransaction(std::vector<uint8_t>& bytes, uint8_t column_count = kPhoenixColumns) {
   // Phoenix firmware metadata reports 5 physical columns x 6 rows, with one
   // memory row. See scratch/aie2/geometry.md for the 5-vs-4 reconciliation:
   // the transaction header carries raw array metadata; placement/compiler
@@ -74,7 +74,7 @@ void BeginTransaction(std::vector<uint8_t>& bytes) {
   bytes[1] = 1;  // Transaction version 0.1.
   bytes[2] = kPhoenixGeneration;
   bytes[3] = kPhoenixRows;
-  bytes[4] = kPhoenixColumns;
+  bytes[4] = column_count;
   bytes[5] = kPhoenixMemoryRows;
 }
 
@@ -346,6 +346,21 @@ TEST_F(PhoenixTransactionTest, ExecutesRegisterWritePollAndCompletes) {
   prepared_ = false;
 }
 
+TEST_F(PhoenixTransactionTest, ExecutesRegisterWritePollWithFourColumnHeader) {
+  const uint32_t address = (1u << 20) + 0x1000;
+  const uint32_t value = 0x15020004u;
+  std::vector<uint8_t> bytes;
+  BeginTransaction(bytes, /*column_count=*/4);
+  AppendWrite32(bytes, address, value);
+  AppendMaskPoll32(bytes, address, value, 0xffffffffu);
+  FinishTransaction(bytes, 2);
+  ASSERT_EQ(bytes[4], 4u);
+  ASSERT_NO_FATAL_FAILURE(Prepare(bytes));
+  ASSERT_NO_FATAL_FAILURE(SubmitAndWait());
+  ASSERT_TRUE(execution_.Release(api_, xdna_api_));
+  prepared_ = false;
+}
+
 TEST_F(PhoenixTransactionTest, CopiesGuardedDdrBuffersThroughShimDmaLoopback) {
   constexpr uint32_t kBufferBytes = 512;
   constexpr uint32_t kDataOffset = 128;
@@ -354,10 +369,8 @@ TEST_F(PhoenixTransactionTest, CopiesGuardedDdrBuffersThroughShimDmaLoopback) {
   constexpr uint8_t kDestinationGuard = 0x5a;
   ASSERT_EQ(kDataBytes % 4, 0u);
 
-  ASSERT_NO_FATAL_FAILURE(
-      CreateDdrBuffer(&ddr_source_, kBufferBytes));
-  ASSERT_NO_FATAL_FAILURE(
-      CreateDdrBuffer(&ddr_dest_, kBufferBytes));
+  ASSERT_NO_FATAL_FAILURE(CreateDdrBuffer(&ddr_source_, kBufferBytes));
+  ASSERT_NO_FATAL_FAILURE(CreateDdrBuffer(&ddr_dest_, kBufferBytes));
   uint64_t source_dma = 0;
   uint64_t destination_dma = 0;
   ASSERT_EQ(api_->memory_query_address(ddr_source_.memory, 0,
@@ -378,8 +391,6 @@ TEST_F(PhoenixTransactionTest, CopiesGuardedDdrBuffersThroughShimDmaLoopback) {
 
   std::fill(ddr_source_.bytes().begin(), ddr_source_.bytes().end(),
             kSourceGuard);
-  std::fill(ddr_dest_.bytes().begin(), ddr_dest_.bytes().end(),
-            kDestinationGuard);
   std::vector<uint8_t> payload(kDataBytes);
   for (uint32_t word = 0; word < kDataBytes / 4; ++word) {
     WriteU32(payload, word * 4,
@@ -387,76 +398,97 @@ TEST_F(PhoenixTransactionTest, CopiesGuardedDdrBuffersThroughShimDmaLoopback) {
   }
   std::copy(payload.begin(), payload.end(),
             ddr_source_.bytes().begin() + kDataOffset);
-  ASSERT_EQ(api_->host_mapping_cache_control(
-                ddr_source_.mapping, AMDF_HOST_CACHE_OPERATION_FLUSH, 0,
-                kBufferBytes),
-            AMDF_STATUS_OK);
-  ASSERT_EQ(api_->host_mapping_cache_control(
-                ddr_dest_.mapping, AMDF_HOST_CACHE_OPERATION_FLUSH, 0,
-                kBufferBytes),
-            AMDF_STATUS_OK);
 
-  // Shim column 1 loopback (physical column 1 is the first regular ShimNOC
-  // column; physical column 0 row 0 is ShimPL and has no shim DMA):
-  // shim DMA MM2S channel 0 -> shim stream switch slave SOUTH3 -> master
-  // SOUTH2 -> shim DMA S2MM channel 0.
-  //   Mux_Config SOUTH3 (bits 10:11) = DMA(1)
-  //   Demux_Config SOUTH2 (bits 4:5) = DMA(1)
-  //   Slave config SOUTH3 enable = bit31
-  //   Master config SOUTH2 enable = bit31 | slave physical index 5
-  //   BD0 -> destination (S2MM0), BD1 -> source (MM2S0)
-  //   Start queue S2MM0 (0x1D204) with BD0, MM2S0 (0x1D214) with BD1
-  //   Poll both channel status registers idle (task queue/running/stalled)
-  constexpr uint32_t kColumn = 1;
-  constexpr uint32_t kOrigin = kColumn << 25;
+  // Both header column counts (4 usable compiler columns and 5 raw firmware
+  // metadata columns) are exercised with the same real DMA payload.
+  for (const uint8_t header_columns : {uint8_t{4}, uint8_t{5}}) {
+    SCOPED_TRACE(header_columns);
+    std::fill(ddr_dest_.bytes().begin(), ddr_dest_.bytes().end(),
+              kDestinationGuard);
+    ASSERT_EQ(api_->host_mapping_cache_control(
+                  ddr_source_.mapping, AMDF_HOST_CACHE_OPERATION_FLUSH, 0,
+                  kBufferBytes),
+              AMDF_STATUS_OK);
+    ASSERT_EQ(api_->host_mapping_cache_control(
+                  ddr_dest_.mapping, AMDF_HOST_CACHE_OPERATION_FLUSH, 0,
+                  kBufferBytes),
+              AMDF_STATUS_OK);
+
+    // Shim column 1 loopback (physical column 1 is the first regular ShimNOC
+    // column; physical column 0 row 0 is ShimPL and has no shim DMA):
+    // shim DMA MM2S channel 0 -> shim stream switch slave SOUTH3 -> master
+    // SOUTH2 -> shim DMA S2MM channel 0.
+    //   Mux_Config SOUTH3 (bits 10:11) = DMA(1)
+    //   Demux_Config SOUTH2 (bits 4:5) = DMA(1)
+    //   Slave config SOUTH3 enable = bit31
+    //   Master config SOUTH2 enable = bit31 | slave physical index 5
+    //   BD0 -> destination (S2MM0), BD1 -> source (MM2S0)
+    //   Start queue S2MM0 (0x1D204) with BD0, MM2S0 (0x1D214) with BD1
+    //   Poll both channel status registers idle (task queue/running/stalled)
+    constexpr uint32_t kColumn = 1;
+    constexpr uint32_t kOrigin = kColumn << 25;
+    std::vector<uint8_t> bytes;
+    BeginTransaction(bytes, header_columns);
+    AppendMaskWrite32(bytes, kOrigin + 0x0001F000, 0x00000400, 0x00000C00);
+    AppendMaskWrite32(bytes, kOrigin + 0x0001F004, 0x00000010, 0x00000030);
+    AppendWrite32(bytes, kOrigin + 0x0003F114, 0x80000000u);
+    AppendWrite32(bytes, kOrigin + 0x0003F010, 0x80000005u);
+    AppendShimBdWrite(bytes, kColumn, /*bd_id=*/0,
+                      destination_dma + kDataOffset, kDataBytes);
+    AppendShimBdWrite(bytes, kColumn, /*bd_id=*/1,
+                      source_dma + kDataOffset, kDataBytes);
+    AppendWrite32(bytes, kOrigin + 0x0001D204, 0);  // S2MM0 -> BD0.
+    AppendWrite32(bytes, kOrigin + 0x0001D214, 1);  // MM2S0 -> BD1.
+    AppendMaskPoll32(bytes, kOrigin + 0x0001D220, 0, 0x0078003cu);
+    AppendMaskPoll32(bytes, kOrigin + 0x0001D228, 0, 0x0078003cu);
+    FinishTransaction(bytes, 10);
+
+    ASSERT_NO_FATAL_FAILURE(Prepare(bytes));
+    ASSERT_NO_FATAL_FAILURE(SubmitAndWait());
+    ASSERT_TRUE(execution_.Release(api_, xdna_api_));
+    prepared_ = false;
+
+    ASSERT_EQ(api_->host_mapping_cache_control(
+                  ddr_dest_.mapping, AMDF_HOST_CACHE_OPERATION_INVALIDATE, 0,
+                  kBufferBytes),
+              AMDF_STATUS_OK);
+    const auto destination = ddr_dest_.bytes();
+    for (uint32_t i = 0; i < kDataOffset; ++i) {
+      EXPECT_EQ(destination[i], kDestinationGuard)
+          << "leading guard byte " << i;
+    }
+    for (uint32_t i = 0; i < kDataBytes; ++i) {
+      EXPECT_EQ(destination[kDataOffset + i], payload[i])
+          << "copied byte " << i;
+    }
+    for (uint32_t i = kDataOffset + kDataBytes; i < kBufferBytes; ++i) {
+      EXPECT_EQ(destination[i], kDestinationGuard)
+          << "trailing guard byte " << i;
+    }
+    // Source guards and payload were not modified by the copy.
+    const auto source = ddr_source_.bytes();
+    for (uint32_t i = 0; i < kDataOffset; ++i) {
+      EXPECT_EQ(source[i], kSourceGuard);
+    }
+    for (uint32_t i = 0; i < kDataBytes; ++i) {
+      EXPECT_EQ(source[kDataOffset + i], payload[i]);
+    }
+    for (uint32_t i = kDataOffset + kDataBytes; i < kBufferBytes; ++i) {
+      EXPECT_EQ(source[i], kSourceGuard);
+    }
+  }
+}
+
+TEST_F(PhoenixTransactionTest, AcceptsFourColumnNoOpTransactionHeader) {
   std::vector<uint8_t> bytes;
-  BeginTransaction(bytes);
-  AppendMaskWrite32(bytes, kOrigin + 0x0001F000, 0x00000400, 0x00000C00);
-  AppendMaskWrite32(bytes, kOrigin + 0x0001F004, 0x00000010, 0x00000030);
-  AppendWrite32(bytes, kOrigin + 0x0003F114, 0x80000000u);
-  AppendWrite32(bytes, kOrigin + 0x0003F010, 0x80000005u);
-  AppendShimBdWrite(bytes, kColumn, /*bd_id=*/0,
-                    destination_dma + kDataOffset, kDataBytes);
-  AppendShimBdWrite(bytes, kColumn, /*bd_id=*/1,
-                    source_dma + kDataOffset, kDataBytes);
-  AppendWrite32(bytes, kOrigin + 0x0001D204, 0);  // S2MM0 task queue -> BD0.
-  AppendWrite32(bytes, kOrigin + 0x0001D214, 1);  // MM2S0 task queue -> BD1.
-  AppendMaskPoll32(bytes, kOrigin + 0x0001D220, 0, 0x0078003cu);
-  AppendMaskPoll32(bytes, kOrigin + 0x0001D228, 0, 0x0078003cu);
-  FinishTransaction(bytes, 10);
-
+  BeginTransaction(bytes, /*column_count=*/4);
+  AppendNoOps(bytes, 4);
+  FinishTransaction(bytes, 4);
+  ASSERT_EQ(bytes[4], 4u);
   ASSERT_NO_FATAL_FAILURE(Prepare(bytes));
   ASSERT_NO_FATAL_FAILURE(SubmitAndWait());
   ASSERT_TRUE(execution_.Release(api_, xdna_api_));
   prepared_ = false;
-
-  ASSERT_EQ(api_->host_mapping_cache_control(
-                ddr_dest_.mapping, AMDF_HOST_CACHE_OPERATION_INVALIDATE, 0,
-                kBufferBytes),
-            AMDF_STATUS_OK);
-  const auto destination = ddr_dest_.bytes();
-  for (uint32_t i = 0; i < kDataOffset; ++i) {
-    EXPECT_EQ(destination[i], kDestinationGuard) << "leading guard byte " << i;
-  }
-  for (uint32_t i = 0; i < kDataBytes; ++i) {
-    EXPECT_EQ(destination[kDataOffset + i], payload[i])
-        << "copied byte " << i;
-  }
-  for (uint32_t i = kDataOffset + kDataBytes; i < kBufferBytes; ++i) {
-    EXPECT_EQ(destination[i], kDestinationGuard) << "trailing guard byte "
-                                                 << i;
-  }
-  // Source guards and payload were not modified by the copy.
-  const auto source = ddr_source_.bytes();
-  for (uint32_t i = 0; i < kDataOffset; ++i) {
-    EXPECT_EQ(source[i], kSourceGuard);
-  }
-  for (uint32_t i = 0; i < kDataBytes; ++i) {
-    EXPECT_EQ(source[kDataOffset + i], payload[i]);
-  }
-  for (uint32_t i = kDataOffset + kDataBytes; i < kBufferBytes; ++i) {
-    EXPECT_EQ(source[i], kSourceGuard);
-  }
 }
 
 TEST_F(PhoenixTransactionTest, RejectsInvalidCommandBeforePublication) {
