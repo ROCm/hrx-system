@@ -30,6 +30,18 @@ iree_py_library(
     ],
 )
 
+iree_py_test(
+    name = "dialect_test",
+    size = "small",
+    srcs = [
+        "dialect_test.py",
+        "//loom/py/loom/tools:pytest_style_runner.py",
+    ],
+    args = ["loom.target.arch.amd.xdna.aie2.dialect_test"],
+    main = "pytest_style_runner.py",
+    deps = [":dialect"],
+)
+
 iree_py_library(
     name = "encoding_data",
     srcs = ["core_encoding_data.py"],

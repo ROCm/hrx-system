@@ -53,6 +53,10 @@ TEST_F(Aie2ProfileTest, SelectsCoreEndpointAndExactPhoenixPartitions) {
       reinterpret_cast<const loom_xdna_target_profile_t*>(core);
   EXPECT_EQ(core_profile->deployment, nullptr);
   EXPECT_EQ(loom_aie2_deployment(IREE_SV("core")), nullptr);
+  EXPECT_EQ(loom_aie2_core_target_bundle.snapshot->artifact_format,
+            LOOM_TARGET_ARTIFACT_FORMAT_XDNA_TRANSACTION);
+  EXPECT_EQ(loom_aie2_core_target_bundle.snapshot->offset_bitwidth, 32);
+  EXPECT_EQ(loom_aie2_array_target_bundle.snapshot->offset_bitwidth, 64);
   auto core_copy = *core_profile;
   EXPECT_TRUE(loom_target_profile_equal(core, &core_copy.base));
 

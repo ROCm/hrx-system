@@ -14,7 +14,7 @@
 static const loom_target_snapshot_t kAie2CoreSnapshot = {
     .name = IREE_SVL("amd-xdna-aie2-core"),
     .codegen_format = LOOM_TARGET_CODEGEN_FORMAT_LOW_NATIVE,
-    .artifact_format = LOOM_TARGET_ARTIFACT_FORMAT_ELF,
+    .artifact_format = LOOM_TARGET_ARTIFACT_FORMAT_XDNA_TRANSACTION,
     .default_pointer_bitwidth = 32,
     .index_bitwidth = 32,
     .maximum_index_bitwidth = 32,
@@ -57,7 +57,7 @@ const loom_target_bundle_t loom_aie2_core_target_bundle = {
 static const loom_target_snapshot_t kAie2ArraySnapshot = {
     .name = IREE_SVL("amd-xdna-aie2-array"),
     .codegen_format = LOOM_TARGET_CODEGEN_FORMAT_LOW_NATIVE,
-    .artifact_format = LOOM_TARGET_ARTIFACT_FORMAT_ELF,
+    .artifact_format = LOOM_TARGET_ARTIFACT_FORMAT_XDNA_TRANSACTION,
     .default_pointer_bitwidth = 32,
     .index_bitwidth = 32,
     .maximum_index_bitwidth = 32,

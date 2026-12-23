@@ -4,6 +4,8 @@ aie2.target<core> @tile
 
 aie2.target<array> @array {device_profile = "amd.xdna.phoenix.1502_00:2x6"}
 
+aie2.target<array> @overrides {abi = array_program, artifact_format = xdna_transaction, contract_feature_bits = 1, contract_set_key = "amd.xdna.aie2.array", device_profile = "amd.xdna.phoenix.1502_00:4x6", linkage = dso_local, memory_space_descriptor = 3, offset_bitwidth = 64}
+
 // ====
 
 // RUN: verify
@@ -14,3 +16,10 @@ aie2.target<array> @array {device_profile = "amd.xdna.phoenix.1502_00"}
 func.def target(@tile) @identity(%value: i32) -> (i32) {
   func.return %value : i32
 }
+
+// ====
+
+// RUN: verify
+
+// ERROR@+1: XDNA/062 {profile="amd.xdna.unavailable"}
+aie2.target<array> @unavailable_target {device_profile = "amd.xdna.unavailable"}

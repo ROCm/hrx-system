@@ -7,8 +7,8 @@
 """AMD XDNA AIE2 (Phoenix/NPU1) target records."""
 
 from loom.assembly import AttrDict, SymbolRef, TemplateParam
+from loom.dialect.target import target_record_attrs
 from loom.dsl import (
-    ATTR_TYPE_ENUM,
     ATTR_TYPE_STRING,
     SYMBOL_DEFINE,
     AttrDef,
@@ -68,8 +68,7 @@ aie2_target = Op(
         fact_domain="loom_target_symbol_fact_domain",
     ),
     attrs=[
-        AttrDef("symbol", "symbol"),
-        AttrDef("kind", ATTR_TYPE_ENUM, enum_def=Aie2TargetKind),
+        *target_record_attrs(Aie2TargetKind),
         AttrDef(
             "device_profile",
             ATTR_TYPE_STRING,
@@ -86,3 +85,6 @@ aie2_target = Op(
 )
 
 ALL_AIE2_OPS: tuple[Op, ...] = (aie2_target,)
+# AIE2 uses the shared scalar, vector, and Low source types. AIE2P-only FIFO,
+# BFP, and sparse-expansion source types are intentionally absent.
+ALL_AIE2_TYPES: tuple[object, ...] = ()

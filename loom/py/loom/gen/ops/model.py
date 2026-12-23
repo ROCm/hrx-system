@@ -256,9 +256,18 @@ def _load_amdgpu_generation() -> DialectGeneration:
 
 
 def _load_aie2_generation() -> DialectGeneration:
-    from loom.target.arch.amd.xdna.aie2.dialect import ALL_AIE2_OPS, aie2_ops
+    from loom.target.arch.amd.xdna.aie2.dialect import (
+        ALL_AIE2_OPS,
+        ALL_AIE2_TYPES,
+        aie2_ops,
+    )
 
-    return DialectGeneration(aie2_ops, list(ALL_AIE2_OPS), None)
+    return DialectGeneration(
+        aie2_ops,
+        list(ALL_AIE2_OPS),
+        None,
+        types=ALL_AIE2_TYPES,
+    )
 
 
 def _load_aie2p_generation() -> DialectGeneration:
