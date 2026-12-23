@@ -1,0 +1,61 @@
+# Copyright 2026 The IREE Authors
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions.
+# See https://llvm.org/LICENSE.txt for license information.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+load("//loom/build_tools/bazel:build_defs.bzl", "loom_cc_library", "loom_cc_test")
+
+package(
+    default_visibility = ["//visibility:private"],
+    features = ["layering_check"],
+    licenses = ["notice"],  # Apache 2.0
+)
+
+loom_cc_library(
+    name = "facts",
+    srcs = ["facts.c"],
+    hdrs = ["facts.h"],
+    visibility = ["//loom/src/loom/target/arch/amd/xdna/aie2:__subpackages__"],
+    deps = [
+        "//loom/src/loom/target:facts",
+        "//loom/src/loom/target/arch/amd/xdna/array:facts",
+        "//loom/src/loom/target/arch/amd/xdna/device:deployment",
+        "//loom/src/loom/target/arch/amd/xdna/device:profile",
+        "//runtime/src/iree/base",
+    ],
+)
+
+loom_cc_library(
+    name = "profile",
+    srcs = ["profile.c"],
+    hdrs = ["profile.h"],
+    textual_hdrs = [
+        "//loom/src/loom/target/arch/amd/xdna:aie2_profile_tables.inl",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":facts",
+        "//loom/src/loom/target:profile",
+        "//loom/src/loom/target/arch/amd/xdna/array:facts",
+        "//loom/src/loom/target/arch/amd/xdna/device:deployment",
+        "//loom/src/loom/target/arch/amd/xdna/device:profile",
+        "//runtime/src/iree/base",
+    ],
+)
+
+loom_cc_test(
+    name = "profile_test",
+    srcs = ["profile_test.cc"],
+    deps = [
+        ":facts",
+        ":profile",
+        "//loom/src/loom/target:facts_builder",
+        "//loom/src/loom/target:profile",
+        "//loom/src/loom/target/arch/amd/xdna/array:facts",
+        "//loom/src/loom/target/arch/amd/xdna/device:profile",
+        "//runtime/src/iree/base/internal:arena",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)

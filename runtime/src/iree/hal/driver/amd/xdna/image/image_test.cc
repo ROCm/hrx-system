@@ -78,6 +78,41 @@ TEST(ImageTest, AdmitsAie2TransactionProfile) {
                         Admit(fixture.Build(), MakeImageTarget()));
 }
 
+TEST(ImageTest, Aie2TargetMatchesPhoenixProfileAndGeometry) {
+  const auto target = iree_hal_amd_xdna_image_target_aie2(4, 6);
+  EXPECT_EQ(target.identity.target_generation,
+            IREE_XDNA_TARGET_GENERATION_AIE2);
+  EXPECT_EQ(target.identity.native_encoding,
+            IREE_XDNA_ELF_NATIVE_TRANSACTION_0_1);
+  EXPECT_EQ(target.identity.device_profile_revision, 1u);
+  EXPECT_EQ(target.identity.device_profile_id, IREE_XDNA_ELF_PROFILE_AIE2);
+  EXPECT_EQ(target.identity.firmware_abi_id,
+            IREE_XDNA_ELF_ABI_NPU1_TRANSACTION_0_1);
+  EXPECT_EQ(target.context.column_count, 4u);
+  EXPECT_EQ(target.context.row_count, 6u);
+  EXPECT_EQ(target.instruction_alignment, 32u * 1024u);
+  EXPECT_EQ(target.instruction_granularity, 4u);
+  EXPECT_FALSE(target.supports_load_pdi);
+  EXPECT_FALSE(target.supports_controller_groups);
+
+  auto fixture = ImageFixture();
+  fixture.header.target_generation = IREE_XDNA_TARGET_GENERATION_AIE2;
+  fixture.header.device_profile_id = target.identity.device_profile_id;
+  fixture.header.firmware_abi_id = target.identity.firmware_abi_id;
+  fixture.header.column_count = 4;
+  fixture.header.row_count = 6;
+  IREE_ASSERT_OK(Admit(fixture.Build(), target));
+
+  auto wrong_columns = fixture;
+  wrong_columns.header.column_count = 5;
+  IREE_EXPECT_STATUS_IS(StatusCode::kFailedPrecondition,
+                        Admit(wrong_columns.Build(), target));
+  auto wrong_rows = fixture;
+  wrong_rows.header.row_count = 5;
+  IREE_EXPECT_STATUS_IS(StatusCode::kFailedPrecondition,
+                        Admit(wrong_rows.Build(), target));
+}
+
 TEST(ImageTest, RequiresConcurrentControllersAndWholeProgramSlots) {
   auto target = iree_hal_amd_xdna_image_target_aie4(2, 6);
   auto fixture = ImageFixture::ColumnPrograms();

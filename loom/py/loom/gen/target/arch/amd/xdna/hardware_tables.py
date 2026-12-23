@@ -34,8 +34,14 @@ from loom.target.arch.amd.xdna.array.model import (
 )
 from loom.target.arch.amd.xdna.array.npu1 import (
     AIE_RT_SOURCE_COMMIT as NPU1_AIE_RT_SOURCE_COMMIT,
+)
+from loom.target.arch.amd.xdna.array.npu1 import (
     MLIR_AIE_SOURCE_COMMIT as NPU1_MLIR_AIE_SOURCE_COMMIT,
+)
+from loom.target.arch.amd.xdna.array.npu1 import (
     NPU1_ARRAY_FAMILY,
+)
+from loom.target.arch.amd.xdna.array.npu1 import (
     REGISTER_DATABASE_VERSION as NPU1_REGISTER_DATABASE_VERSION,
 )
 from loom.target.arch.amd.xdna.array.npu2 import (
@@ -46,9 +52,10 @@ from loom.target.arch.amd.xdna.array.npu2 import (
 )
 from loom.target.arch.amd.xdna.device.model import (
     profiles_for_architecture,
+    resolved_raw_geometry,
     validate_device_profile,
 )
-from loom.target.arch.amd.xdna.device.strix import DEVICE_PROFILES
+from loom.target.arch.amd.xdna.device.profiles import DEVICE_PROFILES
 
 
 def _header() -> list[str]:
@@ -135,9 +142,7 @@ def emit_array_facts(family: ArrayFamily = NPU2_ARRAY_FAMILY) -> str:
     validate_array_family(family)
     partitions_symbol = _FAMILY_PARTITIONS_SYMBOLS[family.key]
     static_prefix = _FAMILY_STATIC_PREFIXES[family.key]
-    aie_rt_commit, mlir_aie_commit, register_database_version = _FAMILY_PROVENANCE[
-        family.key
-    ]
+    aie_rt_commit, mlir_aie_commit, register_database_version = _FAMILY_PROVENANCE[family.key]
 
     rows = tile_address_rows(family)
     row_lines = []
@@ -229,13 +234,7 @@ def emit_array_facts(family: ArrayFamily = NPU2_ARRAY_FAMILY) -> str:
 
     event_lines = [f"    {{.module = {_REGISTER_MODULE_IDS[event.module]}, .event_count = {event.event_count}, .named_event_count = {event.named_event_count}}}," for event in family.events]
     event_id_lines = [
-        "    {"
-        f'.name = "{c_string_literal(named.name)}", '
-        f".module = {_REGISTER_MODULE_IDS[event.module]}, "
-        f".event_id = {named.event_id}"
-        "},"
-        for event in family.events
-        for named in event.named_events
+        f'    {{.name = "{c_string_literal(named.name)}", .module = {_REGISTER_MODULE_IDS[event.module]}, .event_id = {named.event_id}}},' for event in family.events for named in event.named_events
     ]
     event_id_table = (
         [
@@ -453,6 +452,7 @@ def emit_device_profiles() -> str:
     for profile in DEVICE_PROFILES:
         validate_device_profile(profile)
         firmware = profile.firmware
+        raw = resolved_raw_geometry(profile)
         profile_lines.extend(
             [
                 "    {",
@@ -472,9 +472,22 @@ def emit_device_profiles() -> str:
                 f"        .firmware_protocol_major = {firmware.minimum_major},",
                 f"        .firmware_protocol_minor = {firmware.minimum_minor},",
                 f"        .transaction_device_generation = {firmware.transaction_device_generation},",
+                f"        .transaction_format_major = {firmware.transaction_format_major},",
+                f"        .transaction_format_minor = {firmware.transaction_format_minor},",
+                f"        .execution_capability_bits = UINT32_C(0x{int(profile.execution_capabilities):08x}),",
+                f"        .firmware_heap_byte_length = UINT32_C(0x{profile.firmware_heap_byte_length:08x}),",
+                f"        .dma_byte_offset = UINT32_C(0x{profile.dma.byte_offset:08x}),",
+                f"        .dma_address_bit_count = {profile.dma.address_bit_count},",
+                f"        .raw_column_origin = UINT16_C({raw.column_origin}),",
+                f"        .raw_column_count = UINT16_C({raw.column_count}),",
+                f"        .raw_column_mask = UINT64_C(0x{raw.column_mask:016x}),",
+                f"        .raw_row_count = UINT16_C({raw.row_count}),",
+                f"        .raw_memory_row_count = UINT16_C({raw.memory_row_count}),",
+                f"        .transaction_header_column_count = UINT16_C({raw.transaction_header_column_count}),",
                 "        .limits = {",
                 f"            .minimum_device_memory_alignment = UINT32_C({profile.limits.minimum_device_memory_alignment}),",
                 f"            .instruction_address_alignment = UINT32_C({profile.limits.instruction_address_alignment}),",
+                f"            .instruction_byte_length_granularity = UINT32_C({profile.limits.instruction_byte_length_granularity}),",
                 f"            .hardware_context_limit = {profile.limits.hardware_context_limit},",
                 f"            .context_limit = {profile.limits.context_limit},",
                 f"            .temporal_contexts_only = {str(profile.limits.temporal_contexts_only).lower()},",
@@ -495,12 +508,7 @@ def emit_device_profiles() -> str:
 def emit_aie2p_target_profiles() -> str:
     """Emits immutable AIE2P compiler-profile rows over device profiles."""
     profile_lines: list[str] = []
-    aie2p_profile_keys = {
-        profile.key
-        for profile in profiles_for_architecture(
-            DEVICE_PROFILES, Architecture.AIE2P
-        )
-    }
+    aie2p_profile_keys = {profile.key for profile in profiles_for_architecture(DEVICE_PROFILES, Architecture.AIE2P)}
     for index, profile in enumerate(DEVICE_PROFILES):
         validate_device_profile(profile)
         if profile.key not in aie2p_profile_keys:
@@ -538,6 +546,48 @@ def emit_aie2p_target_profiles() -> str:
     return "\n".join(lines)
 
 
+def emit_aie2_target_profiles() -> str:
+    """Emits immutable AIE2 compiler-profile rows over device profiles."""
+    profile_lines: list[str] = []
+    aie2_profile_keys = {profile.key for profile in profiles_for_architecture(DEVICE_PROFILES, Architecture.AIE2)}
+    for index, profile in enumerate(DEVICE_PROFILES):
+        validate_device_profile(profile)
+        if profile.key not in aie2_profile_keys:
+            continue
+        # Each device profile describes a contiguous placeable array. The bare
+        # endpoint lets offline compilation infer placement; :<cols>x<rows>
+        # selects an exact partition within the placeable columns.
+        family = profile.array_family
+        for columns in (0, *range(profile.minimum_partition_column_count, family.column_count + 1)):
+            key = f"{profile.key}:{columns}x{family.row_count}" if columns else profile.key
+            partition = f"&{_FAMILY_PARTITIONS_SYMBOLS[family.key]}[{columns - 1}]" if columns else "NULL"
+            profile_lines.extend(
+                [
+                    "    {",
+                    "        .base = {",
+                    "            .type = &loom_aie2_target_profile_type,",
+                    "            .target_bundle = &loom_aie2_array_target_bundle,",
+                    "        },",
+                    "        .deployment = &(const loom_xdna_deployment_t){",
+                    f'            .key = IREE_SVL("{c_string_literal(key)}"),',
+                    f"            .device = &loom_xdna_device_profiles[{index}],",
+                    f"            .partition = {partition},",
+                    "        },",
+                    "    },",
+                ]
+            )
+    if not profile_lines:
+        raise ValueError("AIE2 target has no device profiles")
+    lines = [
+        *_header(),
+        "static const loom_xdna_target_profile_t kLoomAie2TargetProfiles[] = {",
+        *profile_lines,
+        "};",
+        "",
+    ]
+    return "\n".join(lines)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Generate XDNA hardware tables.")
     parser.add_argument("--array-output", type=Path)
@@ -545,6 +595,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--register-field-output", type=Path)
     parser.add_argument("--profile-output", type=Path)
     parser.add_argument("--aie2p-profile-output", type=Path)
+    parser.add_argument("--aie2-profile-output", type=Path)
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args(argv)
     output_paths = (
@@ -553,6 +604,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.register_field_output,
         args.profile_output,
         args.aie2p_profile_output,
+        args.aie2_profile_output,
     )
     if args.check and any(path is not None for path in output_paths):
         parser.error("--check cannot be combined with output paths")
@@ -564,12 +616,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     register_field_contents = emit_register_field_ids()
     profile_contents = emit_device_profiles()
     aie2p_profile_contents = emit_aie2p_target_profiles()
+    aie2_profile_contents = emit_aie2_target_profiles()
     if args.array_output is not None:
         write_text_file(args.array_output, array_contents)
         write_text_file(args.register_output, register_contents)
         write_text_file(args.register_field_output, register_field_contents)
         write_text_file(args.profile_output, profile_contents)
         write_text_file(args.aie2p_profile_output, aie2p_profile_contents)
+        write_text_file(args.aie2_profile_output, aie2_profile_contents)
     return 0
 
 

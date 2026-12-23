@@ -42,6 +42,7 @@ loom_generated_source_family(
         "--register-field-output",
         "--profile-output",
         "--aie2p-profile-output",
+        "--aie2-profile-output",
     ],
     outputs = [
         "array_facts_tables.inl",
@@ -49,6 +50,7 @@ loom_generated_source_family(
         "array_register_field_ids.inl",
         "device_profile_tables.inl",
         "aie2p_profile_tables.inl",
+        "aie2_profile_tables.inl",
     ],
     visibility = ["//loom/src/loom/target/arch/amd/xdna:__subpackages__"],
 )

@@ -38,6 +38,34 @@ iree_py_library(
     ],
 )
 
+iree_py_library(
+    name = "phoenix",
+    srcs = ["phoenix.py"],
+    visibility = [
+        "//loom/py/loom/gen/target/arch/amd/xdna:__subpackages__",
+        "//loom/py/loom/target/arch/amd/xdna:__subpackages__",
+    ],
+    deps = [
+        ":model",
+        "//loom/py/loom/target/arch/amd/xdna/array:model",
+        "//loom/py/loom/target/arch/amd/xdna/array:npu1",
+    ],
+)
+
+iree_py_library(
+    name = "profiles",
+    srcs = ["profiles.py"],
+    visibility = [
+        "//loom/py/loom/gen/target/arch/amd/xdna:__subpackages__",
+        "//loom/py/loom/target/arch/amd/xdna:__subpackages__",
+    ],
+    deps = [
+        ":model",
+        ":phoenix",
+        ":strix",
+    ],
+)
+
 iree_py_test(
     name = "strix_test",
     srcs = [
@@ -49,5 +77,22 @@ iree_py_test(
     deps = [
         ":model",
         ":strix",
+    ],
+)
+
+iree_py_test(
+    name = "phoenix_test",
+    srcs = [
+        "phoenix_test.py",
+        "//loom/py/loom/tools:pytest_style_runner.py",
+    ],
+    args = ["loom.target.arch.amd.xdna.device.phoenix_test"],
+    main = "pytest_style_runner.py",
+    deps = [
+        ":model",
+        ":phoenix",
+        ":profiles",
+        "//loom/py/loom/target/arch/amd/xdna/array:model",
+        "//loom/py/loom/target/arch/amd/xdna/array:npu1",
     ],
 )

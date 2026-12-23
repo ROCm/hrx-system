@@ -37,6 +37,7 @@ loom_cc_test(
     deps = [
         ":profile",
         "//loom/src/loom/target/arch/amd/xdna/array:facts",
+        "//runtime/src/iree/schemas:xdna_executable",
         "//runtime/src/iree/testing:gtest",
         "//runtime/src/iree/testing:gtest_main",
     ],
