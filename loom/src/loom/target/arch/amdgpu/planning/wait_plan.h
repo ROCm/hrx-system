@@ -47,6 +47,10 @@ typedef struct loom_amdgpu_wait_plan_options_t {
   // Exact machine-state contracts for direct callees. When absent, calls use
   // the conservative contract covering every counter and fixed-state family.
   loom_amdgpu_call_state_provider_t call_states;
+  // Physical writes of direct callees. A call completes the asynchronous
+  // results that its argument moves or its callee would overwrite, whether or
+  // not the callee uses their counters.
+  loom_low_call_contract_provider_t call_contracts;
   // Whether this function is a callable helper and must restore its published
   // machine state at each return.
   bool callable;

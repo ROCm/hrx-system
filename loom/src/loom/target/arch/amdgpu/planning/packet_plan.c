@@ -56,6 +56,9 @@ iree_status_t loom_amdgpu_packet_plan_build(
     const loom_amdgpu_wait_plan_options_t wait_options = {
         .call_states = options != NULL ? options->call_states
                                        : (loom_amdgpu_call_state_provider_t){0},
+        .call_contracts = options != NULL
+                              ? options->call_contracts
+                              : (loom_low_call_contract_provider_t){0},
         .callable = options != NULL && options->callable,
     };
     status = loom_amdgpu_wait_plan_build(

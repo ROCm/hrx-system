@@ -161,6 +161,7 @@ iree_status_t loom_amdgpu_function_compile(
   bool plan_accepted = false;
   const loom_amdgpu_packet_plan_options_t packet_options = {
       .call_states = options->call_states,
+      .call_contracts = options->call_contracts,
       .callable = options->callable,
   };
   IREE_RETURN_IF_ERROR(loom_amdgpu_function_plan_build(

@@ -2981,6 +2981,56 @@ static iree_status_t loom_amdgpu_wait_plan_handle_callable_return(
       LOOM_LOW_SCHEDULE_NODE_NONE, drain_counter_mask);
 }
 
+static iree_status_t loom_amdgpu_wait_plan_handle_call_clobbers(
+    loom_amdgpu_wait_plan_builder_t* builder, uint32_t node_index,
+    loom_low_call_clobber_list_t clobbers) {
+  for (iree_host_size_t i = 0; i < clobbers.count; ++i) {
+    const loom_low_call_clobber_t* clobber = &clobbers.values[i];
+    IREE_RETURN_IF_ERROR(loom_amdgpu_wait_plan_handle_physical_write_range(
+        builder, node_index, LOOM_LOW_SCHEDULE_NODE_NONE,
+        LOOM_LOW_ALLOCATION_LOCATION_PHYSICAL_REGISTER, clobber->register_class,
+        clobber->location, clobber->count));
+  }
+  return iree_ok_status();
+}
+
+// A call overwrites the destinations of its argument moves and every register
+// that its callee writes. Allocation keeps live values out of these registers,
+// but not a result without a later use: its asynchronous write can still be on
+// its way when the callee reuses the storage. The counters that the callee
+// itself uses say nothing about such a write, so complete it before the call.
+static iree_status_t loom_amdgpu_wait_plan_handle_call_writes(
+    loom_amdgpu_wait_plan_builder_t* builder, uint32_t node_index) {
+  const loom_low_allocation_table_t* allocation = builder->allocation;
+  if (allocation == NULL || allocation->storage_lease_instance_count == 0) {
+    return iree_ok_status();
+  }
+  const loom_low_allocation_call_moves_t* moves =
+      loom_low_allocation_find_call_moves_by_source_ordinal(allocation,
+                                                            node_index);
+  if (moves != NULL && moves->arguments.moves.count != 0) {
+    IREE_RETURN_IF_ERROR(loom_amdgpu_wait_plan_handle_packet_move_writes(
+        builder, node_index, &moves->arguments));
+  }
+  const loom_low_call_contract_provider_t* provider =
+      &builder->options.call_contracts;
+  if (provider->query_common_clobbers != NULL) {
+    IREE_RETURN_IF_ERROR(loom_amdgpu_wait_plan_handle_call_clobbers(
+        builder, node_index,
+        provider->query_common_clobbers(
+            provider->user_data, builder->schedule->target.descriptor_set)));
+  }
+  const loom_low_call_contract_t* contract =
+      provider->query != NULL
+          ? provider->query(provider->user_data,
+                            loom_low_func_call_callee(
+                                builder->schedule->nodes[node_index].op))
+          : NULL;
+  return contract != NULL ? loom_amdgpu_wait_plan_handle_call_clobbers(
+                                builder, node_index, contract->clobbers)
+                          : iree_ok_status();
+}
+
 static iree_status_t loom_amdgpu_wait_plan_handle_callable_boundary(
     loom_amdgpu_wait_plan_builder_t* builder, uint32_t node_index) {
   const loom_amdgpu_wait_node_state_t* node_state =
@@ -2994,13 +3044,13 @@ static iree_status_t loom_amdgpu_wait_plan_handle_callable_boundary(
   const uint32_t drain_counter_mask =
       loom_amdgpu_wait_plan_call_boundary_drain_mask(builder, node_index,
                                                      call_state.counter_mask);
-  if (drain_counter_mask == 0) {
-    return iree_ok_status();
+  if (drain_counter_mask != 0) {
+    IREE_RETURN_IF_ERROR(loom_amdgpu_wait_plan_drain_mask(
+        builder, LOOM_AMDGPU_WAIT_PLAN_ACTION_PLANNED,
+        LOOM_AMDGPU_WAIT_PLAN_REASON_CALLABLE_BOUNDARY, node_index,
+        LOOM_LOW_SCHEDULE_NODE_NONE, drain_counter_mask));
   }
-  return loom_amdgpu_wait_plan_drain_mask(
-      builder, LOOM_AMDGPU_WAIT_PLAN_ACTION_PLANNED,
-      LOOM_AMDGPU_WAIT_PLAN_REASON_CALLABLE_BOUNDARY, node_index,
-      LOOM_LOW_SCHEDULE_NODE_NONE, drain_counter_mask);
+  return loom_amdgpu_wait_plan_handle_call_writes(builder, node_index);
 }
 
 static void loom_amdgpu_wait_plan_increment_outstanding_counts(
