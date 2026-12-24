@@ -1,0 +1,58 @@
+// A load without a later use can still be on its way to a register that a
+// retained callee writes. The callee has no memory instruction, so its own
+// counters ask for no wait. The younger load has a later use: the call
+// preserves its register, and it stays on its way.
+// RUN: with-checks emit amdgpu-kernel-assembly
+
+amdgpu.target<gfx1100> @target
+
+low.func.def pure target<amdgpu.rdna3.core>(@target) @increment(%value: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %one = v_mov_b32 1
+  %result = v_add_u32 %value, %one
+  return %result
+}
+
+low.kernel.def target<amdgpu.rdna3.core>(@target) workgroup_size(64, 1, 1) @loom_kernel() asm {
+  %value = live_in<amdgpu.workitem_id.x> : reg<amdgpu.vgpr>
+  %arguments = live_in<amdgpu.kernarg_segment_ptr> : reg<amdgpu.sgpr x2>
+  %unused = global_load_b32_saddr %value, %arguments
+  low.schedule.fence
+  %live = global_load_b32_saddr %value, %arguments {offset = 4}
+  %result = low.func.call pure noinline @increment(%value) : (reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>)
+  global_store_b32_saddr %result, %live, %arguments
+  return
+}
+
+// ----
+CHECK: global_load_b32 v1, v0, *
+CHECK: s_waitcnt vmcnt(1) *
+CHECK: s_swappc_b64 *
+CHECK: increment:
+CHECK: v_mov_b32 v1, 1
+
+// ====
+
+// The moves of the arguments overwrite registers before the callee runs.
+// RUN: with-checks emit amdgpu-kernel-assembly
+
+amdgpu.target<gfx1100> @target
+
+low.func.def pure target<amdgpu.rdna3.core>(@target) @add(%lhs: reg<amdgpu.vgpr>, %rhs: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %result = v_add_u32 %lhs, %rhs
+  return %result
+}
+
+low.kernel.def target<amdgpu.rdna3.core>(@target) workgroup_size(64, 1, 1) @loom_kernel() asm {
+  %value = live_in<amdgpu.workitem_id.x> : reg<amdgpu.vgpr>
+  %arguments = live_in<amdgpu.kernarg_segment_ptr> : reg<amdgpu.sgpr x2>
+  %unused = global_load_b32_saddr %value, %arguments
+  %result = low.func.call pure noinline @add(%value, %value) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>)
+  global_store_b32_saddr %result, %result, %arguments
+  return
+}
+
+// ----
+CHECK: global_load_b32 v1, v0, *
+CHECK: s_waitcnt vmcnt(0) *
+CHECK: v_mov_b32 v1, v0
+CHECK: s_swappc_b64 *

@@ -35,6 +35,8 @@ extern "C" {
 typedef struct loom_amdgpu_packet_plan_options_t {
   // Exact machine-state contracts for direct callees.
   loom_amdgpu_call_state_provider_t call_states;
+  // Physical writes of direct callees, as allocation consumed them.
+  loom_low_call_contract_provider_t call_contracts;
   // Whether this function participates as a callable helper.
   bool callable;
 } loom_amdgpu_packet_plan_options_t;
