@@ -233,24 +233,15 @@ static iree_status_t iree_hal_streaming_device_create_virtual_memory_source(
     status =
         iree_hal_streaming_device_select_primary_queue(device, &primary_queue);
     if (iree_status_is_ok(status)) {
-      const uint32_t family_ordinal =
-          iree_hal_queue_family_ordinal(iree_hal_queue_family(primary_queue));
+      // The group topology has nodes for physical devices and none for queue
+      // families, so the family itself names its physical device. Without a
+      // placement the pool prefers host-visible memory, which is system memory
+      // on a GPU whose local memory the host cannot map completely.
+      const uint64_t physical_device_affinity =
+          iree_hal_queue_family_spec(iree_hal_queue_family(primary_queue))
+              ->physical_device_affinity;
       const size_t topology_node_count =
           hrx_device_group_topology_node_count(registry->group);
-      uint64_t physical_device_affinity = 0;
-      for (size_t i = 0; i < topology_node_count && iree_status_is_ok(status);
-           ++i) {
-        hrx_topology_node_t node;
-        status = HRX_CALL(
-            hrx_device_group_query_topology_node(registry->group, i, &node));
-        if (iree_status_is_ok(status) &&
-            node.kind == HRX_TOPOLOGY_NODE_KIND_QUEUE_FAMILY &&
-            node.device_ordinal == device->ordinal &&
-            node.local_ordinal == family_ordinal) {
-          physical_device_affinity = node.physical_device_affinity;
-          break;
-        }
-      }
       for (size_t i = 0; i < topology_node_count && iree_status_is_ok(status);
            ++i) {
         hrx_topology_node_t node;
