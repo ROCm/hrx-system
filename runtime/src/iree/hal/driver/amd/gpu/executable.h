@@ -35,6 +35,9 @@ typedef struct iree_hal_amd_gpu_executable_options_t {
   const iree_hal_amd_fabric_memory_options_t* memory;
   // Required device-owned publisher for immutable executable instructions.
   iree_hal_amd_gpu_code_queue_t* code_queue;
+  // Optional device-owned blocks that images without global views share. They
+  // hold storage of the |memory| policy and outlive every executable.
+  iree_hal_amd_gpu_code_blocks_t* code_blocks;
   // Relative synchronous publication budget, converted once by each load.
   iree_timeout_t code_publication_timeout;
   // Group-local placement guarantee established with the native memory policy.

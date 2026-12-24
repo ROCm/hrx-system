@@ -594,6 +594,132 @@ TEST_F(CodeTest, UnmappedCodeUsesOneNativeAllocationAndBoundedChunks) {
   }
 }
 
+// Holds a range of |blocks|, fills its image with |value| and publishes it.
+#define ASSERT_LOAD_RANGE(blocks, length, value, range)                  \
+  do {                                                                   \
+    IREE_ASSERT_OK(iree_hal_amd_gpu_code_range_acquire(                  \
+        &context_, &blocks, &resident_, length, iree_allocator_system(), \
+        &range, &upload_, &contents_));                                  \
+    ASSERT_EQ(contents_.data_length, length);                            \
+    std::memset(contents_.data, value, contents_.data_length);           \
+    expected_copy_length_ += upload_ ? iree_align_uint64(length, 4) : 0; \
+    IREE_ASSERT_OK(iree_hal_amd_gpu_code_range_publish(                  \
+        &context_, queue_, iree_infinite_timeout(), &range, length,      \
+        &upload_));                                                      \
+    ASSERT_EQ(upload_, nullptr);                                         \
+  } while (0)
+
+TEST_F(CodeTest, SmallImagesShareOneNativeAllocation) {
+  iree_hal_amd_gpu_code_blocks_t blocks;
+  iree_hal_amd_gpu_code_blocks_initialize(iree_allocator_system(), &blocks);
+  iree_hal_amd_gpu_code_range_t first = {}, second = {}, third = {};
+  ASSERT_LOAD_RANGE(blocks, 5000u, 0x11, first);
+  ASSERT_LOAD_RANGE(blocks, 4096u, 0x22, second);
+  EXPECT_EQ(acquisitions_, 2u);
+  EXPECT_EQ(memories_[1].flags, AMDF_MEMORY_FLAG_DEVICE_LOCAL);
+  EXPECT_EQ(first.block, second.block);
+  EXPECT_EQ(first.page_count, 2u);
+  EXPECT_EQ(second.page_offset, 2u);
+  EXPECT_EQ(cache_actions_, 2u);
+  const std::span<uint8_t> bytes = memories_[1].bytes;
+  EXPECT_EQ(bytes[0], 0x11);
+  EXPECT_EQ(bytes[4999], 0x11);
+  EXPECT_EQ(bytes[5000], 0xa5);
+  EXPECT_EQ(bytes[2 * 4096 - 1], 0xa5);
+  EXPECT_EQ(bytes[2 * 4096], 0x22);
+  EXPECT_EQ(bytes[3 * 4096 - 1], 0x22);
+  EXPECT_EQ(bytes[3 * 4096], 0xa5);
+  // A retired image returns its pages to the next one.
+  iree_hal_amd_gpu_code_range_release(&context_, &blocks, &first);
+  EXPECT_EQ(first.block, nullptr);
+  ASSERT_LOAD_RANGE(blocks, 100u, 0x33, third);
+  EXPECT_EQ(third.page_offset, 0u);
+  EXPECT_EQ(bytes[0], 0x33);
+  EXPECT_EQ(bytes[100], 0x11);
+  EXPECT_EQ(acquisitions_, 2u);
+  iree_hal_amd_gpu_code_range_release(&context_, &blocks, &second);
+  iree_hal_amd_gpu_code_range_release(&context_, &blocks, &third);
+  iree_hal_amd_gpu_code_range_release(&context_, &blocks, &third);
+  iree_hal_amd_gpu_context_join_memory(&context_);
+  EXPECT_TRUE(memories_[1].allocated);
+  iree_hal_amd_gpu_code_blocks_deinitialize(&context_, &blocks);
+  EXPECT_FALSE(memories_[1].allocated);
+}
+
+TEST_F(CodeTest, MappedImagesWriteTheirRangeOfTheBlock) {
+  resident_.host_access = control_.host_access;
+  iree_hal_amd_gpu_code_blocks_t blocks;
+  iree_hal_amd_gpu_code_blocks_initialize(iree_allocator_system(), &blocks);
+  iree_hal_amd_gpu_code_range_t first = {}, second = {};
+  IREE_ASSERT_OK(iree_hal_amd_gpu_code_range_acquire(
+      &context_, &blocks, &resident_, 4097, iree_allocator_system(), &first,
+      &upload_, &contents_));
+  EXPECT_EQ(upload_, nullptr);
+  EXPECT_EQ(contents_.data, memories_[1].bytes.data());
+  IREE_ASSERT_OK(iree_hal_amd_gpu_code_range_acquire(
+      &context_, &blocks, &resident_, 64, iree_allocator_system(), &second,
+      &upload_, &contents_));
+  EXPECT_EQ(contents_.data, memories_[1].bytes.data() + 2 * 4096);
+  IREE_ASSERT_OK(iree_hal_amd_gpu_code_range_publish(
+      &context_, queue_, iree_infinite_timeout(), &second, 64, &upload_));
+  EXPECT_EQ(copied_bytes_, 0u);
+  EXPECT_EQ(cache_actions_, 1u);
+  iree_hal_amd_gpu_code_range_release(&context_, &blocks, &first);
+  iree_hal_amd_gpu_code_range_release(&context_, &blocks, &second);
+  iree_hal_amd_gpu_code_blocks_deinitialize(&context_, &blocks);
+}
+
+TEST_F(CodeTest, EmptyBlockIsReleasedWhenAnotherHasRoom) {
+  iree_hal_amd_gpu_code_blocks_t blocks;
+  iree_hal_amd_gpu_code_blocks_initialize(iree_allocator_system(), &blocks);
+  std::array<iree_hal_amd_gpu_code_range_t, 5> ranges = {};
+  for (size_t i = 0; i < ranges.size(); ++i) {
+    ASSERT_LOAD_RANGE(blocks, uint64_t{IREE_HAL_AMD_GPU_CODE_RANGE_LENGTH_MAX},
+                      static_cast<int>(i), ranges[i]);
+  }
+  EXPECT_EQ(acquisitions_, 3u);
+  EXPECT_NE(ranges[3].block, ranges[4].block);
+  const iree_hal_amd_gpu_code_block_t* block = ranges[0].block;
+  for (size_t i = 0; i < 4; ++i) {
+    EXPECT_EQ(ranges[i].block, block);
+    EXPECT_TRUE(memories_[1].allocated);
+    iree_hal_amd_gpu_code_range_release(&context_, &blocks, &ranges[i]);
+  }
+  iree_hal_amd_gpu_context_join_memory(&context_);
+  EXPECT_FALSE(memories_[1].allocated);
+  EXPECT_TRUE(memories_[2].allocated);
+  iree_hal_amd_gpu_code_range_release(&context_, &blocks, &ranges[4]);
+  iree_hal_amd_gpu_code_blocks_deinitialize(&context_, &blocks);
+}
+
+TEST_F(CodeTest, FailedPublicationKeepsTheRangeOfASharedBlock) {
+  iree_hal_amd_gpu_code_blocks_t blocks;
+  iree_hal_amd_gpu_code_blocks_initialize(iree_allocator_system(), &blocks);
+  iree_hal_amd_gpu_code_range_t first = {}, second = {};
+  ASSERT_LOAD_RANGE(blocks, 4096u, 0x11, first);
+  IREE_ASSERT_OK(iree_hal_amd_gpu_code_range_acquire(
+      &context_, &blocks, &resident_, 4096, iree_allocator_system(), &second,
+      &upload_, &contents_));
+  expected_copy_length_ += 4096;
+  auto_retire_ = false;
+  notification_status_ = amdf_make_api_status(AMDF_STATUS_CODE_DEVICE_LOST);
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_DATA_LOSS,
+      iree_hal_amd_gpu_code_range_publish(
+          &context_, queue_, iree_infinite_timeout(), &second, 4096, &upload_));
+  EXPECT_EQ(second.block, nullptr);
+  iree_hal_amd_gpu_code_range_release(&context_, &blocks, &second);
+  iree_hal_amd_gpu_code_range_release(&context_, &blocks, &first);
+  iree_hal_amd_gpu_context_join_memory(&context_);
+  EXPECT_EQ(blocks.head->used_page_count, 1u);
+  Stop();
+  EXPECT_EQ(iree_hal_amd_gpu_code_queue_free(queue_), AMDF_STATUS_OK);
+  queue_ = nullptr;
+  EXPECT_TRUE(memories_[1].allocated);
+  iree_hal_amd_gpu_code_blocks_deinitialize(&context_, &blocks);
+  EXPECT_FALSE(memories_[1].allocated);
+}
+
 TEST_F(CodeTest, NativeAcquisitionFailureRollsBackHostImage) {
   failed_acquisition_ = 2;
   IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED, Allocate());
