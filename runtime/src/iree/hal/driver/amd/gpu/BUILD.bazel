@@ -165,6 +165,7 @@ iree_runtime_cc_library(
         ":context",
         "//libamdf:headers",
         "//runtime/src/iree/base",
+        "//runtime/src/iree/base/threading",
         "//runtime/src/iree/hal",
         "//runtime/src/iree/hal/driver/amd:status",
         "//runtime/src/iree/hal/driver/amd/fabric:memory",

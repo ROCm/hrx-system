@@ -24,18 +24,23 @@
 
 // One native placement. Only queue-scoped shader globals require more than one.
 typedef struct iree_hal_amd_gpu_executable_variant_t {
-  // Borrowed entry in the executable's contiguous native release batch.
+  // Borrowed entry in the executable's contiguous native release batch, or the
+  // backing of |range|'s block.
   iree_hal_amd_fabric_memory_t* memory;
+  // Pages of a shared block, or no block for backing in the release batch.
+  iree_hal_amd_gpu_code_range_t range;
   // Temporary initialization backing, absent after successful publication.
   iree_hal_amd_gpu_code_upload_t* upload;
   // Borrowed shadow owner when this image published precise global ranges.
   iree_hal_amd_fabric_asan_t* asan;
-  // Host and exact-device addresses of image-relative byte zero.
+  // Host and exact-device addresses of byte zero of |memory|.
   iree_hal_buffer_native_binding_t bindings[2];
   // Fabric binding suffix copied with global views and nested pool bindings.
   iree_hal_amd_fabric_memory_binding_facts_t binding_facts;
   // Captured native geometry shared by every global view.
   iree_hal_buffer_backing_facts_t backing;
+  // Position of the image in |memory|, nonzero only in a shared block.
+  uint64_t image_offset;
   // Achieved host visibility and coherence of the backing.
   iree_hal_memory_type_t memory_type;
   // Dense protocol-specific functions in metadata ordinal order.
@@ -83,6 +88,8 @@ typedef struct iree_hal_amd_gpu_executable_t {
   iree_allocator_t host_allocator;
   // Borrowed native owner, dominated by the parent HAL device.
   iree_hal_amd_gpu_context_t* context;
+  // Borrowed owner of the shared blocks, or NULL without them.
+  iree_hal_amd_gpu_code_blocks_t* code_blocks;
   // Owned parsed artifact, including reflection and retained source bytes.
   iree_hal_amd_gpu_image_t image;
   // Number of initial physical placements, released as one native batch.
@@ -132,6 +139,12 @@ static iree_hal_amd_gpu_function_t* iree_hal_amd_gpu_executable_function(
                                             executable->function_size);
 }
 
+// Exact-device address of image-relative byte zero.
+static uint64_t iree_hal_amd_gpu_executable_image_address(
+    const iree_hal_amd_gpu_executable_variant_t* variant) {
+  return variant->bindings[1].device_address + variant->image_offset;
+}
+
 static void iree_hal_amd_gpu_executable_release_variant_metadata(
     iree_hal_amd_gpu_executable_t* executable,
     iree_hal_amd_gpu_executable_variant_t* variant) {
@@ -144,6 +157,8 @@ static void iree_hal_amd_gpu_executable_release_variant_metadata(
                                            variant->bindings[1].device_address,
                                            variant->memory->info.byte_length);
   }
+  iree_hal_amd_gpu_code_range_release(executable->context,
+                                      executable->code_blocks, &variant->range);
 }
 
 static void iree_hal_amd_gpu_executable_placement_free(void* user_data) {
@@ -532,6 +547,9 @@ static iree_status_t iree_hal_amd_gpu_executable_initialize_contracts(
     const iree_hal_amd_gpu_executable_options_t* options,
     const amdf_memory_atomic_capabilities_t* native_atomics) {
   const iree_hal_queue_family_t* family = executable->base.queue_family;
+  // The backing of the first placement, or the block that holds it. The export
+  // policy is that of the executable: a view of a shared block has none.
+  const iree_hal_amd_fabric_memory_t* memory = executable->variants[0].memory;
   const uint16_t types[] = {
       IREE_HAL_BUFFER_INTERFACE_HOST,
       IREE_HAL_BUFFER_INTERFACE_DEVICE_ADDRESS,
@@ -552,7 +570,7 @@ static iree_status_t iree_hal_amd_gpu_executable_initialize_contracts(
                   .type = AMDF_STRUCTURE_TYPE_MEMORY_SITE,
                   .structure_size = sizeof(amdf_memory_site_t),
                   .kind = AMDF_MEMORY_SITE_KIND_HOST,
-                  .value.host.mapping = executable->memories[0].mapping,
+                  .value.host.mapping = memory->mapping,
               },
               {
                   .type = AMDF_STRUCTURE_TYPE_MEMORY_SITE,
@@ -560,7 +578,7 @@ static iree_status_t iree_hal_amd_gpu_executable_initialize_contracts(
                   .kind = AMDF_MEMORY_SITE_KIND_DEVICE,
                   .value.device =
                       {
-                          .memory = executable->memories[0].handle,
+                          .memory = memory->handle,
                           .access_ordinal = 0,
                           .queue_family_ordinal =
                               options->native_family_ordinal,
@@ -572,13 +590,13 @@ static iree_status_t iree_hal_amd_gpu_executable_initialize_contracts(
                   .kind = AMDF_MEMORY_SITE_KIND_PROGRAM,
                   .value.program =
                       {
-                          .memory = executable->memories[0].handle,
+                          .memory = memory->handle,
                           .access_ordinal = 0,
                       },
               },
           },
       .host_atomics = iree_hal_atomic_operation_capabilities_for_host(
-          iree_any_bit_set(executable->memories[0].host_features,
+          iree_any_bit_set(memory->host_features,
                            AMDF_HOST_MAPPING_FEATURE_ATOMIC_ACCESS)
               ? IREE_HAL_ATOMIC_OPERATION_FLAGS_ALL
               : 0),
@@ -640,7 +658,7 @@ static iree_status_t iree_hal_amd_gpu_executable_initialize_contracts(
         .modes = host_access ? IREE_HAL_MAPPING_MODE_SCOPED |
                                    IREE_HAL_MAPPING_MODE_PERSISTENT
                              : 0,
-        .properties = executable->memories[0].host_properties,
+        .properties = memory->host_properties,
     };
     if (host_access) {
       contract->scopes[1].interfaces = 1u << IREE_HAL_BUFFER_INTERFACE_HOST;
@@ -671,10 +689,56 @@ static iree_status_t iree_hal_amd_gpu_executable_initialize_contracts(
   return status;
 }
 
+// An image with global data keeps backing of its own: cache maintenance and
+// exports of a global touch no other image. So does one with instrumentation
+// state. The descriptors of kernels are data symbols too, but part of the code.
+static bool iree_hal_amd_gpu_executable_can_share_block(
+    const iree_hal_amd_gpu_image_t* image,
+    const iree_hal_amd_gpu_executable_options_t* options, bool tsan_enabled,
+    uint64_t byte_length) {
+  if (!options->code_blocks || options->asan || tsan_enabled ||
+      byte_length > IREE_HAL_AMD_GPU_CODE_RANGE_LENGTH_MAX ||
+      image->alignment > IREE_HAL_AMD_GPU_CODE_PAGE_LENGTH) {
+    return false;
+  }
+  for (iree_host_size_t i = 0; i < image->symbol_count; ++i) {
+    const iree_hal_amd_gpu_image_symbol_t* symbol = &image->symbols[i];
+    if (iree_hal_amd_gpu_executable_global_access(symbol) !=
+            IREE_HAL_MEMORY_ACCESS_NONE &&
+        !iree_string_view_ends_with(symbol->name, IREE_SV(".kd"))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Allocates backing for one placement in |memory|, or holds a range of a shared
+// block and leaves |memory| empty.
+static iree_status_t iree_hal_amd_gpu_executable_allocate_code(
+    iree_hal_amd_gpu_executable_t* executable,
+    const iree_hal_amd_gpu_executable_options_t* options, bool shared,
+    uint64_t byte_length, iree_hal_amd_fabric_memory_t* memory,
+    iree_hal_amd_gpu_executable_variant_t* variant,
+    iree_byte_span_t* out_contents) {
+  if (!shared) {
+    return iree_hal_amd_gpu_code_allocate(
+        executable->context, options->memory, byte_length,
+        executable->image.alignment, executable->host_allocator, memory,
+        &variant->upload, out_contents);
+  }
+  IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_code_range_acquire(
+      executable->context, options->code_blocks, options->memory, byte_length,
+      executable->host_allocator, &variant->range, &variant->upload,
+      out_contents));
+  variant->memory = &variant->range.block->memory;
+  return iree_ok_status();
+}
+
 static iree_status_t iree_hal_amd_gpu_executable_load_image(
     iree_hal_amd_gpu_executable_t* executable,
     const iree_hal_amd_gpu_executable_options_t* options,
-    uint32_t variant_ordinal, iree_hal_amd_gpu_executable_variant_t* variant,
+    uint32_t variant_ordinal, iree_hal_amd_fabric_memory_t* memory,
+    iree_hal_amd_gpu_executable_variant_t* variant,
     const iree_hal_amd_gpu_tsan_config_t* tsan_config) {
   const bool tsan_enabled = tsan_config != NULL;
   const iree_hal_amd_gpu_image_t* image = &executable->image;
@@ -702,11 +766,13 @@ static iree_status_t iree_hal_amd_gpu_executable_load_image(
     }
     byte_length = iree_max(byte_length, end);
   }
+  const bool shared = iree_hal_amd_gpu_executable_can_share_block(
+      image, options, tsan_enabled, byte_length);
   iree_byte_span_t contents;
-  IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_code_allocate(
-      executable->context, options->memory, byte_length, image->alignment,
-      executable->host_allocator, variant->memory, &variant->upload,
-      &contents));
+  IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_executable_allocate_code(
+      executable, options, shared, byte_length, memory, variant, &contents));
+  variant->image_offset =
+      (uint64_t)variant->range.page_offset * IREE_HAL_AMD_GPU_CODE_PAGE_LENGTH;
   variant->bindings[0].host_pointer = variant->memory->contents.data;
   IREE_RETURN_IF_ERROR(IREE_HAL_AMD_STATUS_FROM_AMDF(
       executable->context->api->memory_query_address(
@@ -785,7 +851,8 @@ static iree_status_t iree_hal_amd_gpu_executable_load_image(
   }
   memset(contents.data + cursor, 0, contents.data_length - cursor);
   iree_status_t status = iree_hal_amd_gpu_image_load(
-      image, variant->bindings[1].device_address, image->import_count,
+      image, iree_hal_amd_gpu_executable_image_address(variant),
+      image->import_count,
       (const iree_hal_amd_gpu_image_import_binding_t*)(storage +
                                                        imports_offset),
       image->segment_count, mappings);
@@ -816,7 +883,8 @@ static iree_status_t iree_hal_amd_gpu_executable_load_image(
       iree_hal_amd_gpu_pm4_function_t* function = (void*)base;
       status = iree_hal_amd_gpu_pm4_launch_initialize(
           options->target->version, format_features, &image->kernels[i],
-          variant->bindings[1].device_address, &function->launch);
+          iree_hal_amd_gpu_executable_image_address(variant),
+          &function->launch);
       function->launch.uses_feedback = feedback_config != NULL;
       if (tsan_enabled) {
         function->launch.requirements |=
@@ -825,13 +893,14 @@ static iree_status_t iree_hal_amd_gpu_executable_load_image(
       function->packet_kernel_object =
           function->launch.requirements &
                   IREE_HAL_AMD_GPU_PM4_LAUNCH_REQUIREMENT_DISPATCH_POINTER
-              ? variant->bindings[1].device_address +
+              ? iree_hal_amd_gpu_executable_image_address(variant) +
                     image->kernels[i].descriptor_offset
               : 0;
     } else if (iree_status_is_ok(status)) {
       iree_hal_amd_gpu_aql_function_t* function = (void*)base;
-      function->kernel_object = variant->bindings[1].device_address +
-                                image->kernels[i].descriptor_offset;
+      function->kernel_object =
+          iree_hal_amd_gpu_executable_image_address(variant) +
+          image->kernels[i].descriptor_offset;
       function->code_properties = image->kernels[i].code_properties;
       function->uses_feedback = feedback_config != NULL;
       // Every instrumented dispatch reuses its queue's shadow arena. Join
@@ -858,9 +927,14 @@ static iree_status_t iree_hal_amd_gpu_executable_load_image(
            sizeof(*tsan_config));
   }
   if (iree_status_is_ok(status)) {
-    status = iree_hal_amd_gpu_code_publish(
-        executable->context, options->code_queue,
-        options->code_publication_timeout, variant->memory, &variant->upload);
+    status = shared ? iree_hal_amd_gpu_code_range_publish(
+                          executable->context, options->code_queue,
+                          options->code_publication_timeout, &variant->range,
+                          byte_length, &variant->upload)
+                    : iree_hal_amd_gpu_code_publish(
+                          executable->context, options->code_queue,
+                          options->code_publication_timeout, memory,
+                          &variant->upload);
   }
   if (iree_status_is_ok(status) && !variant_ordinal) {
     status = iree_hal_amd_gpu_executable_initialize_contracts(
@@ -891,7 +965,7 @@ static iree_status_t iree_hal_amd_gpu_executable_prepare_queue(
   variant->binding_facts.memory = variant->memory;
   variant->functions = (uint8_t*)placement + functions_offset;
   iree_status_t status = iree_hal_amd_gpu_executable_load_image(
-      executable, &tsan->options, ordinal, variant, config);
+      executable, &tsan->options, ordinal, &placement->memory, variant, config);
   if (iree_status_is_ok(status)) {
     iree_slim_mutex_lock(&executable->global_mutex);
     iree_hal_amd_gpu_profile_executable_t* metadata = (void*)iree_atomic_load(
@@ -926,7 +1000,7 @@ static iree_status_t iree_hal_amd_gpu_executable_prepare(
        i < executable->variant_count && iree_status_is_ok(status); ++i) {
     iree_hal_amd_gpu_executable_variant_t* variant = &executable->variants[i];
     status = iree_hal_amd_gpu_executable_load_image(
-        executable, options, i, variant,
+        executable, options, i, &executable->memories[i], variant,
         tsan_enabled ? &options->tsan->queues[i]->live.config : NULL);
     if (iree_status_is_ok(status) && tsan_enabled) {
       executable->tsan->functions[i] = variant->functions;
@@ -1010,6 +1084,7 @@ iree_status_t iree_hal_amd_gpu_executable_create(
                                    &executable->base);
     executable->host_allocator = host_allocator;
     executable->context = context;
+    executable->code_blocks = options->code_blocks;
     executable->image = image;
     memset(&image, 0, sizeof(image));
     executable->variant_count = variant_count;
@@ -1249,7 +1324,7 @@ static iree_status_t iree_hal_amd_gpu_executable_profile_metadata(
       }
     } else {
       load_addresses[load_count++] =
-          executable->variants[0].bindings[1].device_address;
+          iree_hal_amd_gpu_executable_image_address(&executable->variants[0]);
     }
     status = iree_hal_amd_gpu_profile_executable_create(
         base, &executable->image, load_count, load_addresses,
@@ -1436,6 +1511,8 @@ static iree_status_t iree_hal_amd_gpu_executable_global_buffer(
   const iree_hal_memory_access_t access =
       iree_hal_amd_gpu_executable_global_access(symbol);
   iree_hal_memory_contract_t* contract = executable->contracts[access];
+  iree_hal_amd_gpu_executable_variant_t* variant = &executable->variants[0];
+  const uint64_t offset = variant->image_offset + symbol->address.offset;
   iree_slim_mutex_lock(&executable->global_mutex);
   iree_status_t status = iree_ok_status();
   iree_hal_buffer_t* buffer = executable->globals[global.value];
@@ -1448,18 +1525,18 @@ static iree_status_t iree_hal_amd_gpu_executable_global_buffer(
         },
         executable->context->api,
         (iree_hal_amd_fabric_buffer_storage_t){
-            .memory = &executable->memories[0],
-            .bindings = executable->variants[0].bindings,
+            .memory = variant->memory,
+            .bindings = variant->bindings,
             .host_binding_index = 0,
-            .offset = symbol->address.offset,
+            .offset = offset,
         },
-        symbol->length, executable->variants[0].memory_type, access,
-        contract->allowed_usage, iree_hal_buffer_release_callback_null(),
-        executable->host_allocator, &buffer);
+        symbol->length, variant->memory_type, access, contract->allowed_usage,
+        iree_hal_buffer_release_callback_null(), executable->host_allocator,
+        &buffer);
     if (iree_status_is_ok(status)) {
       buffer->memory.contract = contract;
-      buffer->memory.backing = &executable->variants[0].backing;
-      buffer->memory.offset = symbol->address.offset;
+      buffer->memory.backing = &variant->backing;
+      buffer->memory.offset = offset;
       executable->globals[global.value] = buffer;
     }
   }

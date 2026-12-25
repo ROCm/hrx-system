@@ -542,6 +542,36 @@ class ExecutableTest : public ::testing::TestWithParam<
     }
     ASSERT_GT(replacements, 0u);
   }
+  // Leaves the descriptors of the kernels as the only exported data symbols, as
+  // in a module of kernels without global variables.
+  void HideGlobals() {
+    uint8_t* file = bytes_.data();
+    const uint8_t* sections = file + iree_unaligned_load_le_u64(file + 40);
+    const uint16_t stride = iree_unaligned_load_le_u16(file + 58);
+    const uint16_t count = iree_unaligned_load_le_u16(file + 60);
+    size_t hidden = 0;
+    for (uint16_t i = 0; i < count; ++i) {
+      const uint8_t* section = sections + i * stride;
+      if (iree_unaligned_load_le_u32(section + 4) != 11) {  // SHT_DYNSYM
+        continue;
+      }
+      const uint32_t link = iree_unaligned_load_le_u32(section + 40);
+      const char* names = reinterpret_cast<const char*>(
+          file + iree_unaligned_load_le_u64(sections + link * stride + 24));
+      uint8_t* symbols = file + iree_unaligned_load_le_u64(section + 24);
+      const uint64_t length = iree_unaligned_load_le_u64(section + 32);
+      for (uint64_t offset = 0; offset < length; offset += 24) {
+        uint8_t* symbol = symbols + offset;
+        const std::string_view name =
+            names + iree_unaligned_load_le_u32(symbol);
+        if ((symbol[4] & 15) == 1 && !name.ends_with(".kd")) {  // STT_OBJECT
+          symbol[4] &= 15;                                      // STB_LOCAL
+          ++hidden;
+        }
+      }
+    }
+    ASSERT_GT(hidden, 0u);
+  }
   // Real fabric allocation domain shared by this fixture's native backings.
   iree_hal_amd_fabric_t* fabric_ = nullptr;
   // Real compiler-produced artifact borrowed only for each load call.
@@ -1096,6 +1126,92 @@ TEST_P(ExecutableTest, PublishesSharedFeedbackWithRetainedSourceIdentity) {
             config.source_context);
     EXPECT_EQ(iree_hal_amd_gpu_source_context_executable_id(source), identity);
   }
+}
+
+TEST_P(ExecutableTest, KernelsWithoutGlobalsShareOneNativeAllocation) {
+  ASSERT_NO_FATAL_FAILURE(HideGlobals());
+  iree_hal_amd_gpu_code_blocks_t blocks;
+  iree_hal_amd_gpu_code_blocks_initialize(iree_allocator_system(), &blocks);
+  options_.code_blocks = &blocks;
+  iree_hal_executable_t* executables[2] = {};
+  for (auto& executable : executables) {
+    // The native dependency rejects a second live allocation.
+    IREE_ASSERT_OK(Load());
+    executable = executable_;
+    executable_ = nullptr;
+  }
+  EXPECT_EQ(native_.allocations, 1u);
+  EXPECT_EQ(published_, 2u);
+  ASSERT_NE(blocks.head, nullptr);
+  EXPECT_EQ(blocks.head->next, nullptr);
+  const uint64_t distance = uint64_t{blocks.head->used_page_count / 2} * 4096;
+  EXPECT_GE(distance, image_.byte_length);
+  // Entry points, descriptors and views name each image's own range.
+  for (uint32_t k = 0; k < image_.metadata.kernel_count; ++k) {
+    const auto token = iree_hal_executable_function_from_index(k);
+    const uint64_t offset = image_.kernels[k].descriptor_offset;
+    for (uint64_t i = 0; i < 2; ++i) {
+      if (UsesAql()) {
+        const iree_hal_amd_gpu_aql_function_t* function = nullptr;
+        IREE_ASSERT_OK(iree_hal_amd_gpu_executable_lookup_aql_for_queue(
+            executables[i], token, 0, &function));
+        EXPECT_EQ(function->kernel_object,
+                  UINT64_C(0x1200000000) + i * distance + offset);
+      } else {
+        const iree_hal_amd_gpu_pm4_function_t* function = nullptr;
+        IREE_ASSERT_OK(iree_hal_amd_gpu_executable_lookup_pm4(
+            executables[i], token, &function));
+        EXPECT_EQ(function->packet_kernel_object,
+                  (image_.kernels[k].code_properties & 2u)
+                      ? UINT64_C(0x1200000000) + i * distance + offset
+                      : 0u);
+      }
+      bool found = false;
+      iree_hal_executable_global_t descriptor;
+      IREE_ASSERT_OK(iree_hal_executable_try_lookup_global_by_name(
+          executables[i], image_.metadata.kernels[k].symbol_name, &found,
+          &descriptor));
+      ASSERT_TRUE(found);
+      iree_hal_buffer_t* view = nullptr;
+      IREE_ASSERT_OK(
+          iree_hal_executable_global_buffer(executables[i], descriptor, &view));
+      EXPECT_EQ(view->memory.offset, i * distance + offset);
+      // The host properties are those of the mapping of the block.
+      ASSERT_NE(blocks.head->memory.host_properties, 0u);
+      EXPECT_EQ(view->memory.contract->host.properties,
+                blocks.head->memory.host_properties);
+      EXPECT_EQ(view->memory.contract->host.access,
+                IREE_HAL_MEMORY_ACCESS_READ);
+      iree_hal_buffer_mapping_t mapping;
+      IREE_ASSERT_OK(iree_hal_buffer_map_range(
+          view, IREE_HAL_MAPPING_MODE_SCOPED, IREE_HAL_MEMORY_ACCESS_READ, 0, 0,
+          64, &mapping));
+      EXPECT_EQ(mapping.contents.data,
+                native_.bytes.data() + i * distance + offset);
+      EXPECT_EQ(iree_unaligned_load_le_u16(mapping.contents.data + 56),
+                image_.kernels[k].code_properties);
+      IREE_ASSERT_OK(iree_hal_buffer_unmap_range(&mapping));
+    }
+  }
+  iree_hal_executable_release(executables[0]);
+  executable_ = executables[1];
+  Release();
+  EXPECT_EQ(blocks.head->used_page_count, 0u);
+  EXPECT_EQ(native_.allocations, 1u);
+  iree_hal_amd_gpu_code_blocks_deinitialize(&context_, &blocks);
+  EXPECT_EQ(native_.allocations, 0u);
+}
+
+TEST_P(ExecutableTest, ImageWithGlobalsKeepsItsOwnBacking) {
+  iree_hal_amd_gpu_code_blocks_t blocks;
+  iree_hal_amd_gpu_code_blocks_initialize(iree_allocator_system(), &blocks);
+  options_.code_blocks = &blocks;
+  IREE_ASSERT_OK(Load());
+  EXPECT_EQ(blocks.head, nullptr);
+  EXPECT_EQ(native_.allocations, 1u);
+  Release();
+  EXPECT_EQ(native_.allocations, 0u);
+  iree_hal_amd_gpu_code_blocks_deinitialize(&context_, &blocks);
 }
 
 TEST_P(ExecutableTest, NativeConstructionFailuresReleasePartialOwnership) {

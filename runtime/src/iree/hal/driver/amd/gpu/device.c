@@ -174,6 +174,8 @@ typedef struct iree_hal_amd_gpu_device_t {
   } programs;
   // Independent compute-native upload and instruction publication owner.
   iree_hal_amd_gpu_code_queue_t* code_queue;
+  // Instruction storage that small executables share.
+  iree_hal_amd_gpu_code_blocks_t code_blocks;
   // Relative per-publication budget copied into each synchronous load call.
   iree_timeout_t code_publication_timeout;
   // Lazy queue-local private storage shares immutable placement/geometry facts.
@@ -751,6 +753,8 @@ static bool iree_hal_amd_gpu_device_release_children(
   if (!iree_hal_amd_gpu_feedback_deinitialize(&device->feedback)) {
     return false;
   }
+  iree_hal_amd_gpu_code_blocks_deinitialize(device->context,
+                                            &device->code_blocks);
   iree_hal_amd_gpu_context_deinitialize_memory(device->context);
   amdf_status_t completion_status =
       iree_hal_amd_gpu_context_deinitialize_completion(device->context);
@@ -1193,6 +1197,7 @@ static iree_status_t iree_hal_amd_gpu_device_create_prepared(
                                &device->resource);
   device->host_allocator = host_allocator;
   device->context = context;
+  iree_hal_amd_gpu_code_blocks_initialize(host_allocator, &device->code_blocks);
   device->code_publication_timeout =
       iree_make_timeout_ms(options->code_publication_timeout_ms);
   iree_slim_mutex_initialize(&device->cooperative.mutex);
@@ -1664,6 +1669,7 @@ static iree_status_t iree_hal_amd_gpu_device_load_executable(
       .native_family_ordinal = device->memory.families[0].queue_family_ordinal,
       .memory = &memory,
       .code_queue = device->code_queue,
+      .code_blocks = &device->code_blocks,
       .code_publication_timeout = device->code_publication_timeout,
       .notification = device->memory.notification,
       .frontier_tracker = device->topology.frontier.tracker,

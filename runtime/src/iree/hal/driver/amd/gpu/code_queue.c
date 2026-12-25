@@ -434,9 +434,13 @@ static void iree_hal_amd_gpu_code_queue_close_admission(
   }
 }
 
-iree_status_t iree_hal_amd_gpu_code_queue_publish(
+// |owned| is |memory| when an unretired command may take its handles, or NULL
+// for a backing with another owner.
+static iree_status_t iree_hal_amd_gpu_code_queue_publish_range(
     iree_hal_amd_gpu_code_queue_t* queue, iree_timeout_t timeout,
-    iree_hal_amd_fabric_memory_t* memory, iree_const_byte_span_t contents) {
+    const iree_hal_amd_fabric_memory_t* memory, uint64_t byte_offset,
+    uint64_t byte_length, iree_hal_amd_fabric_memory_t* owned,
+    iree_const_byte_span_t contents) {
   IREE_TRACE_ZONE_BEGIN(z0);
   iree_convert_timeout_to_absolute(&timeout);
   uint64_t address = 0;
@@ -445,6 +449,7 @@ iree_status_t iree_hal_amd_gpu_code_queue_publish(
               queue->context->api->memory_query_address(
                   memory->handle, 0, AMDF_MEMORY_ADDRESS_GPU, &address),
               "query code publication address"));
+  address += byte_offset;
   IREE_RETURN_AND_END_ZONE_IF_ERROR(
       z0, iree_hal_amd_gpu_code_queue_borrow(queue, timeout));
   iree_hal_amd_fabric_memory_t* command_memory =
@@ -473,8 +478,8 @@ iree_status_t iree_hal_amd_gpu_code_queue_publish(
           (const uint32_t*)(contents.data + offset));
     }
     if (final) {
-      words = iree_hal_amd_gpu_code_queue_emit_cache(
-          queue, address, memory->info.byte_length, words);
+      words = iree_hal_amd_gpu_code_queue_emit_cache(queue, address,
+                                                     byte_length, words);
     }
     if (queue->kernel) {
       uint32_t padding = (uint32_t)(-(words - begin)) & 7u;
@@ -541,8 +546,10 @@ iree_status_t iree_hal_amd_gpu_code_queue_publish(
     if (!iree_status_is_ok(status)) {
       // Accepted work may still access the target, even if only a host wait
       // failed. Preserve the original diagnostic and the allocation.
-      queue->unretired = *memory;
-      *memory = (iree_hal_amd_fabric_memory_t){.info = memory->info};
+      if (owned) {
+        queue->unretired = *owned;
+        *owned = (iree_hal_amd_fabric_memory_t){.info = owned->info};
+      }
       if (amdf_status_is_ok(queue->failure)) {
         queue->failure = amdf_make_api_status(AMDF_STATUS_CODE_INTERNAL);
       }
@@ -583,6 +590,21 @@ iree_status_t iree_hal_amd_gpu_code_queue_publish(
   }
   IREE_TRACE_ZONE_END(z0);
   return status;
+}
+
+iree_status_t iree_hal_amd_gpu_code_queue_publish(
+    iree_hal_amd_gpu_code_queue_t* queue, iree_timeout_t timeout,
+    iree_hal_amd_fabric_memory_t* memory, iree_const_byte_span_t contents) {
+  return iree_hal_amd_gpu_code_queue_publish_range(
+      queue, timeout, memory, 0, memory->info.byte_length, memory, contents);
+}
+
+iree_status_t iree_hal_amd_gpu_code_queue_publish_shared(
+    iree_hal_amd_gpu_code_queue_t* queue, iree_timeout_t timeout,
+    const iree_hal_amd_fabric_memory_t* memory, uint64_t byte_offset,
+    uint64_t byte_length, iree_const_byte_span_t contents) {
+  return iree_hal_amd_gpu_code_queue_publish_range(
+      queue, timeout, memory, byte_offset, byte_length, NULL, contents);
 }
 
 amdf_status_t iree_hal_amd_gpu_code_queue_close(

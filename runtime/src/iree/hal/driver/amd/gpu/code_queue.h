@@ -45,6 +45,15 @@ iree_status_t iree_hal_amd_gpu_code_queue_publish(
     iree_hal_amd_gpu_code_queue_t* queue, iree_timeout_t timeout,
     iree_hal_amd_fabric_memory_t* memory, iree_const_byte_span_t contents);
 
+// Publishes |byte_length| bytes at |byte_offset| of a backing that other images
+// share. The contract is the one above, except for a native command without
+// proven retirement: the backing keeps its owner, who must neither reuse the
+// range nor release the backing before this queue is freed.
+iree_status_t iree_hal_amd_gpu_code_queue_publish_shared(
+    iree_hal_amd_gpu_code_queue_t* queue, iree_timeout_t timeout,
+    const iree_hal_amd_fabric_memory_t* memory, uint64_t byte_offset,
+    uint64_t byte_length, iree_const_byte_span_t contents);
+
 // Closes admission with a non-OK |failure| and wakes all loading callers.
 // The first terminal cause is sticky. NULL is safe during partial construction.
 amdf_status_t iree_hal_amd_gpu_code_queue_close(
