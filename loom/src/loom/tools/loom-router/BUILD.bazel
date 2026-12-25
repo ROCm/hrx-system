@@ -1,0 +1,148 @@
+# Copyright 2026 The IREE Authors
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions.
+# See https://llvm.org/LICENSE.txt for license information.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+load("//loom/build_tools/bazel:build_defs.bzl", "loom_cc_binary", "loom_cc_library", "loom_cc_test")
+
+package(
+    default_visibility = ["//visibility:private"],
+    features = ["layering_check"],
+    licenses = ["notice"],
+)
+
+LINUX_ONLY = select({
+    "@platforms//os:linux": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
+
+loom_cc_library(
+    name = "configuration",
+    srcs = ["configuration.c"],
+    hdrs = ["configuration.h"],
+    deps = [
+        "//runtime/src/iree/async",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal:json",
+        "//runtime/src/iree/base/internal:unicode",
+        "//runtime/src/iree/io:file_handle",
+    ],
+)
+
+loom_cc_test(
+    name = "configuration_test",
+    srcs = ["configuration_test.cc"],
+    deps = [
+        ":configuration",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/io:file_handle",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+        "//runtime/src/iree/testing:temp_file",
+    ],
+)
+
+loom_cc_library(
+    name = "affinity",
+    srcs = ["affinity.c"],
+    hdrs = ["affinity.h"],
+    deps = ["//runtime/src/iree/base"],
+)
+
+loom_cc_library(
+    name = "policy",
+    srcs = ["policy.c"],
+    hdrs = ["policy.h"],
+    deps = [
+        ":configuration",
+        "//loom/src/loom/util:digest",
+        "//loom/src/loom/util:json",
+        "//loom/src/loom/util:stream",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal:json",
+        "//runtime/src/iree/base/internal:unicode",
+    ],
+)
+
+loom_cc_test(
+    name = "policy_test",
+    srcs = ["policy_test.cc"],
+    deps = [
+        ":affinity",
+        ":configuration",
+        ":policy",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
+loom_cc_library(
+    name = "client",
+    srcs = ["client.c"],
+    hdrs = ["client.h"],
+    target_compatible_with = LINUX_ONLY,
+    deps = [
+        "//runtime/src/iree/async",
+        "//runtime/src/iree/base",
+    ],
+)
+
+loom_cc_library(
+    name = "router",
+    srcs = ["router.c"],
+    hdrs = ["router.h"],
+    target_compatible_with = LINUX_ONLY,
+    deps = [
+        ":affinity",
+        ":client",
+        ":configuration",
+        ":policy",
+        "//loom/src/loom/serve/server/http:response",
+        "//loom/src/loom/serve/transport/http:request",
+        "//loom/src/loom/serve/transport/http:server",
+        "//loom/src/loom/util:json",
+        "//loom/src/loom/util:stream",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/threading",
+    ],
+)
+
+loom_cc_test(
+    name = "router_test",
+    srcs = ["router_test.cc"],
+    target_compatible_with = LINUX_ONLY,
+    deps = [
+        ":configuration",
+        ":router",
+        "//loom/src/loom/serve/transport/http:listener",
+        "//loom/src/loom/serve/transport/http:server",
+        "//runtime/src/iree/async",
+        "//runtime/src/iree/async/util:proactor_pool",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
+loom_cc_binary(
+    name = "loom-router",
+    srcs = ["main.c"],
+    target_compatible_with = LINUX_ONLY,
+    visibility = ["//visibility:public"],
+    deps = [
+        ":configuration",
+        ":router",
+        "//loom/src/loom/serve/transport/http:listener",
+        "//loom/src/loom/serve/transport/http:server",
+        "//loom/src/loom/tooling/cli:help",
+        "//loom/src/loom/tools/loom-serve:signals",
+        "//loom/src/loom/util:json",
+        "//loom/src/loom/util:stream",
+        "//runtime/src/iree/async",
+        "//runtime/src/iree/async/util:proactor_pool",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/tooling:flags",
+    ],
+)
