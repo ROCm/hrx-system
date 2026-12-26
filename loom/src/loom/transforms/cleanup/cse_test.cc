@@ -1305,6 +1305,34 @@ TEST_F(CSETest, DuplicateFactIdentityCollapsesToDominatingIdentity) {
   EXPECT_EQ(loom_test_use_values(assumed_use).values[0], assumed_value);
 }
 
+TEST_F(CSETest, RepeatedFactIdentityKeepsItsOwnFacts) {
+  const loom_type_t i32 = loom_type_scalar(LOOM_SCALAR_TYPE_I32);
+  loom_value_id_t value = LOOM_VALUE_ID_INVALID;
+  IREE_ASSERT_OK(loom_builder_define_block_arg(
+      &builder_, loom_region_entry_block(body_), i32, &value));
+
+  // Three identities of one value. The last one repeats the first one, and the
+  // weaker one between them is the latest that the walk has recorded.
+  loom_value_id_t assumed_values[3];
+  const int64_t limits[3] = {1, 9, 1};
+  loom_op_t* assumes[3] = {NULL};
+  for (int i = 0; i < 3; ++i) {
+    const loom_predicate_t predicate = RangePredicate(value, limits[i]);
+    IREE_ASSERT_OK(loom_scalar_assume_build(&builder_, &value, 1, &predicate, 1,
+                                            &i32, 1, LOOM_LOCATION_UNKNOWN,
+                                            &assumes[i]));
+    assumed_values[i] = loom_scalar_assume_results(assumes[i]).values[0];
+  }
+  loom_op_t* use = NULL;
+  IREE_ASSERT_OK(loom_test_use_build(&builder_, &assumed_values[2], 1,
+                                     LOOM_LOCATION_UNKNOWN, &use));
+
+  IREE_ASSERT_OK(run_cse());
+  EXPECT_TRUE(iree_any_bit_set(assumes[2]->flags, LOOM_OP_FLAG_DEAD));
+  EXPECT_FALSE(iree_any_bit_set(assumes[1]->flags, LOOM_OP_FLAG_DEAD));
+  EXPECT_EQ(loom_test_use_values(use).values[0], assumed_values[0]);
+}
+
 TEST_F(CSETest, VariadicFactIdentityRefinesMultiResultProducer) {
   loom_type_t i32 = loom_type_scalar(LOOM_SCALAR_TYPE_I32);
   loom_op_t* original = NULL;

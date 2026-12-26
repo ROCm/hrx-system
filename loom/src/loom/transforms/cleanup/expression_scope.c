@@ -241,6 +241,9 @@ typedef struct loom_expression_refinement_slot_t {
 // original value separately links its nested refinements through |previous|.
 typedef struct loom_expression_refinement_t {
   loom_value_id_t root;
+  // The value that the identity refines: |root|, or the result of an earlier
+  // refinement whose facts it inherits.
+  loom_value_id_t source;
   loom_value_id_t result;
   uint32_t previous;
   loom_expression_scope_t* scope;
@@ -729,6 +732,7 @@ iree_status_t loom_expression_scope_record_fact_identity(
     const uint32_t refinement = (uint32_t)state->refinement_count++;
     state->refinements[refinement] = (loom_expression_refinement_t){
         .root = root,
+        .source = operands[i],
         .result = result,
         .previous = root_slot->refinement,
         .scope = cursor->scope,
@@ -737,6 +741,26 @@ iree_status_t loom_expression_scope_record_fact_identity(
     result_slot->refinement = refinement;
   }
   return iree_ok_status();
+}
+
+// Returns true if |refined_value_id| is |value_id| or refines it through a
+// chain of recorded identities. Independent identities of one original value do
+// not inherit the facts of each other.
+static bool loom_expression_refinement_inherits(
+    loom_expression_refinement_state_t* state, loom_value_id_t root,
+    loom_value_id_t value_id, loom_value_id_t refined_value_id) {
+  while (refined_value_id != value_id) {
+    if (refined_value_id == root) {
+      return false;
+    }
+    const loom_expression_refinement_slot_t* slot =
+        loom_expression_refinement_find_slot(state, refined_value_id);
+    if (!slot || slot->refinement == UINT32_MAX) {
+      return false;
+    }
+    refined_value_id = state->refinements[slot->refinement].source;
+  }
+  return true;
 }
 
 loom_value_id_t loom_expression_scope_preferred_value(
@@ -753,6 +777,9 @@ loom_value_id_t loom_expression_scope_preferred_value(
   }
   const loom_value_id_t preferred =
       state->refinements[root_slot->refinement].result;
+  if (!loom_expression_refinement_inherits(state, root, value_id, preferred)) {
+    return value_id;
+  }
   if (!loom_type_equal(loom_module_value_type(cursor->module, value_id),
                        loom_module_value_type(cursor->module, preferred))) {
     return value_id;

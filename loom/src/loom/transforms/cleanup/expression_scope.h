@@ -188,6 +188,7 @@ iree_status_t loom_expression_scope_record_fact_identity(
 
 // Returns the strongest recorded fact identity for |value_id| visible from the
 // current cursor, or |value_id| when no type-compatible refinement is active.
+// A refinement that does not inherit the facts of |value_id| is not returned.
 // Results with ownership-sensitive uses are not shared.
 loom_value_id_t loom_expression_scope_preferred_value(
     const loom_expression_cursor_t* cursor, loom_value_id_t value_id);
