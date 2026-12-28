@@ -77,6 +77,13 @@ amdf_cc_library(
 
 _PRODUCT_NAME_POLICY = apply_amdf_target_policy({})
 
+# The embedded product-name table is generated from libdrm's database. It is not
+# needed, and libdrm is not required, when names come from the system.
+_EMBEDDED_PCI_IDS_ONLY = select({
+    "//libamdf/config:embedded_pci_ids_setting": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
+
 [
     iree_generated_files(
         name = name + "_source",
@@ -92,12 +99,12 @@ _PRODUCT_NAME_POLICY = apply_amdf_target_policy({})
         ],
         output_args = {output: "--output"},
         tags = _PRODUCT_NAME_POLICY["tags"],
-        target_compatible_with = _PRODUCT_NAME_POLICY["target_compatible_with"],
+        target_compatible_with = _PRODUCT_NAME_POLICY["target_compatible_with"] + compatibility,
         tool = "//libamdf/build_tools:generate_product_names",
     )
-    for name, database, output in [
-        ("pci_product_name", "@libdrm_headers//:data/amdgpu.ids", "pci_product_name.inl"),
-        ("pci_product_name_fixture", "pci_product_names_test.ids", "pci_product_name_fixture/pci_product_name.inl"),
+    for name, database, output, compatibility in [
+        ("pci_product_name", "@libdrm_headers//:data/amdgpu.ids", "pci_product_name.inl", _EMBEDDED_PCI_IDS_ONLY),
+        ("pci_product_name_fixture", "pci_product_names_test.ids", "pci_product_name_fixture/pci_product_name.inl", []),
     ]
 ]
 
@@ -105,20 +112,41 @@ amdf_cc_library(
     name = "pci",
     srcs = [
         "pci.c",
+        "pci_product_ids.c",
         "pci_product_name.c",
     ],
     hdrs = [
         "pci.h",
+        "pci_product_ids.h",
         "pci_product_name.h",
-        "pci_product_name.inl",
-    ],
+    ] + select({
+        "//libamdf/config:system_pci_ids_setting": [],
+        "//conditions:default": ["pci_product_name.inl"],
+    }),
+    defines = select({
+        "//libamdf/config:system_pci_ids_setting": ["AMDF_SYSTEM_PCI_IDS=1"],
+        "//conditions:default": [],
+    }),
     includes = ["."],
     visibility = ["//libamdf/src:__subpackages__"],
+    deps = [":atomics"],
+)
+
+amdf_cc_test(
+    name = "pci_product_ids_test",
+    srcs = ["pci_product_ids_test.cc"],
+    deps = [
+        ":pci",
+        "//third_party:google_test",
+        "//third_party:google_test_main",
+    ],
 )
 
 amdf_cc_test(
     name = "pci_product_name_test",
     srcs = ["pci_product_name_test.cc"],
+    # Asserts names from the embedded database; system databases vary by host.
+    target_compatible_with = _EMBEDDED_PCI_IDS_ONLY,
     deps = [
         ":pci",
         "//third_party:google_test",
